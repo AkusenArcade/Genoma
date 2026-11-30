@@ -750,6 +750,12 @@ export type G = {
     -- The modifiers held now, to read a press or a wheel step with: none
     -- while the keyboard is on no surface of the interface's. Reactive.
     modifiers: () -> { ctrl: boolean, shift: boolean, alt: boolean, logo: boolean },
+    -- The glass under the blurred shapes, for a compositor that draws the
+    -- shell's surfaces itself (Stroma, stroma-scene-v1); elsewhere the
+    -- compositor's own settings say and this does nothing. `blur` in logical
+    -- units (0: the compositor's own); saturation, contrast and brightness
+    -- 1 change nothing; `noise` is grain against banding (0 none).
+    glass: (glass: { blur: number?, saturation: number?, contrast: number?, brightness: number?, noise: number? }) -> (),
 
     -- Where on its surface the last press was, the pointer's or a finger's:
     -- where a menu opens.

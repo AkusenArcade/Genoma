@@ -445,6 +445,8 @@ pub struct App {
     focus: Option<genoma_script::FocusQueue>,
     /// What the interface reads `g.modifiers()` from.
     modifiers_told: Option<genoma_core::reactive::Signal<genoma_script::Modifiers>>,
+    /// What the interface asks of Stroma's glass (`g.glass`).
+    glass_told: Option<genoma_core::reactive::Signal<genoma_script::Glass>>,
     /// What it reads `g.pressed_at()` from.
     pressed_told: Option<Rc<std::cell::Cell<(f32, f32)>>>,
     /// Surfaces the compositor gave another area than their trees were
@@ -582,6 +584,7 @@ impl App {
             pans: None,
             focus: None,
             modifiers_told: None,
+            glass_told: None,
             pressed_told: None,
             drag: None,
             areas_changed: Vec::new(),
@@ -1660,6 +1663,11 @@ impl App {
         self.modifiers_told = Some(told);
     }
 
+    /// Where the interface says what Stroma's glass is to be.
+    pub fn on_glass(&mut self, told: genoma_core::reactive::Signal<genoma_script::Glass>) {
+        self.glass_told = Some(told);
+    }
+
     /// Where the interface reads where the last press was.
     pub fn on_pressed(&mut self, told: Rc<std::cell::Cell<(f32, f32)>>) {
         self.pressed_told = Some(told);
@@ -2648,7 +2656,8 @@ impl App {
                     wl.damage_buffer(0, 0, 1, 1);
                     s.pixel_attached = true;
                 }
-                if let Err(e) = out.send(listed, &list, s.scene.borrow().blur_shapes(), s.scale) {
+                let glass = self.glass_told.and_then(|g| g.get_untracked()).unwrap_or_default();
+                if let Err(e) = out.send(listed, &list, s.scene.borrow().blur_shapes(), glass, s.scale) {
                     log::error!("surface {}: list not sent: {e}", s.id);
                 }
                 wl.commit();

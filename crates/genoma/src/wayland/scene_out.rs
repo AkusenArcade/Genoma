@@ -57,7 +57,7 @@ impl SceneOut {
 
     /// A frame's list sent for `scene`, with the resources it names that
     /// the compositor has not had yet. Applied on the surface's next commit.
-    pub fn send(&mut self, scene: &StromaSceneV1, list: &DrawList, blurs: &[Blur], scale: f64) -> Result<(), String> {
+    pub fn send(&mut self, scene: &StromaSceneV1, list: &DrawList, blurs: &[Blur], glass: genoma_script::Glass, scale: f64) -> Result<(), String> {
         let (bytes, resources) = self.encoder.encode(list);
         for r in resources {
             let fd = sealed(&r.bytes).map_err(|e| e.to_string())?;
@@ -78,12 +78,15 @@ impl SceneOut {
                 }
             })
             .collect();
-        let mut body = Vec::with_capacity(4 + shapes.len() * 20 + bytes.len());
+        let mut body = Vec::with_capacity(4 + shapes.len() * 20 + 20 + bytes.len());
         body.extend_from_slice(&(shapes.len() as u32).to_le_bytes());
         for s in &shapes {
             for v in s {
                 body.extend_from_slice(&v.to_le_bytes());
             }
+        }
+        for v in [glass.blur, glass.saturation, glass.contrast, glass.brightness, glass.noise] {
+            body.extend_from_slice(&v.to_le_bytes());
         }
         body.extend_from_slice(&bytes);
         let fd = sealed(&body).map_err(|e| e.to_string())?;

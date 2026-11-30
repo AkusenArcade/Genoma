@@ -59,8 +59,11 @@
       <description summary="the surface's next content">
         Double-buffered: applied on the surface's next commit. The memfd holds
         the blur shapes first (a u32 count, then x, y, width, height, radius
-        as f32 each, logical units from the surface's corner), then the list,
-        physical pixels from the surface's corner at the surface's scale.
+        as f32 each, logical units from the surface's corner), then the glass
+        the shell asks for (blur in logical units, 0 for the compositor's
+        own; saturation, contrast, brightness; grain: five f32), then the
+        list, physical pixels from the surface's corner at the surface's
+        scale.
       </description>
       <arg name="fd" type="fd"/>
       <arg name="size" type="uint"/>

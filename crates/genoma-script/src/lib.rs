@@ -236,6 +236,25 @@ pub enum FocusRequest {
 }
 
 /// The modifiers held now, as the surface with the keyboard is told them
+/// The glass a compositor that draws the shell's surfaces itself (Stroma)
+/// lays under their blurred shapes, as the shell says (`g.glass { … }`):
+/// its blur in logical units (0: the compositor's own), then saturation,
+/// contrast and brightness (1 changes nothing) and grain (0 none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glass {
+    pub blur: f32,
+    pub saturation: f32,
+    pub contrast: f32,
+    pub brightness: f32,
+    pub noise: f32,
+}
+
+impl Default for Glass {
+    fn default() -> Glass {
+        Glass { blur: 0.0, saturation: 1.0, contrast: 1.0, brightness: 1.0, noise: 0.0 }
+    }
+}
+
 /// (`g.modifiers()`): none while the keyboard is on no surface of the shell's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -2285,6 +2304,7 @@ pub struct Script {
     wishes_changed: Rc<std::cell::Cell<bool>>,
     focus: FocusQueue,
     modifiers: Signal<Modifiers>,
+    glass: Signal<Glass>,
     /// Where the last press was, on its surface.
     pressed_at: Rc<std::cell::Cell<(f32, f32)>>,
     /// Modules to give in place of `@genoma/…` ones (`genoma snapshot
@@ -2376,6 +2396,7 @@ impl Script {
             wishes_changed: Rc::default(),
             focus: (Rc::default(), Rc::default()),
             modifiers: detached(|| Signal::new(Modifiers::default())),
+            glass: detached(|| Signal::new(Glass::default())),
             pressed_at: Rc::default(),
             mocks: Rc::default(),
             activation: Rc::default(),
@@ -2439,6 +2460,11 @@ impl Script {
     /// Where the runtime says which modifiers are held.
     pub fn modifiers(&self) -> Signal<Modifiers> {
         self.modifiers
+    }
+
+    /// What the shell asks of the compositor's glass (`g.glass`).
+    pub fn glass(&self) -> Signal<Glass> {
+        self.glass
     }
 
     /// Every target's wish, once something changed since the last call.
@@ -2935,6 +2961,19 @@ impl Script {
                 t.set("alt", m.alt)?;
                 t.set("logo", m.logo)?;
                 Ok(t)
+            })?,
+        )?;
+        // g.glass { blur = 20, saturation = 1.2, contrast = 1, brightness = 1,
+        // noise = 0.02 }: the glass under the blurred shapes, for a
+        // compositor that draws them itself (Stroma); elsewhere the
+        // compositor's own settings say. Left out is what changes nothing.
+        let glass = self.glass;
+        g.set(
+            "glass",
+            lua.create_function(move |_, t: mlua::Table| {
+                let n = |k: &str, d: f32| t.get::<Option<f32>>(k).map(|v| v.unwrap_or(d));
+                glass.set(Glass { blur: n("blur", 0.0)?.max(0.0), saturation: n("saturation", 1.0)?, contrast: n("contrast", 1.0)?, brightness: n("brightness", 1.0)?, noise: n("noise", 0.0)?.max(0.0) });
+                Ok(())
             })?,
         )?;
         // g.pressed_at() → x, y: where on its surface the last press was, of

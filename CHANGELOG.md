@@ -10,6 +10,11 @@ changes what a shell sees.
 
 ### Added
 
+- `g.glass { blur, saturation, contrast, brightness, noise }`: the glass a
+  compositor that draws the shell's surfaces itself (Stroma) lays under
+  their blurred shapes, as the shell says; sent with each list. Elsewhere
+  it does nothing.
+
 - For a compositor drawing with `genoma-render`: pictures made elsewhere,
   drawn without a copy. `Renderer::formats` lists the (DRM format, modifier)
   pairs it samples; `Renderer::bring` takes a one-plane dmabuf or `wl_shm`
