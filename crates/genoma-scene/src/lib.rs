@@ -3820,7 +3820,7 @@ fn collect(
     if let Some(n) = tree.get_node_context(node).filter(|n| n.present && n.backdrop_blur > 0.0) {
         let ([x, y, w, h], _) = place(tree, node, parent, parent_exact, scale);
         let radius = if n.kind == Kind::Capsule { n.radius.unwrap_or(h / 2.0).min(w.min(h) / 2.0) } else { n.radius.unwrap_or(0.0) };
-        backdrop([x * scale, y * scale, w * scale, h * scale], radius * scale, n.backdrop_blur * scale, out);
+        backdrop(u64::from(node), [x * scale, y * scale, w * scale, h * scale], radius * scale, n.backdrop_blur * scale, out);
     }
     let present = tree.get_node_context(node).is_some_and(|n| n.present);
     let is_mask = present && out.mask.is_some() && tree.get_node_context(node).is_some_and(|n| n.mask);
@@ -3915,13 +3915,13 @@ fn blended(mut own: DrawList, blend: u8, alpha: f32, out: &mut Out) {
             (0, None)
         } else {
             let under_key = key(&under, 20);
-            out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: under_key, list: under, bounds, sigma: 0.0 });
+            out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: under_key, list: under, bounds, sigma: 0.0, live: false });
             (blend, Some(under_key))
         }
     } else {
         (blend, None)
     };
-    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: own_key, list: own, bounds, sigma: 0.0 });
+    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: own_key, list: own, bounds, sigma: 0.0, live: false });
     out.list.push_image(genoma_render::Image {
         key: own_key,
         pixels: Arc::new(Vec::new()),
@@ -3967,7 +3967,7 @@ fn under_for_shader(node: NodeId, rect: [f32; 4], scale: f32, out: &mut Out) -> 
         ("under", under.fingerprint(), area.map(f32::to_bits)).hash(&mut h);
         h.finish() | (1 << 63)
     };
-    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: under, bounds: area, sigma: 0.0 });
+    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: under, bounds: area, sigma: 0.0, live: false });
     Some((node, key, [area[0] / scale - rect[0], area[1] / scale - rect[1], size[0] / scale, size[1] / scale]))
 }
 
@@ -3975,7 +3975,7 @@ fn under_for_shader(node: NodeId, rect: [f32; 4], scale: f32, out: &mut Out) -> 
 /// blurred over `sigma` and laid inside the rectangle, its corners rounded
 /// by `radius`: frosted glass. What is under is taken within three spreads
 /// of it, so only a change there blurs again.
-fn backdrop(rect: [f32; 4], radius: f32, sigma: f32, out: &mut Out) {
+fn backdrop(node: u64, rect: [f32; 4], radius: f32, sigma: f32, out: &mut Out) {
     let margin = (sigma * 3.0).ceil();
     let area = [
         (rect[0] - margin).max(0.0).floor(),
@@ -3987,17 +3987,23 @@ fn backdrop(rect: [f32; 4], radius: f32, sigma: f32, out: &mut Out) {
     if size[0] < 1.0 || size[1] < 1.0 || rect[2] <= 0.0 || rect[3] <= 0.0 {
         return;
     }
-    let under = out.list.within([area[0] as u32, area[1] as u32, size[0] as u32, size[1] as u32]);
-    if under.is_empty() {
+    // Over nothing of its own surface, no frost: the compositor's, if any.
+    if !out.list.paints_within(area) {
         return;
     }
+    // Named by its node and blur, not by what it shows: the renderer reads
+    // what is under it from the surface as drawn, and makes it again only
+    // when that changed.
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        ("backdrop", under.fingerprint(), sigma.to_bits(), area.map(f32::to_bits)).hash(&mut h);
+        ("backdrop", node, sigma.to_bits()).hash(&mut h);
         h.finish() | (1 << 63)
     };
-    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: under, bounds: area, sigma });
+    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: genoma_render::DrawList::default(), bounds: area, sigma, live: true });
+    // Its own layer: the renderer reads what is under it when the layers
+    // before are drawn.
+    out.list.split();
     out.list.push_image(genoma_render::Image {
         key,
         pixels: Arc::new(Vec::new()),
@@ -4174,7 +4180,7 @@ fn passed(mut own: DrawList, mut passes: Vec<genoma_render::Shader>, scale: f32,
         }
         h.finish() | (1 << 63)
     };
-    out.list.groups.push(genoma_render::Group { passes, key, list: own, bounds, sigma: 0.0 });
+    out.list.groups.push(genoma_render::Group { passes, key, list: own, bounds, sigma: 0.0, live: false });
     out.list.push_image(genoma_render::Image {
         key,
         pixels: Arc::new(Vec::new()),
@@ -4219,8 +4225,8 @@ fn masked(mut own: DrawList, mut mask: DrawList, out: &mut Out) {
     };
     let (content_key, mask_key) = (key(&own, 1), key(&mask, 2));
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
-    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: content_key, list: own, bounds, sigma: 0.0 });
-    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: mask_key, list: mask, bounds, sigma: 0.0 });
+    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: content_key, list: own, bounds, sigma: 0.0, live: false });
+    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key: mask_key, list: mask, bounds, sigma: 0.0, live: false });
     out.list.push_image(genoma_render::Image {
         key: content_key,
         pixels: Arc::new(Vec::new()),
@@ -4285,7 +4291,7 @@ fn blurred(mut own: DrawList, sigma: f32, out: &mut Out) {
         h.finish() | (1 << 63)
     };
     let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
-    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: own, bounds, sigma });
+    out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: own, bounds, sigma, live: false });
     out.list.push_image(genoma_render::Image {
         key,
         pixels: Arc::new(Vec::new()),
@@ -5444,7 +5450,7 @@ fn collect_turned(
                     h.finish() | (1 << 63)
                 };
                 out.list.groups.extend(shot.list.groups.iter().cloned());
-                out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: (*shot.list).clone(), bounds, sigma: 0.0 });
+                out.list.groups.push(genoma_render::Group { passes: Vec::new(), key, list: (*shot.list).clone(), bounds, sigma: 0.0, live: false });
                 let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
                 out.list.push_image(genoma_render::Image {
                     key,
@@ -6462,13 +6468,28 @@ mod tests {
         assert_eq!(list.groups.len(), 1);
         let g = &list.groups[0];
         assert_eq!(g.sigma, 5.0);
-        assert_eq!(g.list.rects.len(), 1, "the red card under it, not the glass itself");
+        // Read from the surface as drawn, not listed again.
+        assert!(g.live && g.list.is_empty());
         // The blurred picture laid in the glass's rectangle, its corners.
         let i = list.images.iter().find(|i| i.key == g.key).expect("the frosted image");
         assert_eq!((i.origin, i.size, i.radius), ([30.0, 0.0], [60.0, 40.0], 8.0));
         assert_eq!(list.rects.len(), 2, "both cards still drawn, the glass over its frost");
-        // At rest, the same picture.
+        // The glass's own name: the same frame after frame.
         assert_eq!(scene.draw_list(1.0).groups[0].key, g.key);
+    }
+
+    #[test]
+    fn a_glass_over_nothing_of_its_own_makes_no_frost() {
+        let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
+        let mut scene = Scene::new(fonts);
+        let root = scene.root();
+        let glass = scene.create(Kind::Capsule, Role::None);
+        scene.append(root, glass);
+        for (p, v) in [(Prop::Width, 60.0), (Prop::Height, 40.0), (Prop::BackdropBlur, 5.0)] {
+            scene.set(glass, p, Value::Number(v), None).unwrap();
+        }
+        scene.layout(Some(200.0), Some(100.0));
+        assert!(scene.draw_list(1.0).groups.is_empty(), "the compositor's frost, if any");
     }
 
     #[test]

@@ -87,3 +87,30 @@ fn a_dropped_buffer_is_drawn_no_more() {
     r.drop_buffer(1);
     assert_eq!(centre(&r, picture(7, 0))[3], 0);
 }
+
+/// Frosted glass read from what is drawn under it, in the same frame: half
+/// red, half blue under a glass across the line; the middle of the glass is
+/// both, its edges each their own.
+#[test]
+fn a_live_frost_blurs_what_is_drawn_under_it() {
+    let Some(r) = renderer() else { return };
+    let mut list = DrawList::default();
+    r.bring(41, pixels([0, 0, 255, 255])).expect("bring");
+    r.bring(42, pixels([255, 0, 0, 255])).expect("bring");
+    r.name(31, 41, None);
+    r.name(32, 42, None);
+    list.push_image(Image { key: 31, origin: [0.0, 0.0], size: [32.0, 64.0], ..picture(0, 0) });
+    list.push_image(Image { key: 32, origin: [32.0, 0.0], size: [32.0, 64.0], ..picture(0, 0) });
+    let key = 1 << 63 | 7;
+    list.groups.push(genoma_render::Group { key, list: DrawList::default(), bounds: [0.0, 0.0, 64.0, 64.0], sigma: 6.0, passes: Vec::new(), live: true });
+    list.split();
+    list.push_image(Image { key, origin: [8.0, 8.0], size: [48.0, 48.0], uv: [0.125, 0.125, 0.875, 0.875], ..picture(0, 0) });
+    let rgba = r.snapshot(64, 64, list).expect("snapshot");
+    let at = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].try_into().unwrap() };
+    let middle = at(32, 32);
+    assert!(middle[0] > 60 && middle[2] > 60, "red and blue mixed under the glass: {middle:?}");
+    let left = at(12, 32);
+    assert!(left[0] > left[2], "nearer the red, more red: {left:?}");
+    // Outside the glass, untouched.
+    assert_eq!(at(2, 2), [255, 0, 0, 255]);
+}

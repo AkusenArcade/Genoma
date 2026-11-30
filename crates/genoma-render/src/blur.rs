@@ -92,7 +92,97 @@ impl Sheet {
     }
 }
 
+/// A frosted glass's textures, kept between frames and used again: what was
+/// under it (copied from the surface), its halvings, and the blurred
+/// picture its image shows. Made again only when its size or blur changes.
+pub(crate) struct Frost {
+    pub source: Sheet,
+    halves: Vec<Sheet>,
+    across: Sheet,
+    pub out: Sheet,
+    /// Each pass's parameters and textures, bound once: from the source
+    /// through the halvings, across, and down into `out`.
+    steps: Vec<wgpu::BindGroup>,
+    /// What it was made for: size and blur.
+    pub made_for: ([u32; 2], u32),
+}
+
+impl Frost {
+    pub(crate) fn fits(&self, size: [u32; 2], sigma: f32) -> bool {
+        self.made_for == (size, sigma.to_bits())
+    }
+}
+
 impl Pipeline {
+    /// The textures a frost of `size` blurred over `sigma` needs.
+    pub(crate) fn frost(&self, device: &wgpu::Device, size: [u32; 2], sigma: f32) -> Frost {
+        let source = Sheet::new(device, self.format, size, "frost under");
+        let (mut at, mut s) = (source.size, sigma);
+        let mut halves = Vec::new();
+        while s > MOST && at[0] > 8 && at[1] > 8 {
+            at = [at[0].div_ceil(2), at[1].div_ceil(2)];
+            halves.push(Sheet::new(device, self.format, at, "frost half"));
+            s /= 2.0;
+        }
+        let across = Sheet::new(device, self.format, at, "frost across");
+        let out = Sheet::new(device, self.format, at, "frost");
+        let mut steps = Vec::new();
+        let mut from = &source;
+        for half in &halves {
+            steps.push(self.bind(device, from, [0.0, 0.0], 0.0));
+            from = half;
+        }
+        steps.push(self.bind(device, from, [1.0, 0.0], s));
+        steps.push(self.bind(device, &across, [0.0, 1.0], s));
+        Frost { source, halves, across, out, steps, made_for: (size, sigma.to_bits()) }
+    }
+
+    /// The frost's `source` blurred into its `out`, through its own sheets
+    /// and the bindings made with them.
+    pub(crate) fn blur_frost(&self, encoder: &mut wgpu::CommandEncoder, frost: &Frost) {
+        let targets = frost.halves.iter().chain([&frost.across, &frost.out]);
+        for (step, to) in frost.steps.iter().zip(targets) {
+            self.draw(encoder, step, to);
+        }
+    }
+
+    /// A pass's parameters and source, bound.
+    fn bind(&self, device: &wgpu::Device, from: &Sheet, direction: [f32; 2], sigma: f32) -> wgpu::BindGroup {
+        use wgpu::util::DeviceExt;
+        let taps = if direction == [0.0, 0.0] { 0.0 } else { (sigma * 3.0).ceil().max(1.0) };
+        let params: [f32; 8] = [1.0 / from.size[0] as f32, 1.0 / from.size[1] as f32, direction[0], direction[1], sigma, taps, 0.0, 0.0];
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("blur"),
+            contents: bytemuck::cast_slice(&params),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blur"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: buffer.as_entire_binding() },
+            ],
+        })
+    }
+
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup, to: &Sheet) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("blur"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &to.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipeline {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blur"), source: wgpu::ShaderSource::Wgsl(SOURCE.into()) });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

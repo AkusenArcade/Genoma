@@ -195,6 +195,12 @@ pub struct Group {
     /// there stays. The renderer names the texture read: a pass's
     /// `backdrop` brings only where it lies from the pass's corner.
     pub passes: Vec<Shader>,
+    /// Frosted glass: what is under it is not listed but read from the
+    /// surface itself, at the point its image is drawn, over `bounds`, and
+    /// blurred there (`list` is empty, `passes` none). Its key names the
+    /// glass, not what it shows: the frost is made again only when what is
+    /// drawn under it changed, which the frame's damage says.
+    pub live: bool,
 }
 
 impl Group {
@@ -210,10 +216,100 @@ impl Group {
 pub enum Damage {
     /// Nothing at all.
     None,
-    /// Only inside this rectangle, whole physical pixels: x, y, width, height.
-    Within([u32; 4]),
+    /// Only inside these rectangles.
+    Within(Rects),
     /// Too much, or the layers themselves: the whole surface.
     Whole,
+}
+
+/// A few rectangles, whole physical pixels (x, y, width, height): changes
+/// far apart stay apart, so two corners moving are not the whole surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rects {
+    n: u8,
+    r: [[u32; 4]; Rects::MOST],
+}
+
+impl Rects {
+    const MOST: usize = 8;
+    /// Closer than this, two rectangles are drawn as one.
+    const NEAR: u32 = 16;
+
+    pub fn one(r: [u32; 4]) -> Rects {
+        let mut out = Rects { n: 0, r: [[0; 4]; Rects::MOST] };
+        out.add(r);
+        out
+    }
+
+    pub fn as_slice(&self) -> &[[u32; 4]] {
+        &self.r[..self.n as usize]
+    }
+
+    /// The one rectangle around them all.
+    pub fn bounds(&self) -> [u32; 4] {
+        self.as_slice().iter().copied().reduce(union).unwrap_or([0; 4])
+    }
+
+    /// Their pixels, counted once each where they are apart.
+    pub fn area(&self) -> u64 {
+        self.as_slice().iter().map(|r| u64::from(r[2]) * u64::from(r[3])).sum()
+    }
+
+    /// Whether one of them meets an area (x0, y0, x1, y1).
+    pub fn meets(&self, b: [f32; 4]) -> bool {
+        self.as_slice().iter().any(|w| (w[0] as f32) < b[2] && b[0] < (w[0] + w[2]) as f32 && (w[1] as f32) < b[3] && b[1] < (w[1] + w[3]) as f32)
+    }
+
+    /// Whether one of them holds all of `r`.
+    pub fn covers(&self, r: [u32; 4]) -> bool {
+        self.as_slice().iter().any(|w| w[0] <= r[0] && w[1] <= r[1] && w[0] + w[2] >= r[0] + r[2] && w[1] + w[3] >= r[1] + r[3])
+    }
+
+    /// `r` added: joined with any it touches or nearly does; with the one
+    /// whose union grows least, when there are as many as are kept.
+    pub fn add(&mut self, r: [u32; 4]) {
+        if r[2] == 0 || r[3] == 0 {
+            return;
+        }
+        let mut r = r;
+        loop {
+            match self.as_slice().iter().position(|w| near(*w, r)) {
+                Some(i) => {
+                    r = union(self.r[i], r);
+                    self.remove(i);
+                }
+                None if self.n as usize == Rects::MOST => {
+                    let grows = |w: &[u32; 4]| {
+                        let u = union(*w, r);
+                        u64::from(u[2]) * u64::from(u[3]) - u64::from(w[2]) * u64::from(w[3])
+                    };
+                    let i = (0..self.n as usize).min_by_key(|i| grows(&self.r[*i])).expect("full");
+                    r = union(self.r[i], r);
+                    self.remove(i);
+                }
+                None => break,
+            }
+        }
+        self.r[self.n as usize] = r;
+        self.n += 1;
+    }
+
+    fn remove(&mut self, i: usize) {
+        let n = self.n as usize;
+        self.r.copy_within(i + 1..n, i);
+        self.n -= 1;
+    }
+}
+
+fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+    [x0, y0, x1 - x0, y1 - y0]
+}
+
+fn near(a: [u32; 4], b: [u32; 4]) -> bool {
+    let n = Rects::NEAR;
+    a[0] <= b[0] + b[2] + n && b[0] <= a[0] + a[2] + n && a[1] <= b[1] + b[3] + n && b[1] <= a[1] + a[3] + n
 }
 
 /// A surface the render thread knows, named by the main thread.
@@ -473,15 +569,23 @@ impl DrawList {
         if !same_breaks {
             return Damage::Whole;
         }
-        let mut area: Option<[f32; 4]> = None;
+        // Each change where it was and is, out to whole pixels inside the
+        // surface; changes far apart kept apart.
+        let (w, h) = (viewport[0] as f32, viewport[1] as f32);
+        let mut rects: Option<Rects> = None;
         let mut add = |b: [f32; 4]| {
-            if b[2] <= b[0] || b[3] <= b[1] {
+            let x0 = b[0].floor().clamp(0.0, w);
+            let y0 = b[1].floor().clamp(0.0, h);
+            let x1 = b[2].ceil().clamp(0.0, w);
+            let y1 = b[3].ceil().clamp(0.0, h);
+            if x1 <= x0 || y1 <= y0 {
                 return;
             }
-            area = Some(match area {
-                None => b,
-                Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
-            });
+            let r = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
+            match &mut rects {
+                Some(rs) => rs.add(r),
+                None => rects = Some(Rects::one(r)),
+            }
         };
         let mut changed = |kind: usize, i: usize| {
             add(self.paint[kind][i]);
@@ -517,20 +621,11 @@ impl DrawList {
                 changed(5, i);
             }
         }
-        let Some(a) = area else { return Damage::None };
-        // Out to whole pixels, inside the surface.
-        let (w, h) = (viewport[0] as f32, viewport[1] as f32);
-        let x0 = a[0].floor().clamp(0.0, w);
-        let y0 = a[1].floor().clamp(0.0, h);
-        let x1 = a[2].ceil().clamp(0.0, w);
-        let y1 = a[3].ceil().clamp(0.0, h);
-        if x1 <= x0 || y1 <= y0 {
-            return Damage::None;
-        }
-        if (x1 - x0) * (y1 - y0) > 0.5 * w * h {
+        let Some(rects) = rects else { return Damage::None };
+        if rects.area() as f32 > 0.5 * w * h {
             return Damage::Whole;
         }
-        Damage::Within([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+        Damage::Within(rects)
     }
 
     /// Only what can leave paint inside `area` (x, y, width, height), in the
@@ -600,6 +695,12 @@ impl DrawList {
                 None => *b,
             })
         })
+    }
+
+    /// Whether anything drawn so far may leave paint in `area` (x0, y0,
+    /// x1, y1, physical pixels): a frosted glass over nothing is none.
+    pub fn paints_within(&self, area: [f32; 4]) -> bool {
+        self.paint.iter().flatten().any(|b| b[0] < area[2] && area[0] < b[2] && b[1] < area[3] && area[1] < b[3])
     }
 
     /// A number that is the same for two lists that draw the same pixels:
@@ -1292,7 +1393,31 @@ mod tests {
     #[test]
     fn a_moved_shape_damages_where_it_was_and_is() {
         // At 400 and then 405, ten wide, a pixel past each side.
-        assert_eq!(scene(5.0).damage(&scene(0.0), [1000, 100]), Damage::Within([399, 0, 17, 11]));
+        assert_eq!(scene(5.0).damage(&scene(0.0), [1000, 100]), Damage::Within(Rects::one([399, 0, 17, 11])));
+    }
+
+    #[test]
+    fn changes_far_apart_stay_apart() {
+        let (mut a, mut b) = (DrawList::default(), DrawList::default());
+        a.push_rect(rect(0.0));
+        a.push_rect(rect(900.0));
+        b.push_rect(rect(2.0));
+        b.push_rect(rect(902.0));
+        let Damage::Within(r) = b.damage(&a, [1000, 600]) else { panic!("two corners moving are not the whole surface") };
+        assert_eq!(r.as_slice().len(), 2);
+        assert!(r.area() < 1000);
+    }
+
+    #[test]
+    fn rects_kept_are_few_and_hold_everything() {
+        let mut r = Rects::one([0, 0, 4, 4]);
+        for i in 1..20u32 {
+            r.add([i * 50, i * 25, 4, 4]);
+        }
+        assert!(r.as_slice().len() <= 8);
+        for i in 0..20u32 {
+            assert!(r.covers([i * 50, i * 25, 4, 4]), "{i}");
+        }
     }
 
     #[test]

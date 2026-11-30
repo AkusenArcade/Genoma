@@ -245,6 +245,7 @@ impl Enc<'_> {
             self.list(&g.list);
             self.out.f4(g.bounds);
             self.out.f32(g.sigma);
+            self.out.u8(g.live as u8);
             self.out.len(g.passes.len());
             for s in &g.passes {
                 self.shader(s);
@@ -674,8 +675,9 @@ impl Dec<'_, '_> {
             let list = self.list()?;
             let bounds = self.r.f4()?;
             let sigma = self.r.f32()?;
+            let live = self.r.u8()? == 1;
             let passes = (0..self.r.len()?).map(|_| self.shader()).collect::<Result<_, _>>()?;
-            l.groups.push(Group { key, list, bounds, sigma, passes });
+            l.groups.push(Group { key, list, bounds, sigma, passes, live });
         }
         for _ in 0..self.r.len()? {
             let mut n = [0usize; 6];

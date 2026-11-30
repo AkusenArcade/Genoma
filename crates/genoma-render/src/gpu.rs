@@ -37,6 +37,11 @@ pub(crate) struct Gpu {
     /// The format the pipelines were made for, by the first drawing: every
     /// later target draws in it too.
     pipeline_format: Option<wgpu::TextureFormat>,
+    /// Frosted glass read from the surfaces, by key, with the surface each
+    /// belongs to: kept while it is shown, made again where it changed.
+    frosts: HashMap<u64, (SurfaceId, blur::Frost)>,
+    /// The clusters' keys the frame being drawn shows: kept with it.
+    frost_used: Vec<u64>,
     externals: external::Externals,
 }
 
@@ -167,6 +172,8 @@ impl Gpu {
             previous: HashMap::new(),
             passes_drawn: 0,
             pipeline_format: None,
+            frosts: HashMap::new(),
+            frost_used: Vec::new(),
             externals: Default::default(),
         })
     }
@@ -203,7 +210,7 @@ impl Gpu {
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None);
+        self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None, None);
         self.queue.submit([encoder.finish()]);
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         Ok(from.elapsed())
@@ -273,19 +280,21 @@ impl Gpu {
         let counts = (list.rects.len(), list.images.len(), list.texts.len());
         // What this frame shows of the pictures drawn for groups: the rest
         // of this surface's are let go once it is drawn.
-        let keep: std::collections::HashSet<u64> = list
+        let mut keep: std::collections::HashSet<u64> = list
             .images
             .iter()
             .flat_map(|i| std::iter::once(i.key).chain(i.mask))
             .chain(list.groups.iter().map(|g| g.key))
             .collect();
         self.draw_inner(id, width, height, list, commit);
+        keep.extend(self.frost_used.drain(..));
         if let Some(images) = &mut self.images {
             images.release(id, &keep);
         }
         if let Some(shaders) = &mut self.shaders {
             shaders.release(id, &keep);
         }
+        self.frosts.retain(|key, (owner, _)| *owner != id || keep.contains(key));
         let took = started.elapsed();
         log::trace!("render {} us", took.as_micros());
         let tally = self.tallies.entry(id).or_insert((0, Default::default(), Default::default(), std::time::Instant::now()));
@@ -334,7 +343,7 @@ impl Gpu {
         s.wait_ms = self.waited.as_secs_f32() * 1000.0;
         s.damage = match self.damaged {
             crate::Damage::None => None,
-            crate::Damage::Within(r) => Some(r),
+            crate::Damage::Within(r) => Some(r.bounds()),
             crate::Damage::Whole => Some([0, 0, width, height]),
         };
         s.canvas = canvas;
@@ -379,8 +388,13 @@ impl Gpu {
             Some(before) => list.damage(before, [width, height]),
             None => Damage::Whole,
         };
+        // Frosted glass reads the surface: drawn into a canvas, which can be
+        // read, and a change under a glass redraws all the glass's area, so
+        // what it reads there is this frame's and not its own last frost.
+        let frosts = frosts_of(&list);
+        let damage = with_frosts(damage, &frosts);
         self.damaged = damage;
-        let use_canvas = target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK);
+        let use_canvas = target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK || !frosts.is_empty());
         if !use_canvas {
             target.canvas = None;
         } else if target.canvas.is_none() {
@@ -445,11 +459,13 @@ impl Gpu {
                 let region = if canvas.valid { damage } else { Damage::Whole };
                 log::trace!("surface {id}: damage {region:?}");
                 let view = canvas.view.clone();
+                let texture = canvas.texture.clone();
+                let glass = Some((&texture, &frosts[..]));
                 match region {
-                    Damage::Whole => self.render(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, None),
-                    Damage::Within(area) => {
-                        let part = list.within(area);
-                        self.render(&mut encoder, &view, format, id, [width, height], &part, &mut viewport, Some(area));
+                    Damage::Whole => self.render(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, None, glass),
+                    Damage::Within(rects) => {
+                        let part = list.within(rects.bounds());
+                        self.render(&mut encoder, &view, format, id, [width, height], &part, &mut viewport, Some(rects), glass);
                         if let Some(images) = &mut self.images {
                             images.showing(id, list.images.iter().map(|i| i.key));
                         }
@@ -468,7 +484,7 @@ impl Gpu {
                     wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 );
             }
-            None => self.render(&mut encoder, &frame_view, format, id, [width, height], &list, &mut viewport, None),
+            None => self.render(&mut encoder, &frame_view, format, id, [width, height], &list, &mut viewport, None, None),
         }
         self.queue.submit([encoder.finish()]);
         commit(true);
@@ -513,7 +529,8 @@ impl Gpu {
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.render(&mut encoder, &view, format, SNAPSHOT, [width, height], list, &mut viewport, None);
+        let frosts = frosts_of(list);
+        self.render(&mut encoder, &view, format, SNAPSHOT, [width, height], list, &mut viewport, None, Some((&texture, &frosts[..])));
         // Rows padded to the copy's alignment, unpadded after.
         let row = width * 4;
         let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -557,7 +574,8 @@ impl Gpu {
 
     fn draw_groups(&mut self, id: SurfaceId, format: wgpu::TextureFormat, list: &DrawList) {
         self.pipeline_format.get_or_insert(format);
-        for group in &list.groups {
+        // Frosted glass is read from the surface as it is drawn (`render`).
+        for group in list.groups.iter().filter(|g| !g.live) {
             if self.images.as_ref().is_some_and(|i| i.has(group.key)) || self.shaders.as_ref().is_some_and(|s| s.has_backdrop(group.key)) {
                 continue;
             }
@@ -569,7 +587,7 @@ impl Gpu {
             let mut viewport = glyphon::Viewport::new(&self.device, cache);
             viewport.update(&self.queue, glyphon::Resolution { width: size[0], height: size[1] });
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.render(&mut encoder, &sheet.view, format, id, size, &moved, &mut viewport, None);
+            self.render(&mut encoder, &sheet.view, format, id, size, &moved, &mut viewport, None, None);
             self.queue.submit([encoder.finish()]);
             // Unblurred, what is under a node for a shader to read.
             let done = if group.sigma > 0.0 {
@@ -667,11 +685,73 @@ impl Gpu {
         size: [u32; 2],
         list: &DrawList,
         viewport: &mut glyphon::Viewport,
-        within: Option<[u32; 4]>,
+        within: Option<crate::Rects>,
+        glass: Option<(&wgpu::Texture, &[FrostAt])>,
     ) {
         let [width, height] = size;
-        let rects = self.rects.get_or_insert_with(|| rect::Pipeline::new(&self.device, format));
-        rects.upload(&self.device, &self.queue, [width as f32, height as f32], &list.rects, &list.fields);
+        // Frosted glass to make in this frame: each read from `view`'s
+        // texture once the layers under its image are drawn. One outside the
+        // redrawn area keeps its frost.
+        let mut jobs: Vec<(usize, FrostAt)> = Vec::new();
+        // The images as drawn: frosted glass shows its part of its cluster's
+        // frost, so its key and uv are the cluster's.
+        let mut patched: Option<Vec<crate::Image>> = None;
+        if let Some((_, frosts)) = glass {
+            let layers: Vec<(Layer, Layer)> = list.layers().collect();
+            // Each glass: its image, its layer, its area inside the surface.
+            let mut placed: Vec<(usize, usize, FrostAt)> = Vec::new();
+            for f in frosts {
+                let b = [f.bounds[0].max(0.0), f.bounds[1].max(0.0), f.bounds[2].min(width as f32), f.bounds[3].min(height as f32)];
+                if b[2] - b[0] < 1.0 || b[3] - b[1] < 1.0 {
+                    continue;
+                }
+                let Some(i) = list.images.iter().position(|i| i.key == f.key) else { continue };
+                let Some(layer) = layers.iter().position(|(a, z)| i >= a.images && i < z.images) else { continue };
+                placed.push((layer, i, FrostAt { bounds: b, ..*f }));
+            }
+            // One frost a glass. (Gathering glasses whose areas meet into one
+            // blur was tried: no gain, measured 2026-11-30.)
+            let clusters: Vec<(usize, f32, [f32; 4], Vec<usize>)> = placed.iter().enumerate().map(|(n, (layer, _, f))| (*layer, f.sigma, f.bounds, vec![n])).collect();
+            let blur = self.blur.get_or_insert_with(|| blur::Pipeline::new(&self.device, format));
+            let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
+            let mut shown = list.images.clone();
+            for (layer, sigma, b, members) in clusters {
+                // Its texture's own name, apart from the glass's image key.
+                let key = members.iter().map(|m| placed[*m].2.key).min().expect("one") ^ (1 << 62);
+                // Grown by steps, so a glass that grows keeps its textures
+                // until it passes a step.
+                let size = [((b[2] - b[0]).ceil() as u32).div_ceil(STEP) * STEP, ((b[3] - b[1]).ceil() as u32).div_ceil(STEP) * STEP];
+                let fresh = match self.frosts.get(&key) {
+                    Some((_, frost)) => !frost.fits(size, sigma),
+                    None => true,
+                };
+                if fresh {
+                    self.frosts.insert(key, (id, blur.frost(&self.device, size, sigma)));
+                }
+                let (_, frost) = &self.frosts[&key];
+                if fresh || !images.has(key) {
+                    images.adopt(id, &self.device, key, &frost.out.view, u64::from(size[0]) * u64::from(size[1]) * 4);
+                }
+                self.frost_used.push(key);
+                for m in &members {
+                    let (_, i, f) = &placed[*m];
+                    let img = &mut shown[*i];
+                    let g = f.bounds;
+                    let px = |u: f32, lo: f32, hi: f32| lo + u * (hi - lo);
+                    let (x0, y0) = (px(img.uv[0], g[0], g[2]), px(img.uv[1], g[1], g[3]));
+                    let (x1, y1) = (px(img.uv[2], g[0], g[2]), px(img.uv[3], g[1], g[3]));
+                    img.uv = [(x0 - b[0]) / size[0] as f32, (y0 - b[1]) / size[1] as f32, (x1 - b[0]) / size[0] as f32, (y1 - b[1]) / size[1] as f32];
+                    img.key = key;
+                }
+                if fresh || within.is_none_or(|w| w.meets(b)) {
+                    jobs.push((layer, FrostAt { key, bounds: b, sigma }));
+                }
+            }
+            patched = Some(shown);
+        }
+        let shown: &[crate::Image] = patched.as_deref().unwrap_or(&list.images);
+        let shapes = self.rects.get_or_insert_with(|| rect::Pipeline::new(&self.device, format));
+        shapes.upload(&self.device, &self.queue, [width as f32, height as f32], &list.rects, &list.fields);
         let paths = self.paths.get_or_insert_with(|| path::Pipeline::new(&self.device, format));
         paths.upload(&self.device, &self.queue, [width as f32, height as f32], &list.paths);
         let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
@@ -682,7 +762,7 @@ impl Gpu {
                 images.adopt(id, &self.device, i.key, view, 0);
             }
         }
-        images.upload(id, &self.device, &self.queue, [width as f32, height as f32], &list.images);
+        images.upload(id, &self.device, &self.queue, [width as f32, height as f32], shown);
         let shaders = self.shaders.get_or_insert_with(|| shader::Pipeline::new(&self.device, format));
         shaders.upload(&self.device, &self.queue, [width as f32, height as f32], &list.shaders);
         // Shader nodes' simulations step before anything is drawn.
@@ -704,11 +784,14 @@ impl Gpu {
         let layers: Vec<(Layer, Layer)> = list.layers().collect();
         let mut fonts = self.fonts.lock().unwrap();
         let mut used = 0;
-        for (from, to) in &layers {
+        // Which text renderer each layer's texts are in.
+        let mut text_at: Vec<Option<usize>> = vec![None; layers.len()];
+        for (l, (from, to)) in layers.iter().enumerate() {
             let texts = &list.texts[from.texts..to.texts];
             if texts.is_empty() {
                 continue;
             }
+            text_at[l] = Some(used);
             if text.renderers.len() <= used {
                 text.renderers.push(glyphon::TextRenderer::new(
                     &mut text.atlas,
@@ -752,42 +835,114 @@ impl Gpu {
         }
         drop(fonts);
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("surface"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: if within.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) },
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        if let Some([x, y, w, h]) = within {
-            // Only the changed rectangle is touched: emptied, then drawn
-            // again by everything that leaves paint in it.
-            pass.set_scissor_rect(x, y, w, h);
-            clear.draw(&mut pass);
-        }
-        // Layer by layer, each whole: a later layer's shapes lie over
-        // everything an earlier one drew, and a raised one's cut what
-        // lies under them first.
-        let mut used = 0;
-        for (from, to) in &layers {
-            rects.draw(&mut pass, from.rects as u32..to.rects as u32);
-            paths.draw(&mut pass, from.paths..to.paths);
-            images.draw(&mut pass, from.images..to.images);
-            shaders.draw(&mut pass, from.shaders..to.shaders);
-            particles.draw(&mut pass, from.emitters..to.emitters, images);
-            if to.texts > from.texts {
-                let renderer = &text.renderers[used];
-                used += 1;
-                if let Err(e) = renderer.render(&text.atlas, viewport, &mut pass) {
-                    log::warn!("text: {e}");
+        // The layers drawn in runs: before a run whose first layer shows a
+        // frost to make, the pass ends, the frost is read and blurred, and
+        // the next pass goes on over what was drawn.
+        let mut splits: Vec<usize> = jobs.iter().map(|j| j.0).collect();
+        splits.sort_unstable();
+        splits.dedup();
+        let mut edges = vec![0];
+        edges.extend(splits.iter().copied());
+        edges.push(layers.len());
+        let whole = [[0, 0, width, height]];
+        let rects: &[[u32; 4]] = match &within {
+            Some(r) => r.as_slice(),
+            None => &whole,
+        };
+        for (run, w) in edges.windows(2).enumerate() {
+            let (first, last) = (w[0], w[1]);
+            if run > 0
+                && let Some((source, _)) = glass
+            {
+                for (_, f) in jobs.iter().filter(|j| j.0 == first) {
+                    let Some((_, frost)) = self.frosts.get(&f.key) else { continue };
+                    let [x0, y0, x1, y1] = f.bounds;
+                    let (x0, y0) = (x0.floor() as u32, y0.floor() as u32);
+                    let (w, h) = ((x1.ceil() as u32).min(width) - x0, (y1.ceil() as u32).min(height) - y0);
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo { texture: source, mip_level: 0, origin: wgpu::Origin3d { x: x0, y: y0, z: 0 }, aspect: wgpu::TextureAspect::All },
+                        frost.source.texture.as_image_copy(),
+                        wgpu::Extent3d { width: w.min(frost.source.size[0]), height: h.min(frost.source.size[1]), depth_or_array_layers: 1 },
+                    );
+                    if let Some(blur) = &self.blur {
+                        blur.blur_frost(encoder, frost);
+                    }
                 }
             }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("surface"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if within.is_some() || run > 0 { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            // Each changed rectangle on its own, the rest untouched: emptied
+            // first, then drawn again by everything that leaves paint there.
+            for &[x, y, w, h] in rects {
+                if within.is_some() {
+                    pass.set_scissor_rect(x, y, w, h);
+                    if run == 0 {
+                        clear.draw(&mut pass);
+                    }
+                }
+                // Layer by layer, each whole: a later layer's shapes lie over
+                // everything an earlier one drew, and a raised one's cut what
+                // lies under them first.
+                for (l, (from, to)) in layers.iter().enumerate().take(last).skip(first) {
+                    shapes.draw(&mut pass, from.rects as u32..to.rects as u32);
+                    paths.draw(&mut pass, from.paths..to.paths);
+                    images.draw(&mut pass, from.images..to.images);
+                    shaders.draw(&mut pass, from.shaders..to.shaders);
+                    particles.draw(&mut pass, from.emitters..to.emitters, images);
+                    if let Some(t) = text_at[l]
+                        && let Err(e) = text.renderers[t].render(&text.atlas, viewport, &mut pass)
+                    {
+                        log::warn!("text: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A frosted glass a frame may make: its key, the area it reads (x0, y0,
+/// x1, y1, physical pixels) and its blur.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrostAt {
+    key: u64,
+    bounds: [f32; 4],
+    sigma: f32,
+}
+
+fn frosts_of(list: &DrawList) -> Vec<FrostAt> {
+    list.groups.iter().filter(|g| g.live).map(|g| FrostAt { key: g.key, bounds: g.bounds, sigma: g.sigma }).collect()
+}
+
+/// Frost textures grow by this many pixels at a time.
+const STEP: u32 = 64;
+
+/// The damage grown to every glass area it meets, until none it meets is
+/// left out: under a glass, all its area is drawn again before it is read.
+fn with_frosts(damage: Damage, frosts: &[FrostAt]) -> Damage {
+    let Damage::Within(mut rects) = damage else { return damage };
+    loop {
+        let mut grown = false;
+        for f in frosts {
+            let b = [f.bounds[0].max(0.0).floor() as u32, f.bounds[1].max(0.0).floor() as u32, f.bounds[2].ceil() as u32, f.bounds[3].ceil() as u32];
+            let area = [b[0], b[1], b[2].saturating_sub(b[0]), b[3].saturating_sub(b[1])];
+            if rects.meets(f.bounds) && !rects.covers(area) {
+                rects.add(area);
+                grown = true;
+            }
+        }
+        if !grown {
+            return Damage::Within(rects);
         }
     }
 }

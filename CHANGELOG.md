@@ -28,6 +28,17 @@ changes what a shell sees.
   frame, their glass over live windows. Nowhere else does anything change.
   `GENOMA_NO_SCENE=1` draws them here even on Stroma.
 
+### Changed
+
+- Frosted glass (`backdrop_blur`) reads what is under it from the surface as
+  drawn, at the point it is drawn, instead of drawing that again into a
+  texture of its own; its textures are kept and grow by steps, its passes
+  bound once; it is made again only when what changed meets its area.
+  Rizoma's and Floema's glass looks the same and costs less; a surface with
+  glass is drawn into a canvas.
+- Damage is a few rectangles, not one around everything: changes far apart
+  (two corners of a full-screen surface) no longer redraw the whole of it.
+
 ### Fixed
 
 - A snapshot taken by a process that also draws a surface (a compositor's
