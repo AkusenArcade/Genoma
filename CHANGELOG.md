@@ -6,18 +6,18 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## 0.1.28 — 2026-11-30
+
+### Added
+
+- `drives:include_fixed(true)`: the internal disks count too, by their
+  volumes mounted outside the system (a data disk on `/mnt/data`; never
+  `/`, `/home`, `/boot`, `/var`…), each drive marked `fixed`. They are
+  never ejected and their rate is not read; their free space is read every
+  ten seconds, so a file manager can list them beside the sticks with how
+  full they are.
+
 ## 0.1.27 — 2026-11-27
-
-### Fixed
-
-- A player's position after a seek in Firefox or Zen went back to 0 and
-  stayed wrong until pause and play: the `PropertiesChanged` that follow a
-  seek (the title losing and regaining " - YouTube") read `Position` again,
-  which these browsers answer with 0 for long stretches while playing. A
-  player's position is now read again only when its state, rate or track
-  changes; otherwise it runs on from `Seeked` and the clock, as MPRIS has it.
-
-## Unreleased
 
 ### Added
 
@@ -40,6 +40,15 @@ changes what a shell sees.
   `$XDG_CONFIG_HOME/xdg-terminals.list` (its desktop entry's command)
   before `$TERMINAL`: the choice a settings page writes is followed even
   without xdg-terminal-exec.
+
+### Fixed
+
+- A player's position after a seek in Firefox or Zen went back to 0 and
+  stayed wrong until pause and play: the `PropertiesChanged` that follow a
+  seek (the title losing and regaining " - YouTube") read `Position` again,
+  which these browsers answer with 0 for long stretches while playing. A
+  player's position is now read again only when its state, rate or track
+  changes; otherwise it runs on from `Seeked` and the clock, as MPRIS has it.
 
 ## 0.1.26 — 2026-11-27
 

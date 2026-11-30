@@ -2280,12 +2280,12 @@ removable drives through udisks2. Read again after any
 
 udisks signal; the rate and free space once a second, only while a
 
-volume is mounted.
+volume is mounted (an internal disk's free space every ten).
 
 ### `drives.list`
 
 ```luau
-read list: { { -- Stable while plugged in: what eject takes. id: string, -- Vendor and model, else the first label, else the device. name: string, -- The whole disk, "/dev/sdb". device: string, can_power_off: boolean, is_loop: boolean, -- Bytes a second being written now, page cache included: not -- safe to pull while it is above 0. rate: number, -- "mounting", "unmounting", "ejecting" or "". busy: string, -- Why the last action failed, in words, or "". error: string, volumes: { Volume } } }
+read list: { { -- Stable while plugged in: what eject takes. id: string, -- Vendor and model, else the first label, else the device. name: string, -- The whole disk, "/dev/sdb". device: string, can_power_off: boolean, is_loop: boolean, -- An internal disk (`include_fixed`): never ejected, its rate 0. fixed: boolean, -- Bytes a second being written now, page cache included: not -- safe to pull while it is above 0. rate: number, -- "mounting", "unmounting", "ejecting" or "". busy: string, -- Why the last action failed, in words, or "". error: string, volumes: { Volume } } }
 ```
 
 Plugged in, with at least one volume; by device.
@@ -2317,6 +2317,14 @@ include_loops: (self: Drives, on: boolean) -> ()
 ```
 
 Loop devices this user set up count as drives: a stick made of a file.
+
+### `drives:include_fixed`
+
+```luau
+include_fixed: (self: Drives, on: boolean) -> ()
+```
+
+Internal disks count too, by their volumes mounted outside the system (a data disk on /mnt/data; never /, /home, /boot): what a file manager lists beside the sticks. Their free space every ten seconds.
 
 ## Accounts
 

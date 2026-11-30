@@ -1450,7 +1450,7 @@ struct DrivesRef(Rc<Drives>);
 
 impl UserData for DrivesRef {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        // drives.list → { { id, name, device, can_power_off, is_loop, rate,
+        // drives.list → { { id, name, device, can_power_off, is_loop, fixed, rate,
         // busy, error, volumes = { { device, label, kind, size, mounts,
         // free }, … } }, … }
         fields.add_field_method_get("list", |lua, this| {
@@ -1462,6 +1462,7 @@ impl UserData for DrivesRef {
                 t.set("device", d.device)?;
                 t.set("can_power_off", d.can_power_off)?;
                 t.set("is_loop", d.is_loop)?;
+                t.set("fixed", d.fixed)?;
                 t.set("rate", d.rate)?;
                 t.set("busy", d.busy)?;
                 t.set("error", d.error)?;
@@ -1493,6 +1494,12 @@ impl UserData for DrivesRef {
         // drives:include_loops(true): this user's loop devices count too.
         methods.add_method("include_loops", |_, this, on: bool| {
             this.0.include_loops(on);
+            Ok(())
+        });
+        // drives:include_fixed(true): the internal disks too, by their
+        // volumes mounted outside the system.
+        methods.add_method("include_fixed", |_, this, on: bool| {
+            this.0.include_fixed(on);
             Ok(())
         });
     }

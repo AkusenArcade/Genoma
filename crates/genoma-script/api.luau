@@ -1393,7 +1393,7 @@ export type Volume = {
 
 -- @genoma/drives: removable drives through udisks2. Read again after any
 -- udisks signal; the rate and free space once a second, only while a
--- volume is mounted.
+-- volume is mounted (an internal disk's free space every ten).
 export type Drives = {
     -- Plugged in, with at least one volume; by device.
     read list: { {
@@ -1405,6 +1405,8 @@ export type Drives = {
         device: string,
         can_power_off: boolean,
         is_loop: boolean,
+        -- An internal disk (`include_fixed`): never ejected, its rate 0.
+        fixed: boolean,
         -- Bytes a second being written now, page cache included: not
         -- safe to pull while it is above 0.
         rate: number,
@@ -1421,6 +1423,10 @@ export type Drives = {
     eject: (self: Drives, id: string) -> (),
     -- Loop devices this user set up count as drives: a stick made of a file.
     include_loops: (self: Drives, on: boolean) -> (),
+    -- Internal disks count too, by their volumes mounted outside the
+    -- system (a data disk on /mnt/data; never /, /home, /boot): what a file
+    -- manager lists beside the sticks. Their free space every ten seconds.
+    include_fixed: (self: Drives, on: boolean) -> (),
 }
 
 -- @genoma/capture: screenshots through wlr-screencopy, taken on the
