@@ -1,0 +1,110 @@
+//! `stroma-scene-v1`: on Stroma, a layer surface's frames go to the
+//! compositor as draw lists instead of being drawn here. The surface keeps a
+//! 1×1 transparent buffer stretched to its size, so it stays mapped and takes
+//! the pointer and the keys as before. Anywhere else nothing of this is used.
+//! `GENOMA_NO_SCENE=1` draws here even on Stroma.
+
+use std::{io::Write, os::fd::OwnedFd};
+
+use genoma_render::{DrawList, wire::Encoder};
+use genoma_scene::Blur;
+use smithay_client_toolkit::reexports::client::{
+    QueueHandle,
+    globals::GlobalList,
+    protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm},
+};
+
+use super::{App, Ignore};
+
+#[allow(non_upper_case_globals, non_camel_case_types, unused_imports, missing_docs, clippy::all)]
+pub mod protocol {
+    use smithay_client_toolkit::reexports::client as wayland_client;
+    use smithay_client_toolkit::reexports::client::protocol::*;
+    pub mod __interfaces {
+        use smithay_client_toolkit::reexports::client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("protocols/stroma-scene-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("protocols/stroma-scene-v1.xml");
+}
+
+pub use protocol::{stroma_scene_manager_v1::StromaSceneManagerV1, stroma_scene_v1::StromaSceneV1};
+
+/// What sending lists takes, for the whole connection.
+pub struct SceneOut {
+    pub manager: StromaSceneManagerV1,
+    encoder: Encoder,
+    /// The 1×1 transparent picture every listed surface shows.
+    pub pixel: WlBuffer,
+}
+
+impl SceneOut {
+    /// There when the compositor offers the protocol and it is not refused.
+    pub fn bind(globals: &GlobalList, qh: &QueueHandle<App>) -> Option<SceneOut> {
+        if std::env::var_os("GENOMA_NO_SCENE").is_some() {
+            return None;
+        }
+        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=1, Ignore).ok()?;
+        let shm: WlShm = globals.bind(qh, 1..=1, Ignore).ok()?;
+        // Not sealed: the compositor maps a pool to write as well as read.
+        let fd = memfd(&[0; 4]).ok()?;
+        let pool = shm.create_pool(std::os::fd::AsFd::as_fd(&fd), 4, qh, Ignore);
+        let pixel = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, Ignore);
+        pool.destroy();
+        log::info!("the compositor draws the layer surfaces' lists (stroma-scene-v1)");
+        Some(SceneOut { manager, encoder: Encoder::default(), pixel })
+    }
+
+    /// A frame's list sent for `scene`, with the resources it names that
+    /// the compositor has not had yet. Applied on the surface's next commit.
+    pub fn send(&mut self, scene: &StromaSceneV1, list: &DrawList, blurs: &[Blur], scale: f64) -> Result<(), String> {
+        let (bytes, resources) = self.encoder.encode(list);
+        for r in resources {
+            let fd = sealed(&r.bytes).map_err(|e| e.to_string())?;
+            self.manager.resource(r.kind as u32, (r.key >> 32) as u32, r.key as u32, std::os::fd::AsFd::as_fd(&fd), r.bytes.len() as u32);
+        }
+        let shapes: Vec<[f32; 5]> = blurs
+            .iter()
+            .filter_map(|b| match b {
+                Blur::Rounded(r) => Some(*r),
+                // A turned shape's outline: its bounds, until Stroma takes outlines.
+                Blur::Outline(points) => {
+                    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+                    for p in points {
+                        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+                    }
+                    (lo[0] < hi[0]).then_some([lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1], 0.0])
+                }
+            })
+            .collect();
+        let mut body = Vec::with_capacity(4 + shapes.len() * 20 + bytes.len());
+        body.extend_from_slice(&(shapes.len() as u32).to_le_bytes());
+        for s in &shapes {
+            for v in s {
+                body.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        body.extend_from_slice(&bytes);
+        let fd = sealed(&body).map_err(|e| e.to_string())?;
+        scene.set_list(std::os::fd::AsFd::as_fd(&fd), body.len() as u32, scale);
+        Ok(())
+    }
+}
+
+/// `bytes` in a memfd sealed against change: the compositor reads it as
+/// sent, and no one can shrink it under its reading.
+fn sealed(bytes: &[u8]) -> std::io::Result<OwnedFd> {
+    use rustix::fs::SealFlags;
+    let fd = memfd(bytes)?;
+    rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL)?;
+    Ok(fd)
+}
+
+fn memfd(bytes: &[u8]) -> std::io::Result<OwnedFd> {
+    use rustix::fs::MemfdFlags;
+    let fd = rustix::fs::memfd_create(c"genoma-scene", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
+    let mut file = std::fs::File::from(fd);
+    file.write_all(bytes)?;
+    Ok(OwnedFd::from(file))
+}

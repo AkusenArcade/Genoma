@@ -22,6 +22,11 @@ changes what a shell sees.
   shell's surfaces in its own frame. Large payloads (pixels, fields,
   meshes, shader sources, births) travel once by key; texts travel as text
   and attributes and are shaped again; a list decoded is the list encoded.
+- On Stroma (`stroma-scene-v1`), layer surfaces send their frames to the
+  compositor as draw lists, with their glass shapes, and keep a 1×1
+  transparent buffer stretched to their size; Stroma draws them in its own
+  frame, their glass over live windows. Nowhere else does anything change.
+  `GENOMA_NO_SCENE=1` draws them here even on Stroma.
 
 ### Fixed
 

@@ -20,6 +20,9 @@ accesskit = "0.25"
 accesskit_unix = "0.24"
 notify = "8"
 smithay-client-toolkit.workspace = true
+# stroma-scene-v1's client code, made from protocols/stroma-scene-v1.xml.
+wayland-scanner = "0.31"
+wayland-backend = "0.3"
 rustix = { version = "1.1", features = ["termios", "stdio", "thread", "pipe", "fs"] }
 libc = "0.2.191"
 serde_json = { version = "1", features = ["preserve_order"] }

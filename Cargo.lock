@@ -1130,6 +1130,8 @@ dependencies = [
  "rustix",
  "serde_json",
  "smithay-client-toolkit",
+ "wayland-backend",
+ "wayland-scanner",
 ]
 
 [[package]]

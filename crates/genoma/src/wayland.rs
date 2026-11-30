@@ -201,6 +201,10 @@ struct Surface {
     viewport: Option<WpViewport>,
     effect: Option<ExtBackgroundEffectSurfaceV1>,
     target_made: bool,
+    /// On Stroma: the object its lists go through, instead of a swapchain.
+    listed: Option<scene_out::StromaSceneV1>,
+    /// The 1×1 picture is attached: the surface is mapped.
+    pixel_attached: bool,
     /// The surface's size in logical units, as last configured.
     logical: (u32, u32),
     /// What the content asks for; differs from `logical` until a configure.
@@ -320,6 +324,8 @@ impl Surface {
             viewport,
             effect,
             target_made: false,
+            listed: None,
+            pixel_attached: false,
             logical: (1, 1),
             wanted: (1, 1),
             scale: 1.0,
@@ -376,6 +382,8 @@ pub struct App {
     /// None where the compositor has none (GNOME): windows open all the same.
     layer_shell: Option<LayerShell>,
     viewporter: Option<WpViewporter>,
+    /// Stroma's: layer surfaces sent as lists (scene_out.rs).
+    scene_out: Option<scene_out::SceneOut>,
     fractional: Option<WpFractionalScaleManagerV1>,
     main_device: Option<u64>,
     feedback_done: bool,
@@ -546,6 +554,7 @@ impl App {
             compositor: CompositorState::bind(&globals, &qh).expect("wl_compositor"),
             layer_shell: LayerShell::bind(&globals, &qh).ok(),
             viewporter: globals.bind(&qh, 1..=1, Ignore).ok(),
+            scene_out: scene_out::SceneOut::bind(&globals, &qh),
             fractional: globals.bind(&qh, 1..=1, Ignore).ok(),
             conn: conn.clone(),
             qh: qh.clone(),
@@ -2445,6 +2454,14 @@ impl App {
             }
         }
         let Some(surface) = s.role.wl_surface().cloned() else { return };
+        // On Stroma, a layer surface (with a viewport to stretch its picture)
+        // sends its lists: no swapchain.
+        if !s.target_made
+            && let (Some(out), Some(_), true) = (&self.scene_out, &s.viewport, s.role.layer().is_some())
+        {
+            s.listed = Some(out.manager.get_scene(&surface, qh, Ignore));
+            s.target_made = true;
+        }
         if !s.target_made {
             let wl = NonNull::new(surface.id().as_ptr() as *mut c_void).unwrap();
             // Safety: the display lives as long as the connection, the surface
@@ -2600,6 +2617,7 @@ impl App {
         // new, and its callback would ask for the next frame too soon.
         s.frame_asked += 1;
         s.frame_pending = true;
+        let listed_surface = surface.clone();
         let commit = {
             let (qh, conn, viewport) = (qh.clone(), self.conn.clone(), s.viewport.clone());
             let (logical, scale, asked) = (s.logical, s.scale, s.frame_asked);
@@ -2619,7 +2637,25 @@ impl App {
                 }
             }
         };
-        renderer.draw(s.id, width, height, list, Box::new(commit));
+        match (&s.listed, &mut self.scene_out) {
+            (Some(listed), Some(out)) => {
+                // The closure has the surface; this is the same one.
+                let wl = listed_surface;
+                // The viewport and the frame callback, as a presented frame.
+                commit(true);
+                if !s.pixel_attached {
+                    wl.attach(Some(&out.pixel), 0, 0);
+                    wl.damage_buffer(0, 0, 1, 1);
+                    s.pixel_attached = true;
+                }
+                if let Err(e) = out.send(listed, &list, s.scene.borrow().blur_shapes(), s.scale) {
+                    log::error!("surface {}: list not sent: {e}", s.id);
+                }
+                wl.commit();
+                let _ = self.conn.flush();
+            }
+            _ => renderer.draw(s.id, width, height, list, Box::new(commit)),
+        }
         let built = started.elapsed();
         s.built_ms = built.as_secs_f32() * 1000.0;
         log::trace!("build {} us", built.as_micros());
@@ -4005,6 +4041,7 @@ mod capture;
 mod displays;
 mod gamma;
 mod gesture;
+mod scene_out;
 mod wm;
 smithay_client_toolkit::delegate_dispatch2!(App);
 

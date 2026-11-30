@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="stroma_scene_v1">
+  <copyright>
+    Copyright 2026 Akusen. GPL-3.0-or-later, as Stroma.
+  </copyright>
+
+  <description summary="a surface's content sent as a draw list">
+    A client drawing with Genoma sends, for a surface, the draw list it would
+    have drawn into it, and Stroma draws that list in its own frame. The
+    surface stays mapped (a 1x1 transparent buffer stretched by the
+    viewporter), so its input, focus and layer-shell placement are as for any
+    surface. A client that does not find the global draws its surfaces itself.
+
+    Lists and resources are encoded by genoma_render::wire, version 1. Large
+    payloads (pictures, distance fields, meshes, shader sources, births) are
+    sent once per client as resources named by a key; lists name them.
+
+    This protocol is private to Stroma and Genoma, and changes with them.
+  </description>
+
+  <interface name="stroma_scene_manager_v1" version="1">
+    <request name="destroy" type="destructor"/>
+
+    <request name="get_scene">
+      <description summary="send this surface's content as lists">
+        A surface may have one scene object.
+      </description>
+      <arg name="id" type="new_id" interface="stroma_scene_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="resource">
+      <description summary="a payload lists will name">
+        Sent before the first list that names it. kind is
+        genoma_render::wire::Kind. The fd is a sealed memfd of size bytes;
+        Stroma reads it and closes it.
+      </description>
+      <arg name="kind" type="uint"/>
+      <arg name="key_hi" type="uint"/>
+      <arg name="key_lo" type="uint"/>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="forget">
+      <description summary="a resource no list will name again"/>
+      <arg name="kind" type="uint"/>
+      <arg name="key_hi" type="uint"/>
+      <arg name="key_lo" type="uint"/>
+    </request>
+  </interface>
+
+  <interface name="stroma_scene_v1" version="1">
+    <request name="destroy" type="destructor">
+      <description summary="the surface draws itself again"/>
+    </request>
+
+    <request name="set_list">
+      <description summary="the surface's next content">
+        Double-buffered: applied on the surface's next commit. The memfd holds
+        the blur shapes first (a u32 count, then x, y, width, height, radius
+        as f32 each, logical units from the surface's corner), then the list,
+        physical pixels from the surface's corner at the surface's scale.
+      </description>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
+      <arg name="scale" type="fixed"/>
+    </request>
+  </interface>
+</protocol>
