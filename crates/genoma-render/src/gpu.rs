@@ -34,6 +34,9 @@ pub(crate) struct Gpu {
     /// size, and the pass count when it was drawn.
     previous: HashMap<(u64, usize), (wgpu::TextureView, [u32; 2], u64)>,
     passes_drawn: u64,
+    /// The format the pipelines were made for, by the first drawing: every
+    /// later target draws in it too.
+    pipeline_format: Option<wgpu::TextureFormat>,
     externals: external::Externals,
 }
 
@@ -163,6 +166,7 @@ impl Gpu {
             damaged: crate::Damage::Whole,
             previous: HashMap::new(),
             passes_drawn: 0,
+            pipeline_format: None,
             externals: Default::default(),
         })
     }
@@ -227,11 +231,13 @@ impl Gpu {
         }
         // Non-sRGB, so the blending happens in the same space the compositor
         // and every other client blend in.
+        // The pipelines' own format first, when something was drawn before.
         let format = caps
             .formats
             .iter()
             .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .find(|f| Some(*f) == self.pipeline_format)
+            .or_else(|| caps.formats.iter().copied().find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)))
             .unwrap_or(caps.formats[0]);
         // Mailbox: the frame callback paces the frames (one per callback),
         // and the compositor takes the latest whose drawing is done. Fifo
@@ -480,12 +486,16 @@ impl Gpu {
     /// shows it. Each is submitted on its own: the pipelines hold one
     /// frame's data, and the surface's frame comes after.
     /// `list` drawn into a texture of `width` × `height` and read back as
-    /// straight-alpha RGBA. The pipelines are made for the format the first
-    /// drawing used: a snapshot shares an engine only with others.
+    /// straight-alpha RGBA. Drawn in the pipelines' format when a surface
+    /// came first (a compositor's screen is BGRA), swapped back on reading.
     pub(crate) fn snapshot(&mut self, width: u32, height: u32, list: &DrawList) -> Result<Vec<u8>, String> {
         const SNAPSHOT: SurfaceId = SurfaceId::MAX;
         // Not sRGB, as the surfaces are not: colours arrive encoded.
-        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let format = match self.pipeline_format {
+            Some(f @ wgpu::TextureFormat::Bgra8Unorm) => f,
+            _ => wgpu::TextureFormat::Rgba8Unorm,
+        };
+        let bgra = format == wgpu::TextureFormat::Bgra8Unorm;
         let (width, height) = (width.max(1), height.max(1));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("snapshot"),
@@ -536,7 +546,8 @@ impl Gpu {
                 // Drawn premultiplied: straight for a picture file.
                 let a = p[3];
                 let un = |c: u8| if a == 0 { 0 } else { ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8 };
-                out.extend_from_slice(&[un(p[0]), un(p[1]), un(p[2]), a]);
+                let (r, b) = if bgra { (p[2], p[0]) } else { (p[0], p[2]) };
+                out.extend_from_slice(&[un(r), un(p[1]), un(b), a]);
             }
         }
         drop(mapped);
@@ -545,6 +556,7 @@ impl Gpu {
     }
 
     fn draw_groups(&mut self, id: SurfaceId, format: wgpu::TextureFormat, list: &DrawList) {
+        self.pipeline_format.get_or_insert(format);
         for group in &list.groups {
             if self.images.as_ref().is_some_and(|i| i.has(group.key)) || self.shaders.as_ref().is_some_and(|s| s.has_backdrop(group.key)) {
                 continue;
