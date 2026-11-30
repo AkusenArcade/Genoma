@@ -114,3 +114,32 @@ fn a_live_frost_blurs_what_is_drawn_under_it() {
     // Outside the glass, untouched.
     assert_eq!(at(2, 2), [255, 0, 0, 255]);
 }
+
+/// Two glasses, one over the other's layer, share the surface's frost: each
+/// blurs what is under it where it is, the upper one the lower one too.
+#[test]
+fn two_glasses_share_the_frost_each_its_own_area() {
+    let Some(r) = renderer() else { return };
+    r.bring(41, pixels([0, 0, 255, 255])).expect("bring");
+    r.bring(42, pixels([255, 0, 0, 255])).expect("bring");
+    r.name(31, 41, None);
+    r.name(32, 42, None);
+    let mut list = DrawList::default();
+    list.push_image(Image { key: 31, origin: [0.0, 0.0], size: [64.0, 128.0], ..picture(0, 0) });
+    list.push_image(Image { key: 32, origin: [64.0, 0.0], size: [64.0, 128.0], ..picture(0, 0) });
+    let glass = |list: &mut DrawList, key: u64, y: f32| {
+        list.groups.push(genoma_render::Group { key, list: DrawList::default(), bounds: [32.0, y, 96.0, y + 64.0], sigma: 6.0, passes: Vec::new(), live: true });
+        list.split();
+        list.push_image(Image { key, origin: [40.0, y + 8.0], size: [48.0, 48.0], uv: [0.125, 0.125, 0.875, 0.875], ..picture(0, 0) });
+    };
+    glass(&mut list, 1 << 63 | 1, 0.0);
+    glass(&mut list, 1 << 63 | 2, 64.0);
+    let rgba = r.snapshot(128, 128, list).expect("snapshot");
+    let at = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4].try_into().unwrap() };
+    for y in [32, 96] {
+        let m = at(64, y);
+        assert!(m[0] > 60 && m[2] > 60, "both colours under the glass at y {y}: {m:?}");
+        assert!(at(44, y)[0] > at(44, y)[2] && at(84, y)[2] > at(84, y)[0], "each side its own at y {y}");
+    }
+    assert_eq!(at(2, 2), [255, 0, 0, 255]);
+}

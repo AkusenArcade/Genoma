@@ -12,6 +12,9 @@ struct Params {
     sigma: f32,
     taps: f32,
     _pad: vec2<f32>,
+    // Where the pass reads in the source, 0…1 units: x, y, width, height of
+    // what the target's viewport covers.
+    region: vec4<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -33,11 +36,12 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
 
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
+    let uv = params.region.xy + in.uv * params.region.zw;
     if (params.taps < 0.5) {
-        return textureSample(source, smp, in.uv);
+        return textureSample(source, smp, uv);
     }
     // Pairs of taps read between two texels at once, weighted as both.
-    var sum = textureSample(source, smp, in.uv);
+    var sum = textureSample(source, smp, uv);
     var total = 1.0;
     let two = 2.0 * params.sigma * params.sigma;
     let n = i32(params.taps);
@@ -47,7 +51,7 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
         let w = a + b;
         let at = (f32(k) * a + f32(k + 1) * b) / w;
         let offset = params.direction * params.texel * at;
-        sum = sum + (textureSample(source, smp, in.uv + offset) + textureSample(source, smp, in.uv - offset)) * w;
+        sum = sum + (textureSample(source, smp, uv + offset) + textureSample(source, smp, uv - offset)) * w;
         total = total + 2.0 * w;
     }
     return sum / total;
@@ -57,6 +61,180 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
 /// The widest a pass blurs, in its own texels, before the texture is
 /// halved instead.
 const MOST: f32 = 4.0;
+
+/// A pass's parameters: 12 floats, and where the next one starts in the
+/// shared buffer (dynamic offsets go by 256).
+const PARAMS: u64 = 48;
+const STRIDE: u64 = 256;
+/// Halvings a frost may take: σ up to 64 physical pixels, more than any
+/// glass asks for.
+const LEVELS: usize = 4;
+
+fn params(source: [u32; 2], direction: [f32; 2], sigma: f32, region: [f32; 4]) -> [f32; 12] {
+    let taps = if direction == [0.0, 0.0] { 0.0 } else { (sigma * 3.0).ceil().max(1.0) };
+    [1.0 / source[0] as f32, 1.0 / source[1] as f32, direction[0], direction[1], sigma, taps, 0.0, 0.0, region[0], region[1], region[2], region[3]]
+}
+
+/// How many halvings a blur of `sigma` takes, and its sigma after them.
+pub(crate) fn levels(sigma: f32) -> (usize, f32) {
+    let (mut n, mut s) = (0, sigma);
+    while s > MOST && n < LEVELS {
+        n += 1;
+        s /= 2.0;
+    }
+    (n, s)
+}
+
+/// A glass to frost: its area on the surface (x0, y0, x1, y1, physical
+/// pixels, whole) and its blur.
+#[derive(Clone, Copy)]
+pub(crate) struct Glass {
+    pub area: [u32; 4],
+    pub sigma: f32,
+}
+
+/// The frosted glass of one surface: textures at the surface's size halved,
+/// and the frosts per number of halvings, shared by every glass on it and
+/// written region by region, so a frame makes none, whatever the glasses do.
+/// What a glass shows is `out[level]` where its area is.
+pub(crate) struct Chain {
+    pub size: [u32; 2],
+    halves: Vec<Sheet>,
+    across: Vec<Option<Sheet>>,
+    pub out: Vec<Option<Sheet>>,
+    params: wgpu::Buffer,
+    capacity: u64,
+    /// Bindings that read each half, each `across`, and the surface itself.
+    from_half: Vec<wgpu::BindGroup>,
+    from_across: Vec<Option<wgpu::BindGroup>>,
+    from_surface: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    /// Parameters written this frame, at their offsets.
+    written: Vec<[f32; 12]>,
+}
+
+impl Chain {
+    pub(crate) fn new(pipeline: &Pipeline, device: &wgpu::Device, size: [u32; 2]) -> Chain {
+        let capacity = 256;
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frost params"),
+            size: capacity * STRIDE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut halves = Vec::new();
+        let mut at = size;
+        for _ in 0..LEVELS {
+            at = [at[0].div_ceil(2).max(1), at[1].div_ceil(2).max(1)];
+            halves.push(Sheet::new(device, pipeline.format, at, "frost half"));
+        }
+        let from_half = halves.iter().map(|h| pipeline.bind_view(device, &h.view, &params)).collect();
+        Chain {
+            size,
+            halves,
+            across: (0..=LEVELS).map(|_| None).collect(),
+            out: (0..=LEVELS).map(|_| None).collect(),
+            params,
+            capacity,
+            from_half,
+            from_across: (0..=LEVELS).map(|_| None).collect(),
+            from_surface: None,
+            written: Vec::new(),
+        }
+    }
+
+    fn level_size(&self, level: usize) -> [u32; 2] {
+        if level == 0 { self.size } else { self.halves[level - 1].size }
+    }
+
+    /// The textures for a frost of `level` halvings, made the first time.
+    /// True when made now (its picture is to be named again).
+    pub(crate) fn ensure(&mut self, pipeline: &Pipeline, device: &wgpu::Device, level: usize) -> bool {
+        if self.out[level].is_some() {
+            return false;
+        }
+        let size = self.level_size(level);
+        let across = Sheet::new(device, pipeline.format, size, "frost across");
+        self.from_across[level] = Some(pipeline.bind_view(device, &across.view, &self.params));
+        self.across[level] = Some(across);
+        self.out[level] = Some(Sheet::new(device, pipeline.format, size, "frost"));
+        true
+    }
+
+    /// One pass's parameters, at the next offset.
+    fn param(&mut self, p: [f32; 12]) -> u32 {
+        self.written.push(p);
+        ((self.written.len() - 1) as u64 * STRIDE) as u32
+    }
+
+    /// The glasses' areas of `surface` (the surface as drawn so far) blurred
+    /// into `out`: each halving, then across and down, one pass each for all
+    /// of them.
+    pub(crate) fn frost(&mut self, pipeline: &Pipeline, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, surface: &wgpu::Texture, glasses: &[Glass]) {
+        if glasses.is_empty() {
+            return;
+        }
+        if self.from_surface.as_ref().is_none_or(|(t, _)| t != surface) {
+            let view = surface.create_view(&Default::default());
+            self.from_surface = Some((surface.clone(), pipeline.bind_view(device, &view, &self.params)));
+        }
+        // Each glass's region at each level, halved from the one before, so
+        // a halving reads exactly the texels under it.
+        let plan: Vec<(usize, f32, Vec<[u32; 4]>)> = glasses
+            .iter()
+            .map(|g| {
+                let (n, s) = levels(g.sigma);
+                let mut regions = vec![g.area];
+                for _ in 0..n {
+                    let r = *regions.last().expect("one");
+                    regions.push([r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)]);
+                }
+                (n, s, regions)
+            })
+            .collect();
+        let deepest = plan.iter().map(|p| p.0).max().unwrap_or(0);
+        for level in 1..=deepest {
+            let from = self.level_size(level - 1);
+            let mut draws = Vec::new();
+            for (n, _, regions) in &plan {
+                if *n >= level {
+                    let r = regions[level];
+                    let read = [(2 * r[0]) as f32 / from[0] as f32, (2 * r[1]) as f32 / from[1] as f32, (2 * (r[2] - r[0])) as f32 / from[0] as f32, (2 * (r[3] - r[1])) as f32 / from[1] as f32];
+                    draws.push((r, self.param(params(from, [0.0, 0.0], 0.0, read))));
+                }
+            }
+            let source = if level == 1 { &self.from_surface.as_ref().expect("bound").1 } else { &self.from_half[level - 2] };
+            pipeline.regions(encoder, &self.halves[level - 1].view, source, &draws);
+        }
+        for level in 0..=deepest {
+            let at: Vec<&(usize, f32, Vec<[u32; 4]>)> = plan.iter().filter(|p| p.0 == level).collect();
+            if at.is_empty() {
+                continue;
+            }
+            let size = self.level_size(level);
+            let read = |r: [u32; 4]| [r[0] as f32 / size[0] as f32, r[1] as f32 / size[1] as f32, (r[2] - r[0]) as f32 / size[0] as f32, (r[3] - r[1]) as f32 / size[1] as f32];
+            let across: Vec<_> = at.iter().map(|(_, s, regions)| (regions[level], self.param(params(size, [1.0, 0.0], *s, read(regions[level]))))).collect();
+            let down: Vec<_> = at.iter().map(|(_, s, regions)| (regions[level], self.param(params(size, [0.0, 1.0], *s, read(regions[level]))))).collect();
+            let source = if level == 0 { &self.from_surface.as_ref().expect("bound").1 } else { &self.from_half[level - 1] };
+            pipeline.regions(encoder, &self.across[level].as_ref().expect("ensured").view, source, &across);
+            let from_across = self.from_across[level].as_ref().expect("ensured");
+            pipeline.regions(encoder, &self.out[level].as_ref().expect("ensured").view, from_across, &down);
+        }
+    }
+
+    /// This frame's parameters, written before its passes run. False when
+    /// there were more than the buffer holds (the chain is to be made
+    /// again, larger).
+    pub(crate) fn flush(&mut self, queue: &wgpu::Queue) -> bool {
+        if self.written.len() as u64 > self.capacity {
+            self.written.clear();
+            return false;
+        }
+        for (i, p) in self.written.drain(..).enumerate() {
+            queue.write_buffer(&self.params, i as u64 * STRIDE, bytemuck::cast_slice(&p));
+        }
+        true
+    }
+}
 
 pub(crate) struct Pipeline {
     pipeline: wgpu::RenderPipeline,
@@ -92,97 +270,7 @@ impl Sheet {
     }
 }
 
-/// A frosted glass's textures, kept between frames and used again: what was
-/// under it (copied from the surface), its halvings, and the blurred
-/// picture its image shows. Made again only when its size or blur changes.
-pub(crate) struct Frost {
-    pub source: Sheet,
-    halves: Vec<Sheet>,
-    across: Sheet,
-    pub out: Sheet,
-    /// Each pass's parameters and textures, bound once: from the source
-    /// through the halvings, across, and down into `out`.
-    steps: Vec<wgpu::BindGroup>,
-    /// What it was made for: size and blur.
-    pub made_for: ([u32; 2], u32),
-}
-
-impl Frost {
-    pub(crate) fn fits(&self, size: [u32; 2], sigma: f32) -> bool {
-        self.made_for == (size, sigma.to_bits())
-    }
-}
-
 impl Pipeline {
-    /// The textures a frost of `size` blurred over `sigma` needs.
-    pub(crate) fn frost(&self, device: &wgpu::Device, size: [u32; 2], sigma: f32) -> Frost {
-        let source = Sheet::new(device, self.format, size, "frost under");
-        let (mut at, mut s) = (source.size, sigma);
-        let mut halves = Vec::new();
-        while s > MOST && at[0] > 8 && at[1] > 8 {
-            at = [at[0].div_ceil(2), at[1].div_ceil(2)];
-            halves.push(Sheet::new(device, self.format, at, "frost half"));
-            s /= 2.0;
-        }
-        let across = Sheet::new(device, self.format, at, "frost across");
-        let out = Sheet::new(device, self.format, at, "frost");
-        let mut steps = Vec::new();
-        let mut from = &source;
-        for half in &halves {
-            steps.push(self.bind(device, from, [0.0, 0.0], 0.0));
-            from = half;
-        }
-        steps.push(self.bind(device, from, [1.0, 0.0], s));
-        steps.push(self.bind(device, &across, [0.0, 1.0], s));
-        Frost { source, halves, across, out, steps, made_for: (size, sigma.to_bits()) }
-    }
-
-    /// The frost's `source` blurred into its `out`, through its own sheets
-    /// and the bindings made with them.
-    pub(crate) fn blur_frost(&self, encoder: &mut wgpu::CommandEncoder, frost: &Frost) {
-        let targets = frost.halves.iter().chain([&frost.across, &frost.out]);
-        for (step, to) in frost.steps.iter().zip(targets) {
-            self.draw(encoder, step, to);
-        }
-    }
-
-    /// A pass's parameters and source, bound.
-    fn bind(&self, device: &wgpu::Device, from: &Sheet, direction: [f32; 2], sigma: f32) -> wgpu::BindGroup {
-        use wgpu::util::DeviceExt;
-        let taps = if direction == [0.0, 0.0] { 0.0 } else { (sigma * 3.0).ceil().max(1.0) };
-        let params: [f32; 8] = [1.0 / from.size[0] as f32, 1.0 / from.size[1] as f32, direction[0], direction[1], sigma, taps, 0.0, 0.0];
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("blur"),
-            contents: bytemuck::cast_slice(&params),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("blur"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from.view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: buffer.as_entire_binding() },
-            ],
-        })
-    }
-
-    fn draw(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup, to: &Sheet) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("blur"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &to.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, group, &[]);
-        pass.draw(0..3, 0..1);
-    }
-
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipeline {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blur"), source: wgpu::ShaderSource::Wgsl(SOURCE.into()) });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -207,7 +295,8 @@ impl Pipeline {
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    // Dynamic: one buffer holds every region's parameters.
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(PARAMS) },
                     count: None,
                 },
             ],
@@ -244,10 +333,55 @@ impl Pipeline {
         Pipeline { pipeline, layout, sampler, format }
     }
 
+    /// A binding that reads `view`, with the shared parameters.
+    fn bind_view(&self, device: &wgpu::Device, view: &wgpu::TextureView, params: &wgpu::Buffer) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frost"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: params, offset: 0, size: wgpu::BufferSize::new(PARAMS) }),
+                },
+            ],
+        })
+    }
+
+    /// One pass into `target`, each region drawn through its own viewport
+    /// with its parameters (an offset into the shared buffer); the rest of
+    /// the target kept.
+    fn regions(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, source: &wgpu::BindGroup, draws: &[([u32; 4], u32)]) {
+        if draws.is_empty() {
+            return;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("frost"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        for &([x0, y0, x1, y1], offset) in draws {
+            let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+            if w == 0 || h == 0 {
+                continue;
+            }
+            pass.set_viewport(x0 as f32, y0 as f32, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x0, y0, w, h);
+            pass.set_bind_group(0, source, &[offset]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     fn pass(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, from: &Sheet, to: &Sheet, direction: [f32; 2], sigma: f32) {
         use wgpu::util::DeviceExt;
-        let taps = if direction == [0.0, 0.0] { 0.0 } else { (sigma * 3.0).ceil().max(1.0) };
-        let params: [f32; 8] = [1.0 / from.size[0] as f32, 1.0 / from.size[1] as f32, direction[0], direction[1], sigma, taps, 0.0, 0.0];
+        let params = params(from.size, direction, sigma, [0.0, 0.0, 1.0, 1.0]);
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("blur"),
             contents: bytemuck::cast_slice(&params),
@@ -273,7 +407,7 @@ impl Pipeline {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, &group, &[0]);
         pass.draw(0..3, 0..1);
     }
 

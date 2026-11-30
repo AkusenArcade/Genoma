@@ -37,9 +37,9 @@ pub(crate) struct Gpu {
     /// The format the pipelines were made for, by the first drawing: every
     /// later target draws in it too.
     pipeline_format: Option<wgpu::TextureFormat>,
-    /// Frosted glass read from the surfaces, by key, with the surface each
-    /// belongs to: kept while it is shown, made again where it changed.
-    frosts: HashMap<u64, (SurfaceId, blur::Frost)>,
+    /// Each surface's frosted glass: textures at its size, shared by all
+    /// its glasses, made once.
+    chains: HashMap<SurfaceId, blur::Chain>,
     /// The clusters' keys the frame being drawn shows: kept with it.
     frost_used: Vec<u64>,
     externals: external::Externals,
@@ -172,7 +172,7 @@ impl Gpu {
             previous: HashMap::new(),
             passes_drawn: 0,
             pipeline_format: None,
-            frosts: HashMap::new(),
+            chains: HashMap::new(),
             frost_used: Vec::new(),
             externals: Default::default(),
         })
@@ -268,6 +268,7 @@ impl Gpu {
 
     pub(crate) fn destroy_target(&mut self, id: SurfaceId) {
         self.targets.remove(&id);
+        self.chains.remove(&id);
         self.recent.remove(&id);
         self.stats.lock().unwrap().surfaces.remove(&id);
         if let Some(images) = &mut self.images {
@@ -294,7 +295,6 @@ impl Gpu {
         if let Some(shaders) = &mut self.shaders {
             shaders.release(id, &keep);
         }
-        self.frosts.retain(|key, (owner, _)| *owner != id || keep.contains(key));
         let took = started.elapsed();
         log::trace!("render {} us", took.as_micros());
         let tally = self.tallies.entry(id).or_insert((0, Default::default(), Default::default(), std::time::Instant::now()));
@@ -405,7 +405,8 @@ impl Gpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: target.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                // Read by its own frosted glass, too.
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -520,7 +521,8 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            // Read back, and by its own frosted glass.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -692,59 +694,46 @@ impl Gpu {
         // Frosted glass to make in this frame: each read from `view`'s
         // texture once the layers under its image are drawn. One outside the
         // redrawn area keeps its frost.
-        let mut jobs: Vec<(usize, FrostAt)> = Vec::new();
-        // The images as drawn: frosted glass shows its part of its cluster's
-        // frost, so its key and uv are the cluster's.
+        let mut jobs: Vec<(usize, blur::Glass)> = Vec::new();
+        // The images as drawn: frosted glass shows its area of the surface's
+        // frost, so its key and uv are the frost's.
         let mut patched: Option<Vec<crate::Image>> = None;
         if let Some((_, frosts)) = glass {
             let layers: Vec<(Layer, Layer)> = list.layers().collect();
-            // Each glass: its image, its layer, its area inside the surface.
-            let mut placed: Vec<(usize, usize, FrostAt)> = Vec::new();
+            let blur = self.blur.get_or_insert_with(|| blur::Pipeline::new(&self.device, format));
+            let chain = self.chains.entry(id).or_insert_with(|| blur::Chain::new(blur, &self.device, [width, height]));
+            if chain.size != [width, height] {
+                *chain = blur::Chain::new(blur, &self.device, [width, height]);
+            }
+            let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
+            let mut shown = list.images.clone();
             for f in frosts {
-                let b = [f.bounds[0].max(0.0), f.bounds[1].max(0.0), f.bounds[2].min(width as f32), f.bounds[3].min(height as f32)];
-                if b[2] - b[0] < 1.0 || b[3] - b[1] < 1.0 {
+                let area = [f.bounds[0].max(0.0).floor() as u32, f.bounds[1].max(0.0).floor() as u32, (f.bounds[2].ceil() as u32).min(width), (f.bounds[3].ceil() as u32).min(height)];
+                if area[2] <= area[0] || area[3] <= area[1] {
                     continue;
                 }
                 let Some(i) = list.images.iter().position(|i| i.key == f.key) else { continue };
                 let Some(layer) = layers.iter().position(|(a, z)| i >= a.images && i < z.images) else { continue };
-                placed.push((layer, i, FrostAt { bounds: b, ..*f }));
-            }
-            // One frost a glass. (Gathering glasses whose areas meet into one
-            // blur was tried: no gain, measured 2026-11-30.)
-            let clusters: Vec<(usize, f32, [f32; 4], Vec<usize>)> = placed.iter().enumerate().map(|(n, (layer, _, f))| (*layer, f.sigma, f.bounds, vec![n])).collect();
-            let blur = self.blur.get_or_insert_with(|| blur::Pipeline::new(&self.device, format));
-            let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
-            let mut shown = list.images.clone();
-            for (layer, sigma, b, members) in clusters {
-                // Its texture's own name, apart from the glass's image key.
-                let key = members.iter().map(|m| placed[*m].2.key).min().expect("one") ^ (1 << 62);
-                // Grown by steps, so a glass that grows keeps its textures
-                // until it passes a step.
-                let size = [((b[2] - b[0]).ceil() as u32).div_ceil(STEP) * STEP, ((b[3] - b[1]).ceil() as u32).div_ceil(STEP) * STEP];
-                let fresh = match self.frosts.get(&key) {
-                    Some((_, frost)) => !frost.fits(size, sigma),
-                    None => true,
-                };
-                if fresh {
-                    self.frosts.insert(key, (id, blur.frost(&self.device, size, sigma)));
-                }
-                let (_, frost) = &self.frosts[&key];
-                if fresh || !images.has(key) {
-                    images.adopt(id, &self.device, key, &frost.out.view, u64::from(size[0]) * u64::from(size[1]) * 4);
+                let (level, _) = blur::levels(f.sigma);
+                let key = (1 << 62) | (u64::from(id) << 8) | level as u64;
+                let made = chain.ensure(blur, &self.device, level);
+                let out = chain.out[level].as_ref().expect("ensured");
+                if made || !images.has(key) {
+                    images.adopt(id, &self.device, key, &out.view, u64::from(out.size[0]) * u64::from(out.size[1]) * 4);
                 }
                 self.frost_used.push(key);
-                for m in &members {
-                    let (_, i, f) = &placed[*m];
-                    let img = &mut shown[*i];
-                    let g = f.bounds;
-                    let px = |u: f32, lo: f32, hi: f32| lo + u * (hi - lo);
-                    let (x0, y0) = (px(img.uv[0], g[0], g[2]), px(img.uv[1], g[1], g[3]));
-                    let (x1, y1) = (px(img.uv[2], g[0], g[2]), px(img.uv[3], g[1], g[3]));
-                    img.uv = [(x0 - b[0]) / size[0] as f32, (y0 - b[1]) / size[1] as f32, (x1 - b[0]) / size[0] as f32, (y1 - b[1]) / size[1] as f32];
-                    img.key = key;
-                }
-                if fresh || within.is_none_or(|w| w.meets(b)) {
-                    jobs.push((layer, FrostAt { key, bounds: b, sigma }));
+                // Its rectangle on the surface, as a part of the frost, which
+                // covers the surface at 1 / 2^level.
+                let img = &mut shown[i];
+                let g = f.bounds;
+                let px = |u: f32, lo: f32, hi: f32| lo + u * (hi - lo);
+                let (x0, y0) = (px(img.uv[0], g[0], g[2]), px(img.uv[1], g[1], g[3]));
+                let (x1, y1) = (px(img.uv[2], g[0], g[2]), px(img.uv[3], g[1], g[3]));
+                let (w, h) = (((out.size[0] as u64) << level) as f32, ((out.size[1] as u64) << level) as f32);
+                img.uv = [x0 / w, y0 / h, x1 / w, y1 / h];
+                img.key = key;
+                if within.is_none_or(|r| r.meets(f.bounds)) {
+                    jobs.push((layer, blur::Glass { area, sigma: f.sigma }));
                 }
             }
             patched = Some(shown);
@@ -853,21 +842,10 @@ impl Gpu {
             let (first, last) = (w[0], w[1]);
             if run > 0
                 && let Some((source, _)) = glass
+                && let (Some(chain), Some(blur)) = (self.chains.get_mut(&id), &self.blur)
             {
-                for (_, f) in jobs.iter().filter(|j| j.0 == first) {
-                    let Some((_, frost)) = self.frosts.get(&f.key) else { continue };
-                    let [x0, y0, x1, y1] = f.bounds;
-                    let (x0, y0) = (x0.floor() as u32, y0.floor() as u32);
-                    let (w, h) = ((x1.ceil() as u32).min(width) - x0, (y1.ceil() as u32).min(height) - y0);
-                    encoder.copy_texture_to_texture(
-                        wgpu::TexelCopyTextureInfo { texture: source, mip_level: 0, origin: wgpu::Origin3d { x: x0, y: y0, z: 0 }, aspect: wgpu::TextureAspect::All },
-                        frost.source.texture.as_image_copy(),
-                        wgpu::Extent3d { width: w.min(frost.source.size[0]), height: h.min(frost.source.size[1]), depth_or_array_layers: 1 },
-                    );
-                    if let Some(blur) = &self.blur {
-                        blur.blur_frost(encoder, frost);
-                    }
-                }
+                let glasses: Vec<blur::Glass> = jobs.iter().filter(|j| j.0 == first).map(|j| j.1).collect();
+                chain.frost(blur, &self.device, encoder, source, &glasses);
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("surface"),
@@ -908,11 +886,18 @@ impl Gpu {
                 }
             }
         }
+        // The frosts' parameters, written before this frame's passes run.
+        if glass.is_some()
+            && let Some(chain) = self.chains.get_mut(&id)
+            && !chain.flush(&self.queue)
+        {
+            log::warn!("surface {id}: more frost passes than a frame holds; some glass is wrong this frame");
+        }
     }
 }
 
-/// A frosted glass a frame may make: its key, the area it reads (x0, y0,
-/// x1, y1, physical pixels) and its blur.
+/// A frosted glass a frame may make: its image's key, the area it reads
+/// (x0, y0, x1, y1, physical pixels) and its blur.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrostAt {
     key: u64,
@@ -923,9 +908,6 @@ pub(crate) struct FrostAt {
 fn frosts_of(list: &DrawList) -> Vec<FrostAt> {
     list.groups.iter().filter(|g| g.live).map(|g| FrostAt { key: g.key, bounds: g.bounds, sigma: g.sigma }).collect()
 }
-
-/// Frost textures grow by this many pixels at a time.
-const STEP: u32 = 64;
 
 /// The damage grown to every glass area it meets, until none it meets is
 /// left out: under a glass, all its area is drawn again before it is read.

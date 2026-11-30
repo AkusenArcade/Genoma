@@ -32,8 +32,10 @@ changes what a shell sees.
 
 - Frosted glass (`backdrop_blur`) reads what is under it from the surface as
   drawn, at the point it is drawn, instead of drawing that again into a
-  texture of its own; its textures are kept and grow by steps, its passes
-  bound once; it is made again only when what changed meets its area.
+  texture of its own: one set of textures a surface, at its size halved,
+  shared by all its glasses and made once, each glass blurring its own
+  region of it, all of a layer's in the same few passes; it is made again
+  only when what changed meets its area.
   Rizoma's and Floema's glass looks the same and costs less; a surface with
   glass is drawn into a canvas.
 - Damage is a few rectangles, not one around everything: changes far apart
