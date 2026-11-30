@@ -589,7 +589,7 @@ fn workspace_table(lua: &Lua, w: genoma_services::compositor::Workspace) -> mlua
 
 impl UserData for CompositorRef {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        // compositor.name → "niri", "hyprland", "umbriel", or "wayland" (the
+        // compositor.name → "niri", "hyprland", "umbriel", "stroma", or "wayland" (the
         // standard protocols, where no IPC is known).
         fields.add_field_method_get("name", |_, this| Ok(this.0.name()));
         // compositor.can_minimize → whether :minimize_window does anything.

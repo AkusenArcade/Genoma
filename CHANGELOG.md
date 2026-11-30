@@ -10,6 +10,13 @@ changes what a shell sees.
 
 ### Added
 
+- Stroma in `@genoma/compositor` (`compositor.name` "stroma"): its event
+  stream read into the common model (rooms as workspaces, windows with their
+  pid and place, the focus, the keyboard's layouts), and its actions: focus
+  a workspace or a window, close, quit, centre, switch layout, power the
+  monitors. Found by `STROMA_SOCKET` or its socket beside
+  `WAYLAND_DISPLAY`, before the others, as Stroma nested may run inside one.
+
 - `Renderer::offscreen(id)`: a target drawn into a texture nobody shows,
   frames drawn as a surface's (canvas, damage, frost) and not presented.
   What a compositor without a screen draws into, so its tests measure real

@@ -890,7 +890,7 @@ through ext-workspace-v1 and wlr-foreign-toplevel-management.
 read name: string
 ```
 
-"niri", "hyprland", "umbriel" or "wayland".
+"niri", "hyprland", "umbriel", "stroma" or "wayland".
 
 ### `compositor.can_minimize`
 

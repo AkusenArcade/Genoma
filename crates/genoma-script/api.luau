@@ -917,7 +917,7 @@ export type Workspace = {
 -- @genoma/compositor: niri, Hyprland or Umbriel, whichever runs; any other
 -- through ext-workspace-v1 and wlr-foreign-toplevel-management.
 export type Compositor = {
-    -- "niri", "hyprland", "umbriel" or "wayland".
+    -- "niri", "hyprland", "umbriel", "stroma" or "wayland".
     read name: string,
     -- Whether minimize_window does anything: only through the protocols.
     read can_minimize: boolean,

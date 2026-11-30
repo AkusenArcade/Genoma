@@ -126,6 +126,9 @@ pub enum Backend {
     Niri { socket: PathBuf, model: Niri },
     Hyprland { dir: PathBuf },
     Umbriel { socket: PathBuf },
+    /// Stroma, through its socket (`stroma msg`): an event stream of
+    /// whole snapshots, actions by id.
+    Stroma { socket: PathBuf },
     /// The standard protocols, on the runtime's connection: what the
     /// interface asks waits here for the runtime's next turn.
     Wayland { requests: RefCell<Vec<Request>> },
@@ -266,7 +269,18 @@ impl Compositor {
     /// Finds the compositor and opens its event stream. The caller reads
     /// lines from the returned stream and hands each to [`Compositor::line`].
     pub fn connect() -> std::io::Result<(Compositor, UnixStream)> {
-        let unknown = || std::io::Error::new(std::io::ErrorKind::NotFound, "no compositor IPC known (niri, Hyprland, Umbriel)");
+        let unknown = || std::io::Error::new(std::io::ErrorKind::NotFound, "no compositor IPC known (niri, Hyprland, Umbriel, Stroma)");
+        // Stroma first: nested in another compositor, its programs may
+        // still carry the outer one's variables.
+        let stroma = env("STROMA_SOCKET").map(PathBuf::from).or_else(|| {
+            let path = runtime_dir().join(format!("stroma.{}.sock", env("WAYLAND_DISPLAY")?));
+            path.exists().then_some(path)
+        });
+        if let Some(socket) = stroma {
+            let mut stream = UnixStream::connect(&socket)?;
+            stream.write_all(b"\"event-stream\"\n")?;
+            return Ok((Compositor::new(Backend::Stroma { socket }), stream));
+        }
         if let Some(socket) = env("NIRI_SOCKET").map(PathBuf::from) {
             let mut stream = UnixStream::connect(&socket)?;
             stream.write_all(b"\"EventStream\"\n")?;
@@ -312,6 +326,7 @@ impl Compositor {
             Backend::Niri { .. } => "niri",
             Backend::Hyprland { .. } => "hyprland",
             Backend::Umbriel { .. } => "umbriel",
+            Backend::Stroma { .. } => "stroma",
             Backend::Wayland { .. } => "wayland",
         }
     }
@@ -337,6 +352,7 @@ impl Compositor {
             }
             Backend::Hyprland { .. } => self.hyprland_event(line),
             Backend::Umbriel { .. } => self.umbriel_event(line),
+            Backend::Stroma { .. } => self.stroma_event(line),
             // No stream: the runtime calls take_wayland.
             Backend::Wayland { .. } => {}
         }
@@ -817,6 +833,85 @@ impl Compositor {
         }
     }
 
+    // ---- Stroma ----------------------------------------------------------------
+
+    /// A line of Stroma's event stream: rooms (its workspaces), windows,
+    /// the window holding the keyboard, the keyboard's layouts; each whole.
+    fn stroma_event(&self, line: &str) {
+        let Ok(event) = serde_json::from_str::<Value>(line) else { return };
+        let id = |v: Option<&Value>| v.and_then(Value::as_u64).map(|n| n.to_string());
+        let flag = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+        if let Some(rooms) = event.get("rooms").and_then(Value::as_array) {
+            let list = rooms
+                .iter()
+                .filter_map(|r| {
+                    Some(Workspace {
+                        id: id(r.get("id"))?,
+                        idx: r.get("index").and_then(Value::as_u64).unwrap_or(0),
+                        name: text(r, "name"),
+                        output: text(r, "monitor"),
+                        active: flag(r, "shown"),
+                        focused: flag(r, "focused"),
+                        vacant: flag(r, "vacant"),
+                        urgent: flag(r, "urgent"),
+                        active_window: id(r.get("focused_window")),
+                    })
+                })
+                .collect();
+            self.set_workspaces(list);
+        } else if let Some(windows) = event.get("windows").and_then(Value::as_array) {
+            let mut layouts = HashMap::new();
+            let list = windows
+                .iter()
+                .filter_map(|w| {
+                    let wid = id(w.get("id"))?;
+                    let place: Vec<f64> = w.get("place").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_f64).collect();
+                    if let [x, y, width, height] = place[..] {
+                        let from_one = |k: &str| w.get(k).and_then(Value::as_u64).filter(|n| *n > 0);
+                        layouts.insert(wid.clone(), Layout { pos: Some((x, y)), size: (width, height), column: from_one("column"), row: from_one("row") });
+                    }
+                    Some(Window {
+                        id: wid,
+                        title: text(w, "title"),
+                        app_id: text(w, "app_id"),
+                        workspace: id(w.get("room")),
+                        pid: w.get("pid").and_then(Value::as_i64).filter(|p| *p > 0),
+                        floating: flag(w, "floating"),
+                        urgent: flag(w, "urgent"),
+                        ..Window::default()
+                    })
+                })
+                .collect();
+            batch(|| {
+                self.set_windows(list);
+                self.set_layouts(layouts);
+            });
+        } else if let Some(focus) = event.get("focus") {
+            self.set_focused(id(Some(focus)));
+        } else if let Some(k) = event.get("keyboard") {
+            let layouts: Vec<String> = k.get("layouts").and_then(Value::as_array).into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+            let current = k.get("current").and_then(Value::as_u64).map(|i| i as usize).filter(|i| *i < layouts.len());
+            let name = current.map(|i| layouts[i].clone());
+            self.set_keyboard(Keyboard { layouts, current, name });
+        }
+    }
+
+    /// One of Stroma's actions, as `stroma msg action` words it:
+    /// `{"action": "show-room", "with": 3}`.
+    fn stroma_action(&self, action: &str, with: Value) -> Result<(), String> {
+        let Backend::Stroma { socket } = &self.backend else { return Err("not Stroma".into()) };
+        let mut a = serde_json::json!({ "action": action });
+        if !with.is_null() {
+            a["with"] = with;
+        }
+        let reply = ask_line(socket, &format!("{}\n", serde_json::json!({ "action": a })))?;
+        match serde_json::from_str::<Value>(&reply).ok().and_then(|r| r.get("Err").cloned()) {
+            Some(Value::String(said)) => Err(said),
+            Some(other) => Err(other.to_string()),
+            None => Ok(()),
+        }
+    }
+
     // ---- The standard protocols ---------------------------------------------
 
     /// What the protocols say now, as the common model. The focused output
@@ -1043,6 +1138,7 @@ impl Compositor {
                 }
                 self.umbriel_action(action)
             }
+            Backend::Stroma { .. } => self.stroma_action("show-room", Value::from(id.parse::<u64>().map_err(|_| format!("no Stroma room {id}"))?)),
             Backend::Wayland { .. } => self.ask_runtime(Request::FocusWorkspace(id.to_owned())),
         }
     }
@@ -1058,6 +1154,7 @@ impl Compositor {
                 self.hyprland_dispatch(&format!("hl.dsp.focus({{ window = \"address:{id}\" }})"), &format!("focuswindow address:{id}"))
             },
             Backend::Umbriel { .. } => self.umbriel_action(serde_json::json!({ "action": "window-focus", "window": id })),
+            Backend::Stroma { .. } => self.stroma_action("focus-window", Value::from(id.parse::<u64>().map_err(|_| format!("no Stroma window {id}"))?)),
             Backend::Wayland { .. } => self.ask_runtime(Request::FocusWindow(id.to_owned())),
         }
     }
@@ -1103,6 +1200,7 @@ impl Compositor {
             Backend::Niri { socket, .. } => Self::niri_action(socket, "{\"Quit\":{\"skip_confirmation\":true}}"),
             Backend::Hyprland { .. } => self.hyprland_dispatch("hl.dsp.exit()", "exit"),
             Backend::Umbriel { .. } => self.umbriel_action(serde_json::json!({ "action": "session-quit", "skip_confirmation": true })),
+            Backend::Stroma { .. } => self.stroma_action("quit", Value::Null),
             Backend::Wayland { .. } => Err(format!("{} cannot be asked to quit", self.name())),
         }
     }
@@ -1114,6 +1212,7 @@ impl Compositor {
             Backend::Niri { socket, .. } => Self::niri_action(socket, "{\"CenterWindow\":{\"id\":null}}"),
             Backend::Hyprland { .. } => self.hyprland_dispatch("hl.dsp.window.center()", "centerwindow"),
             Backend::Umbriel { .. } => self.umbriel_action(serde_json::json!({ "action": "window-center" })),
+            Backend::Stroma { .. } => self.stroma_action("center-column", Value::Null),
             Backend::Wayland { .. } => Err(format!("{} does not centre windows", self.name())),
         }
     }
@@ -1160,6 +1259,14 @@ impl Compositor {
                 }
                 Ok(())
             }
+            Backend::Stroma { .. } => {
+                let to = match target {
+                    LayoutTarget::Next => "next".to_owned(),
+                    LayoutTarget::Prev => "prev".to_owned(),
+                    LayoutTarget::Index(i) => i.to_string(),
+                };
+                self.stroma_action("switch-layout", Value::from(to))
+            }
             _ => Err(format!("{} does not switch keyboard layouts", self.name())),
         }
     }
@@ -1185,6 +1292,7 @@ impl Compositor {
             Backend::Umbriel { .. } => {
                 self.umbriel_action(serde_json::json!({ "action": if on { "dpms-on" } else { "dpms-off" } }))
             }
+            Backend::Stroma { .. } => self.stroma_action("power-monitors", Value::Bool(on)),
             Backend::Wayland { .. } => Err(format!("{} does not power monitors", self.name())),
         }
     }
@@ -1200,6 +1308,7 @@ impl Compositor {
                 self.hyprland_dispatch(&format!("hl.dsp.window.close({{ window = \"address:{id}\" }})"), &format!("closewindow address:{id}"))
             },
             Backend::Umbriel { .. } => self.umbriel_action(serde_json::json!({ "action": "window-close", "window": id })),
+            Backend::Stroma { .. } => self.stroma_action("close-window", Value::from(id.parse::<u64>().map_err(|_| format!("no Stroma window {id}"))?)),
             Backend::Wayland { .. } => self.ask_runtime(Request::CloseWindow(id.to_owned())),
         }
     }
@@ -1288,6 +1397,48 @@ mod tests {
         c.line(r#"{"data":{"current_index":1,"names":["English (US)","Italian"]},"event":"keyboard_layout"}"#);
         let k = c.keyboard.get_untracked().unwrap();
         assert_eq!((k.layouts.len(), k.current, k.name.as_deref()), (2, Some(1), Some("Italian")));
+    }
+
+    #[test]
+    fn stroma_snapshots_reach_the_common_model() {
+        let c = Compositor::new(Backend::Stroma { socket: PathBuf::from("/nonexistent") });
+        c.line(r#"{"Ok":"done"}"#);
+        c.line(r#"{"rooms":[{"id":1,"index":1,"name":null,"monitor":"STROMA-1","shown":true,"focused":true,"vacant":false,"urgent":false,"focused_window":3},{"id":4,"index":2,"name":"web","monitor":"STROMA-1","shown":false,"focused":false,"vacant":true,"urgent":false,"focused_window":null}]}"#);
+        c.line(r#"{"windows":[{"id":3,"app_id":"foot","title":"~","room":1,"focused":true,"selected":false,"rect":[12,12,942,1056],"place":[12,12,942,1056],"column":1,"row":1,"pid":4242,"floating":false,"urgent":false}]}"#);
+        c.line(r#"{"focus":3}"#);
+        c.line(r#"{"keyboard":{"layouts":["English (US)","Italian"],"current":1}}"#);
+        let spaces = c.on_output(Some("STROMA-1"));
+        assert_eq!(spaces.len(), 2);
+        assert_eq!((spaces[0].name.as_deref(), spaces[1].name.as_deref()), (None, Some("web")));
+        assert!(spaces[0].active && spaces[0].focused && spaces[1].vacant);
+        assert_eq!(spaces[0].active_window.as_deref(), Some("3"));
+        assert_eq!(c.title.get().as_deref(), Some("~"));
+        let w = c.focused_window().unwrap();
+        assert_eq!((w.app_id.as_deref(), w.pid, w.workspace.as_deref()), (Some("foot"), Some(4242), Some("1")));
+        let l = c.layout("3").unwrap();
+        assert_eq!((l.pos, l.size, l.column, l.row), (Some((12.0, 12.0)), (942.0, 1056.0), Some(1), Some(1)));
+        let k = c.keyboard.get_untracked().unwrap();
+        assert_eq!((k.current, k.name.as_deref()), (Some(1), Some("Italian")));
+        // A launcher takes the keyboard: no window holds it.
+        c.line(r#"{"focus":null}"#);
+        assert_eq!(c.title.get(), None);
+    }
+
+    #[test]
+    fn stroma_actions_go_as_its_words() {
+        let dir = std::env::temp_dir().join(format!("genoma-stroma-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("stroma.sock");
+        let heard = listener(&socket, "{\"Ok\":\"done\"}\n", 3);
+        let c = Compositor::new(Backend::Stroma { socket });
+        assert_eq!(c.focus_workspace("4"), Ok(()));
+        assert_eq!(c.close_window("3"), Ok(()));
+        assert_eq!(c.quit(), Ok(()));
+        let heard = heard.join().unwrap();
+        assert_eq!(heard[0].trim(), r#"{"action":{"action":"show-room","with":4}}"#);
+        assert_eq!(heard[1].trim(), r#"{"action":{"action":"close-window","with":3}}"#);
+        assert_eq!(heard[2].trim(), r#"{"action":{"action":"quit"}}"#);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
