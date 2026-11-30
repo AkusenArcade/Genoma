@@ -19,6 +19,12 @@ changes what a shell sees.
   The device asks for dmabuf import where the driver has it. Nothing changes
   for shells and apps.
 
+### Fixed
+
+- A snapshot taken by a process that also draws a surface (a compositor's
+  screen, in BGRA) no longer stops the render thread: it draws in the
+  surface's format and is read back as RGBA.
+
 ## 0.1.28 — 2026-11-30
 
 ### Added
