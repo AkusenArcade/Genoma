@@ -18,6 +18,10 @@ changes what a shell sees.
   nothing); `drop_buffer`, `when_done`, and `draw_into` a screen's dmabuf.
   The device asks for dmabuf import where the driver has it. Nothing changes
   for shells and apps.
+- `genoma_render::wire`: a draw list as bytes, for a compositor to draw a
+  shell's surfaces in its own frame. Large payloads (pixels, fields,
+  meshes, shader sources, births) travel once by key; texts travel as text
+  and attributes and are shaped again; a list decoded is the list encoded.
 
 ### Fixed
 

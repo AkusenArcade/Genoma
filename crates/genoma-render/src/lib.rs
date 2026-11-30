@@ -27,6 +27,7 @@ pub mod external;
 mod gpu;
 mod image;
 pub mod path;
+pub mod wire;
 pub mod particles;
 mod rect;
 pub mod shader;
