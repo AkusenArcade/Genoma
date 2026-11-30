@@ -14,7 +14,7 @@ pub mod grid;
 mod glyphs;
 mod icons;
 mod images;
-mod schema;
+pub mod schema;
 mod vector;
 
 /// usvg, as `g.svg` reads documents with it.
@@ -5108,6 +5108,29 @@ fn collect_turned(
                         }
                     }
                 }
+            } else if let (Some(rest), true) = (n.src.as_deref().and_then(|s| s.strip_prefix("genoma:external/")), w > 0 && h > 0) {
+                // A picture the renderer was given (`Renderer::bring`):
+                // "key/opaque".
+                let mut parts = rest.split('/');
+                let key = parts.next().and_then(|k| k.parse().ok()).unwrap_or(0);
+                let opaque = parts.next() == Some("1");
+                out.list.push_image(genoma_render::Image {
+                    key,
+                    pixels: Arc::default(),
+                    width: w,
+                    height: h,
+                    origin: [(origin[0] * scale).round(), (origin[1] * scale).round()],
+                    size: [w as f32, h as f32],
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    radius: n.radius.unwrap_or(0.0) * scale,
+                    alpha,
+                    clip: out.clip,
+                    fade: out.fade_of(),
+                    transform: out.transform,
+                    filter: n.filter,
+                    mask: None,
+                    blend: if opaque { genoma_render::Image::OPAQUE } else { 0 },
+                });
             } else if let (Some(source), true) = (n.src.clone(), w > 0 && h > 0) {
                 let radius = n.radius.unwrap_or(0.0) * scale;
                 // The blur's radius in the decoded picture's own pixels.

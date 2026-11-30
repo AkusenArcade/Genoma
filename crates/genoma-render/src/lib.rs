@@ -23,6 +23,7 @@ use raw_window_handle::{
 };
 
 mod blur;
+pub mod external;
 mod gpu;
 mod image;
 pub mod path;
@@ -123,6 +124,8 @@ impl Image {
     /// The picture as it is.
     pub const NO_FILTER: [f32; 8] = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     pub const OVERLAY: u8 = 4;
+    /// Its alpha means nothing: drawn as if it were 1 everywhere.
+    pub const OPAQUE: u8 = 5;
 }
 
 /// What one surface shows, in layers drawn one after the other. Inside a
@@ -894,6 +897,12 @@ enum Message {
     Draw { id: SurfaceId, width: u32, height: u32, list: Box<DrawList>, commit: Commit },
     /// With a sender, answered once the swapchain is gone.
     Destroy { id: SurfaceId, done: Option<std::sync::mpsc::Sender<()>> },
+    Bring { buffer: u64, what: external::External, reply: mpsc::Sender<Result<(), String>> },
+    Name { key: u64, buffer: u64, before: Option<u64> },
+    DropBuffer(u64),
+    WhenDone(Box<dyn FnOnce() + Send>),
+    DrawInto { buffer: external::Dmabuf, list: Box<DrawList>, reply: mpsc::Sender<Result<std::time::Duration, String>> },
+    Formats(mpsc::Sender<Vec<(u32, u64)>>),
     /// Drawn into a texture of its own and read back: straight RGBA.
     Snapshot { width: u32, height: u32, list: Box<DrawList>, reply: mpsc::Sender<Result<Vec<u8>, String>> },
 }
@@ -993,6 +1002,23 @@ impl Renderer {
                         Message::Draw { id, width, height, list, commit } => {
                             gpu.draw(id, width, height, *list, commit)
                         }
+                        Message::Bring { buffer, what, reply } => {
+                            let _ = reply.send(gpu.bring(buffer, what));
+                        }
+                        Message::Name { key, buffer, before } => {
+                            gpu.externals().name(key, buffer);
+                            if let Some(b) = before {
+                                gpu.externals().unname(b);
+                            }
+                        }
+                        Message::DropBuffer(b) => gpu.externals().drop_buffer(b),
+                        Message::WhenDone(f) => gpu.when_done(f),
+                        Message::DrawInto { buffer, list, reply } => {
+                            let _ = reply.send(gpu.draw_into(buffer, &list));
+                        }
+                        Message::Formats(reply) => {
+                            let _ = reply.send(gpu.formats());
+                        }
                         Message::Snapshot { width, height, list, reply } => {
                             let _ = reply.send(gpu.snapshot(width, height, &list));
                         }
@@ -1043,6 +1069,43 @@ impl Renderer {
         let (reply, answer) = mpsc::channel();
         self.tx.send(Message::Snapshot { width, height, list: Box::new(list), reply }).map_err(|_| "the render thread is gone".to_owned())?;
         answer.recv().map_err(|_| "the render thread is gone".to_owned())?
+    }
+
+    /// The (DRM format, modifier) pairs [`Renderer::bring`] takes.
+    pub fn formats(&self) -> Vec<(u32, u64)> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Message::Formats(reply));
+        answer.recv().unwrap_or_default()
+    }
+
+    /// A picture made elsewhere, kept as `buffer`.
+    pub fn bring(&self, buffer: u64, what: external::External) -> Result<(), String> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Message::Bring { buffer, what, reply });
+        answer.recv().unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// Images of `key` show `buffer` from now on, and `before` nothing.
+    pub fn name(&self, key: u64, buffer: u64, before: Option<u64>) {
+        let _ = self.tx.send(Message::Name { key, buffer, before });
+    }
+
+    pub fn drop_buffer(&self, buffer: u64) {
+        let _ = self.tx.send(Message::DropBuffer(buffer));
+    }
+
+    /// `f` once the GPU is done with all that was sent before.
+    pub fn when_done(&self, f: impl FnOnce() + Send + 'static) {
+        let _ = self.tx.send(Message::WhenDone(Box::new(f)));
+    }
+
+    /// `list` drawn into a buffer of somebody else's (a screen's), and how
+    /// long it took. Waits for the GPU before answering: enough for trials;
+    /// a compositor's frames will hand the display a fence instead.
+    pub fn draw_into(&self, buffer: external::Dmabuf, list: DrawList) -> Result<std::time::Duration, String> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Message::DrawInto { buffer, list: Box::new(list), reply });
+        answer.recv().unwrap_or_else(|e| Err(e.to_string()))
     }
 
     pub fn destroy_target(&self, id: SurfaceId) {

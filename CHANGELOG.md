@@ -6,6 +6,19 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- For a compositor drawing with `genoma-render`: pictures made elsewhere,
+  drawn without a copy. `Renderer::formats` lists the (DRM format, modifier)
+  pairs it samples; `Renderer::bring` takes a one-plane dmabuf or `wl_shm`
+  pixels as a buffer; `Renderer::name` shows a buffer under an image key
+  (in a scene, `src = "genoma:external/<key>[/1]"`, `/1` when its alpha means
+  nothing); `drop_buffer`, `when_done`, and `draw_into` a screen's dmabuf.
+  The device asks for dmabuf import where the driver has it. Nothing changes
+  for shells and apps.
+
 ## 0.1.28 — 2026-11-30
 
 ### Added

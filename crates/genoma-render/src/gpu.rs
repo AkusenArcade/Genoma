@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ffi::c_void, ptr::NonNull};
 
-use crate::{Damage, DrawList, Error, Fonts, Layer, SurfaceId, blur, image, particles, path, raw_handles, rect, shader};
+use crate::{external, Damage, DrawList, Error, Fonts, Layer, SurfaceId, blur, image, particles, path, raw_handles, rect, shader};
 
 pub(crate) struct Gpu {
     instance: wgpu::Instance,
@@ -34,6 +34,7 @@ pub(crate) struct Gpu {
     /// size, and the pass count when it was drawn.
     previous: HashMap<(u64, usize), (wgpu::TextureView, [u32; 2], u64)>,
     passes_drawn: u64,
+    externals: external::Externals,
 }
 
 /// Glyphon's pieces, made once the surface format is known.
@@ -135,6 +136,7 @@ impl Gpu {
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("genoma"),
+            required_features: adapter.features() & wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
             ..Default::default()
         }))
         .map_err(Error::Device)?;
@@ -161,7 +163,46 @@ impl Gpu {
             damaged: crate::Damage::Whole,
             previous: HashMap::new(),
             passes_drawn: 0,
+            externals: Default::default(),
         })
+    }
+
+    pub(crate) fn formats(&self) -> Vec<(u32, u64)> {
+        external::formats(&self.instance, &self.adapter)
+    }
+
+    pub(crate) fn bring(&mut self, buffer: u64, what: external::External) -> Result<(), String> {
+        self.externals.bring(&self.device, &self.queue, buffer, what)
+    }
+
+    pub(crate) fn externals(&mut self) -> &mut external::Externals {
+        &mut self.externals
+    }
+
+    /// Called once the GPU is done with everything sent so far.
+    pub(crate) fn when_done(&self, f: Box<dyn FnOnce() + Send>) {
+        self.queue.on_submitted_work_done(f);
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
+    /// `list` drawn into a buffer of somebody else's (a screen's), and
+    /// waited for.
+    pub(crate) fn draw_into(&mut self, b: external::Dmabuf, list: &DrawList) -> Result<std::time::Duration, String> {
+        let (width, height) = (b.width, b.height);
+        let (_, format, _) = *external::FORMATS.iter().find(|f| f.0 == b.fourcc).ok_or("format")?;
+        let texture = external::import(&self.device, b, true)?;
+        let view = texture.create_view(&Default::default());
+        let from = std::time::Instant::now();
+        const INTO: SurfaceId = SurfaceId::MAX - 1;
+        self.draw_groups(INTO, format, list);
+        let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
+        let mut viewport = glyphon::Viewport::new(&self.device, cache);
+        viewport.update(&self.queue, glyphon::Resolution { width, height });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None);
+        self.queue.submit([encoder.finish()]);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        Ok(from.elapsed())
     }
 
     pub(crate) fn adapter_info(&self) -> wgpu::AdapterInfo {
@@ -622,6 +663,13 @@ impl Gpu {
         let paths = self.paths.get_or_insert_with(|| path::Pipeline::new(&self.device, format));
         paths.upload(&self.device, &self.queue, [width as f32, height as f32], &list.paths);
         let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
+        for i in &list.images {
+            if !images.has(i.key)
+                && let Some(view) = self.externals.view(i.key)
+            {
+                images.adopt(id, &self.device, i.key, view, 0);
+            }
+        }
         images.upload(id, &self.device, &self.queue, [width as f32, height as f32], &list.images);
         let shaders = self.shaders.get_or_insert_with(|| shader::Pipeline::new(&self.device, format));
         shaders.upload(&self.device, &self.queue, [width as f32, height as f32], &list.shaders);

@@ -111,8 +111,12 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
         cover *= clamp((in.fade.x - p.y) / in.fade.y, 0.0, 1.0);
     }
     let second = textureSample(mask_image, mask_smp, in.uv);
-    let c = filtered(textureSample(image, smp, in.uv), in.grade, in.tint);
-    if in.grade.w > 0.5 {
+    var sampled = textureSample(image, smp, in.uv);
+    if in.grade.w > 1.5 {
+        sampled.a = 1.0;
+    }
+    let c = filtered(sampled, in.grade, in.tint);
+    if in.grade.w > 0.5 && in.grade.w < 1.5 {
         // Overlaid on what is under (the second texture): multiplied where
         // that is dark, screened where it is light, as much as it is there.
         let s = c.rgb / max(c.a, 1e-4);
@@ -489,7 +493,7 @@ impl Pipeline {
                 m: image.transform,
                 // The fourth: 1 when the second texture is what is under, to
                 // be overlaid, rather than a mask.
-                filter: [image.filter[0], image.filter[1], image.filter[2], if image.blend == crate::Image::OVERLAY { 1.0 } else { 0.0 }],
+                filter: [image.filter[0], image.filter[1], image.filter[2], if image.blend == crate::Image::OVERLAY { 1.0 } else if image.blend == crate::Image::OPAQUE { 2.0 } else { 0.0 }],
                 tint: [image.filter[4], image.filter[5], image.filter[6], image.filter[7]],
             });
             self.draws.push((image.key, image.mask, image.blend));

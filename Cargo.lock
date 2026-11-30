@@ -1143,6 +1143,7 @@ dependencies = [
 name = "genoma-render"
 version = "0.1.28"
 dependencies = [
+ "ash",
  "bytemuck",
  "glyphon",
  "log",
