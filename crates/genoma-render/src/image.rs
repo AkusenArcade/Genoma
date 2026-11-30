@@ -439,6 +439,7 @@ impl Pipeline {
         id: SurfaceId,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        w: &mut crate::write::Write<'_>,
         viewport: [f32; 2],
         images: &[crate::Image],
     ) {
@@ -499,12 +500,12 @@ impl Pipeline {
             self.draws.push((image.key, image.mask, image.blend));
         }
         if viewport != self.last_viewport {
-            queue.write_buffer(&self.globals, 0, bytemuck::cast_slice(&[viewport[0], viewport[1], 0.0, 0.0]));
+            w.put(&self.globals, 0, bytemuck::cast_slice(&[viewport[0], viewport[1], 0.0, 0.0]));
             self.last_viewport = viewport;
         }
         let bytes: &[u8] = bytemuck::cast_slice(&quads);
         if bytes != self.last_quads.as_slice() {
-            queue.write_buffer(&self.quads, 0, bytes);
+            w.put(&self.quads, 0, bytes);
             self.last_quads.clear();
             self.last_quads.extend_from_slice(bytes);
         }

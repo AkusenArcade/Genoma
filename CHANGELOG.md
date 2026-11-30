@@ -40,6 +40,14 @@ changes what a shell sees.
   glass is drawn into a canvas.
 - Damage is a few rectangles, not one around everything: changes far apart
   (two corners of a full-screen surface) no longer redraw the whole of it.
+- A frame is one submission: its blurred and post-processed groups are
+  drawn in the frame's own encoder, the pipelines' buffers written in it in
+  order (a staging belt) instead of through the queue, each drawing with
+  its own text renderers and viewport; their textures come from a pool by
+  size instead of being made each frame. Glasses whose areas nothing in
+  between touches are frosted at the same point of the frame, so a bar of
+  cells splits the pass once. A changed rectangle draws only the layers
+  that reach it.
 
 ### Fixed
 

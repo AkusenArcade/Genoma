@@ -855,6 +855,7 @@ impl Pipeline {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        w: &mut crate::write::Write<'_>,
         viewport: [f32; 2],
         rects: &[Rect],
         fields: &[crate::Field],
@@ -875,7 +876,7 @@ impl Pipeline {
             self.last_rects.clear();
         }
         if viewport != self.last_viewport {
-            queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&Globals { viewport, _pad: [0.0; 2] }));
+            w.put(&self.globals, 0, bytemuck::bytes_of(&Globals { viewport, _pad: [0.0; 2] }));
             self.last_viewport = viewport;
         }
         // Each distinct matrix once, the identity first: a scene has a few,
@@ -963,15 +964,15 @@ impl Pipeline {
             );
         }
         if self.shape_sets != self.last_shapes {
-            queue.write_buffer(&self.shape_buffer, 0, bytemuck::cast_slice(&self.shape_sets));
+            w.put(&self.shape_buffer, 0, bytemuck::cast_slice(&self.shape_sets));
             self.last_shapes.clone_from(&self.shape_sets);
         }
         if self.stop_sets != self.last_gradients {
-            queue.write_buffer(&self.gradients, 0, bytemuck::cast_slice(&self.stop_sets));
+            w.put(&self.gradients, 0, bytemuck::cast_slice(&self.stop_sets));
             self.last_gradients.clone_from(&self.stop_sets);
         }
         if self.matrices != self.last_transforms {
-            queue.write_buffer(&self.transforms, 0, bytemuck::cast_slice(&self.matrices));
+            w.put(&self.transforms, 0, bytemuck::cast_slice(&self.matrices));
             self.last_transforms.clone_from(&self.matrices);
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.gpu_rects);
@@ -988,7 +989,7 @@ impl Pipeline {
                 bytes.len()
             };
             if end > start {
-                queue.write_buffer(&self.instances, start as u64, &bytes[start..end]);
+                w.put(&self.instances, start as u64, &bytes[start..end]);
             }
             self.last_rects.clear();
             self.last_rects.extend_from_slice(bytes);

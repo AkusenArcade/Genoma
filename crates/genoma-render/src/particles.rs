@@ -588,7 +588,7 @@ impl Pipeline {
         Pipeline { pipeline, stepper, draw_layout, step_layout, nothing, slots: HashMap::new(), draws: Vec::new(), sprites: Vec::new(), made: 0 }
     }
 
-    pub(crate) fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, viewport: [f32; 2], emitters: &[Emitter]) {
+    pub(crate) fn upload(&mut self, device: &wgpu::Device, w: &mut crate::write::Write<'_>, viewport: [f32; 2], emitters: &[Emitter]) {
         self.draws.clear();
         self.sprites.clear();
         for e in emitters {
@@ -651,10 +651,10 @@ impl Pipeline {
             if parent.is_none() {
                 params.sim[1] = 0.0;
             }
-            queue.write_buffer(&slot.params, 0, bytemuck::bytes_of(&params));
+            w.put(&slot.params, 0, bytemuck::bytes_of(&params));
             // The births travel only when one was added.
             if slot.generation != e.generation && !e.births.is_empty() {
-                queue.write_buffer(&slot.births, 0, bytemuck::cast_slice(&e.births));
+                w.put(&slot.births, 0, bytemuck::cast_slice(&e.births));
                 slot.generation = e.generation;
             }
             slot.count = e.instances();

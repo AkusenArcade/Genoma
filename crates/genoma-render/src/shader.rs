@@ -675,7 +675,7 @@ impl Pipeline {
         }
     }
 
-    pub(crate) fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, viewport: [f32; 2], shaders: &[crate::Shader]) {
+    pub(crate) fn upload(&mut self, device: &wgpu::Device, w: &mut crate::write::Write<'_>, viewport: [f32; 2], shaders: &[crate::Shader]) {
         self.draws.clear();
         self.backdrops.clear();
         self.draw_sims.clear();
@@ -711,7 +711,7 @@ impl Pipeline {
             // Its simulation made ready, and what its shader reads of it.
             let (mut sim, mut agent_color, mut agent_mode) = ([0.0; 4], [0.0; 4], 0.0);
             if let Some(m) = &s.sim {
-                self.sims.upload(device, queue, m, s.size, s.time, s.scale, s.pointer, &s.values);
+                self.sims.upload(device, w, m, s.size, s.time, s.scale, s.pointer, &s.values);
                 sim = [m.grid[0] as f32, m.grid[1] as f32, m.agents as f32, m.agent_size];
                 agent_color = m.agent_color;
                 agent_mode = m.agent_mode as f32;
@@ -748,7 +748,7 @@ impl Pipeline {
                 entry.1 = self.uploads;
             }
         }
-        queue.write_buffer(&self.uniforms, 0, &bytes);
+        w.put(&self.uniforms, 0, &bytes);
     }
 
     /// The simulations of the shaders just uploaded take the steps they

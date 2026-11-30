@@ -250,6 +250,44 @@ pub(crate) struct Sheet {
     pub size: [u32; 2],
 }
 
+/// Sheets let go, kept by size to be used again: a group drawn every frame
+/// (a card whose dots move, organisms blurred behind an open cell) takes the
+/// same textures back instead of making new ones. One unused for a while
+/// is dropped.
+#[derive(Default)]
+pub(crate) struct Pool {
+    free: std::collections::HashMap<[u32; 2], Vec<(Sheet, u64)>>,
+    frame: u64,
+}
+
+impl Pool {
+    /// Frames a sheet waits before it is dropped.
+    const KEPT: u64 = 120;
+
+    pub(crate) fn take(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], label: &str) -> Sheet {
+        let size = [size[0].max(1), size[1].max(1)];
+        match self.free.get_mut(&size).and_then(Vec::pop) {
+            Some((sheet, _)) => sheet,
+            None => Sheet::new(device, format, size, label),
+        }
+    }
+
+    pub(crate) fn give(&mut self, sheet: Sheet) {
+        let frame = self.frame;
+        self.free.entry(sheet.size).or_default().push((sheet, frame));
+    }
+
+    /// A frame drawn: what has waited too long goes.
+    pub(crate) fn tick(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        for v in self.free.values_mut() {
+            v.retain(|(_, at)| frame - *at < Pool::KEPT);
+        }
+        self.free.retain(|_, v| !v.is_empty());
+    }
+}
+
 impl Sheet {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], label: &str) -> Sheet {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -415,19 +453,23 @@ impl Pipeline {
     /// blur would be wider than a pass reads well, then blurred across and
     /// down. The result may be smaller than the source; drawn stretched to
     /// the source's size, the eye cannot tell.
-    pub(crate) fn blur(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, source: Sheet, sigma: f32) -> Sheet {
+    /// Each sheet goes back to `pool` once its last pass is recorded: later
+    /// passes in the same encoder may write it again, after that read.
+    pub(crate) fn blur(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pool: &mut Pool, source: Sheet, sigma: f32) -> Sheet {
         let mut sheet = source;
         let mut sigma = sigma;
         while sigma > MOST && sheet.size[0] > 8 && sheet.size[1] > 8 {
-            let half = Sheet::new(device, self.format, [sheet.size[0].div_ceil(2), sheet.size[1].div_ceil(2)], "blur half");
+            let half = pool.take(device, self.format, [sheet.size[0].div_ceil(2), sheet.size[1].div_ceil(2)], "blur half");
             self.pass(device, encoder, &sheet, &half, [0.0, 0.0], 0.0);
-            sheet = half;
+            pool.give(std::mem::replace(&mut sheet, half));
             sigma /= 2.0;
         }
-        let across = Sheet::new(device, self.format, sheet.size, "blur across");
+        let across = pool.take(device, self.format, sheet.size, "blur across");
         self.pass(device, encoder, &sheet, &across, [1.0, 0.0], sigma);
-        let down = Sheet::new(device, self.format, sheet.size, "blur down");
+        let down = pool.take(device, self.format, sheet.size, "blur down");
         self.pass(device, encoder, &across, &down, [0.0, 1.0], sigma);
+        pool.give(sheet);
+        pool.give(across);
         down
     }
 }

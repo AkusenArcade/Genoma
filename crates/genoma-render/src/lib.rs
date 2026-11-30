@@ -28,6 +28,7 @@ mod gpu;
 mod image;
 pub mod path;
 pub mod wire;
+mod write;
 pub mod particles;
 mod rect;
 pub mod shader;
@@ -232,8 +233,9 @@ pub struct Rects {
 
 impl Rects {
     const MOST: usize = 8;
-    /// Closer than this, two rectangles are drawn as one.
-    const NEAR: u32 = 16;
+    /// Closer than this, two rectangles are drawn as one: each more is the
+    /// layers it meets drawn again.
+    const NEAR: u32 = 48;
 
     pub fn one(r: [u32; 4]) -> Rects {
         let mut out = Rects { n: 0, r: [[0; 4]; Rects::MOST] };
@@ -695,6 +697,22 @@ impl DrawList {
                 None => *b,
             })
         })
+    }
+
+    /// Where the items between two marks leave paint (x0, y0, x1, y1,
+    /// physical pixels); none when they are none.
+    pub fn paint_between(&self, from: Layer, to: Layer) -> Option<[f32; 4]> {
+        let ranges = [from.rects..to.rects, from.paths..to.paths, from.images..to.images, from.shaders..to.shaders, from.emitters..to.emitters, from.texts..to.texts];
+        let mut out: Option<[f32; 4]> = None;
+        for (kind, range) in ranges.into_iter().enumerate() {
+            for b in &self.paint[kind][range] {
+                out = Some(match out {
+                    Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+                    None => *b,
+                });
+            }
+        }
+        out
     }
 
     /// Whether anything drawn so far may leave paint in `area` (x0, y0,

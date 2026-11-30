@@ -701,7 +701,7 @@ impl Pipeline {
         })
     }
 
-    pub(crate) fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, viewport: [f32; 2], paths: &[Path]) {
+    pub(crate) fn upload(&mut self, device: &wgpu::Device, w: &mut crate::write::Write<'_>, viewport: [f32; 2], paths: &[Path]) {
         use wgpu::util::DeviceExt;
         self.uploads += 1;
         self.keys.clear();
@@ -709,7 +709,7 @@ impl Pipeline {
             return;
         }
         if viewport != self.last_viewport {
-            queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&Globals { viewport, _pad: [0.0; 2] }));
+            w.put(&self.globals, 0, bytemuck::bytes_of(&Globals { viewport, _pad: [0.0; 2] }));
             self.last_viewport = viewport;
         }
         if paths.len() > self.capacity {
@@ -755,14 +755,14 @@ impl Pipeline {
                 m: p.transform,
             });
         }
-        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
+        w.put(&self.instances, 0, bytemuck::cast_slice(&instances));
         if !paints.is_empty() {
             if paints.len() > self.paint_capacity {
                 self.paint_capacity = paints.len().next_power_of_two();
                 self.paints = Self::paint_buffer(device, self.paint_capacity);
                 self.globals_group = Self::group(device, &self.globals_layout, &self.globals, &self.paints);
             }
-            queue.write_buffer(&self.paints, 0, bytemuck::cast_slice(&paints));
+            w.put(&self.paints, 0, bytemuck::cast_slice(&paints));
         }
         if self.meshes.len() > MESHES_KEPT {
             let now = self.uploads;

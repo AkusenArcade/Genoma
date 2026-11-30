@@ -470,7 +470,7 @@ impl Sims {
     /// again when its grid or its agents changed), its numbers, and the
     /// steps it is owed. `shared` is what its shader is given.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, s: &Sim, size: [f32; 2], time: f32, scale: f32, pointer: [f32; 4], values: &[f32]) {
+    pub(crate) fn upload(&mut self, device: &wgpu::Device, w: &mut crate::write::Write<'_>, s: &Sim, size: [f32; 2], time: f32, scale: f32, pointer: [f32; 4], values: &[f32]) {
         self.uploads += 1;
         if !self.pipelines.contains_key(&s.source_key) {
             let compiled = self.compile(device, &s.source);
@@ -485,11 +485,10 @@ impl Sims {
                 let Run { states: [(grid_a, agents_a), (grid_b, agents_b)], current, done, born, .. } = old;
                 let fresh = [Self::agents(device, s.agents), Self::agents(device, s.agents)];
                 let from = if current == 0 { &agents_a } else { &agents_b };
-                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("simulation agents kept") });
+                // In the frame's encoder, before the step that reads them.
                 for (to, count) in kept(before, s.agents) {
-                    encoder.copy_buffer_to_buffer(from, 0, &fresh[current], to * AGENT, count * AGENT);
+                    w.encoder.copy_buffer_to_buffer(from, 0, &fresh[current], to * AGENT, count * AGENT);
                 }
-                queue.submit([encoder.finish()]);
                 let [fresh_a, fresh_b] = fresh;
                 let mut run = self.assemble(device, [(grid_a, fresh_a), (grid_b, fresh_b)], s);
                 run.current = current;
@@ -511,7 +510,7 @@ impl Sims {
         for (j, v) in values.iter().take(crate::shader::VALUES).enumerate() {
             shared.values[j / 4][j % 4] = *v;
         }
-        queue.write_buffer(&run.shared, 0, bytemuck::bytes_of(&shared));
+        w.put(&run.shared, 0, bytemuck::bytes_of(&shared));
         // A clock gone back (the node made again) starts the count afresh.
         if s.steps < run.done {
             run.done = s.steps;
@@ -538,7 +537,7 @@ impl Sims {
                 let at = (i * STEP_STRIDE) as usize;
                 bytes[at..at + std::mem::size_of::<Step>()].copy_from_slice(bytemuck::bytes_of(&step));
             }
-            queue.write_buffer(&run.steps, 0, &bytes);
+            w.put(&run.steps, 0, &bytes);
             // A surface that slept is not caught up: what it missed is let go.
             run.done = s.steps;
         }

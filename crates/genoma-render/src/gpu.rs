@@ -40,6 +40,19 @@ pub(crate) struct Gpu {
     /// Each surface's frosted glass: textures at its size, shared by all
     /// its glasses, made once.
     chains: HashMap<SurfaceId, blur::Chain>,
+    /// Groups' textures let go, to be taken again.
+    pool: blur::Pool,
+    /// The textures shown as groups' pictures, by key, with their surface:
+    /// back to the pool when no frame shows them.
+    group_sheets: HashMap<u64, (SurfaceId, blur::Sheet)>,
+    /// The groups' text viewports, one a group drawn in a frame, kept.
+    group_viewports: Vec<Option<glyphon::Viewport>>,
+    /// The next unused group viewport and text renderer this frame: every
+    /// drawing of a frame goes in one submission, each with its own.
+    viewport_cursor: usize,
+    text_cursor: usize,
+    /// Buffers written in the encoder, in order (`write.rs`).
+    belt: wgpu::util::StagingBelt,
     /// The clusters' keys the frame being drawn shows: kept with it.
     frost_used: Vec<u64>,
     externals: external::Externals,
@@ -149,6 +162,7 @@ impl Gpu {
         }))
         .map_err(Error::Device)?;
 
+        let belt = wgpu::util::StagingBelt::new(device.clone(), 1 << 20);
         Ok(Gpu {
             instance,
             adapter,
@@ -173,6 +187,12 @@ impl Gpu {
             passes_drawn: 0,
             pipeline_format: None,
             chains: HashMap::new(),
+            pool: blur::Pool::default(),
+            group_sheets: HashMap::new(),
+            group_viewports: Vec::new(),
+            viewport_cursor: 0,
+            text_cursor: 0,
+            belt,
             frost_used: Vec::new(),
             externals: Default::default(),
         })
@@ -196,6 +216,20 @@ impl Gpu {
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
+    /// Everything recorded for this frame, in one submission: the writes
+    /// staged in the encoder closed first, their chunks taken back after.
+    fn submit(&mut self, encoder: wgpu::CommandEncoder) {
+        self.belt.finish();
+        self.queue.submit([encoder.finish()]);
+        self.belt.recall();
+        // The belt's chunks come back as their mappings complete, which
+        // happens only when the device is polled: without it, every frame
+        // would make new ones.
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        self.viewport_cursor = 0;
+        self.text_cursor = 0;
+    }
+
     /// `list` drawn into a buffer of somebody else's (a screen's), and
     /// waited for.
     pub(crate) fn draw_into(&mut self, b: external::Dmabuf, list: &DrawList) -> Result<std::time::Duration, String> {
@@ -205,13 +239,13 @@ impl Gpu {
         let view = texture.create_view(&Default::default());
         let from = std::time::Instant::now();
         const INTO: SurfaceId = SurfaceId::MAX - 1;
-        self.draw_groups(INTO, format, list);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.draw_groups(INTO, format, list, &mut encoder);
         let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None, None);
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder);
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         Ok(from.elapsed())
     }
@@ -289,6 +323,13 @@ impl Gpu {
             .collect();
         self.draw_inner(id, width, height, list, commit);
         keep.extend(self.frost_used.drain(..));
+        let gone: Vec<u64> = self.group_sheets.iter().filter(|(k, (owner, _))| *owner == id && !keep.contains(*k)).map(|(k, _)| *k).collect();
+        for k in gone {
+            if let Some((_, sheet)) = self.group_sheets.remove(&k) {
+                self.pool.give(sheet);
+            }
+        }
+        self.pool.tick();
         if let Some(images) = &mut self.images {
             images.release(id, &keep);
         }
@@ -362,13 +403,16 @@ impl Gpu {
         }
         // Blurred subtrees first, each drawn into a texture of its own and
         // blurred, unless one of the same key is kept: at rest, none is.
+        // One encoder for the frame: its groups, its frost, the surface.
+        let mut encoder = self.device.create_command_encoder(&Default::default());
         if !list.groups.is_empty()
             && let Some(format) = self.targets.get(&id).map(|t| t.format)
         {
-            self.draw_groups(id, format, &list);
+            self.draw_groups(id, format, &list, &mut encoder);
         }
         let Some(target) = self.targets.get_mut(&id) else {
             log::warn!("draw for unknown surface {id}");
+            self.submit(encoder);
             return;
         };
         if target.size != Some((width, height)) {
@@ -436,6 +480,9 @@ impl Gpu {
             other => {
                 log::warn!("surface {id}: no frame to draw into: {other:?}");
                 target.size = None;
+                // The groups drawn are kept by their keys: what was recorded
+                // goes, or they would stay empty.
+                self.submit(encoder);
                 // The frame callback still has to go, or nothing would ask
                 // for the next frame.
                 commit(false);
@@ -453,7 +500,6 @@ impl Gpu {
             });
         viewport.update(&self.queue, glyphon::Resolution { width, height });
 
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         let target = self.targets.get_mut(&id).expect("target");
         match &mut target.canvas {
             Some(canvas) => {
@@ -487,7 +533,7 @@ impl Gpu {
             }
             None => self.render(&mut encoder, &frame_view, format, id, [width, height], &list, &mut viewport, None, None),
         }
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder);
         commit(true);
         self.queue.present(frame);
         if let Some(text) = &mut self.text {
@@ -526,11 +572,11 @@ impl Gpu {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.draw_groups(SNAPSHOT, format, list);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.draw_groups(SNAPSHOT, format, list, &mut encoder);
         let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         let frosts = frosts_of(list);
         self.render(&mut encoder, &view, format, SNAPSHOT, [width, height], list, &mut viewport, None, Some((&texture, &frosts[..])));
         // Rows padded to the copy's alignment, unpadded after.
@@ -550,7 +596,7 @@ impl Gpu {
             },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder);
         let (done, waited) = std::sync::mpsc::channel();
         buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = done.send(r);
@@ -574,7 +620,7 @@ impl Gpu {
         Ok(out)
     }
 
-    fn draw_groups(&mut self, id: SurfaceId, format: wgpu::TextureFormat, list: &DrawList) {
+    fn draw_groups(&mut self, id: SurfaceId, format: wgpu::TextureFormat, list: &DrawList, encoder: &mut wgpu::CommandEncoder) {
         self.pipeline_format.get_or_insert(format);
         // Frosted glass is read from the surface as it is drawn (`render`).
         for group in list.groups.iter().filter(|g| !g.live) {
@@ -583,30 +629,45 @@ impl Gpu {
             }
             let [x0, y0, x1, y1] = group.bounds;
             let size = [((x1 - x0).max(1.0)) as u32, ((y1 - y0).max(1.0)) as u32];
-            let sheet = blur::Sheet::new(&self.device, format, size, "blurred subtree");
+            let sheet = self.pool.take(&self.device, format, size, "blurred subtree");
             let moved = group.list_for_texture(x0, y0);
-            let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
-            let mut viewport = glyphon::Viewport::new(&self.device, cache);
+            // A viewport of its own in this frame: its size is written
+            // through the queue, before the whole submission runs.
+            let slot = self.viewport_cursor;
+            self.viewport_cursor += 1;
+            if self.group_viewports.len() <= slot {
+                self.group_viewports.push(None);
+            }
+            let mut viewport = self.group_viewports[slot].take().unwrap_or_else(|| {
+                let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
+                glyphon::Viewport::new(&self.device, cache)
+            });
             viewport.update(&self.queue, glyphon::Resolution { width: size[0], height: size[1] });
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.render(&mut encoder, &sheet.view, format, id, size, &moved, &mut viewport, None, None);
-            self.queue.submit([encoder.finish()]);
+            // Recorded in the frame's encoder: the pipelines' buffers are
+            // written in it, in order, so this drawing reads its own data
+            // and the frame after it its own.
+            self.render(encoder, &sheet.view, format, id, size, &moved, &mut viewport, None, None);
+            self.group_viewports[slot] = Some(viewport);
             // Unblurred, what is under a node for a shader to read.
             let done = if group.sigma > 0.0 {
                 let blur = self.blur.get_or_insert_with(|| blur::Pipeline::new(&self.device, format));
-                let mut encoder = self.device.create_command_encoder(&Default::default());
-                let blurred = blur.blur(&self.device, &mut encoder, sheet, group.sigma);
-                self.queue.submit([encoder.finish()]);
-                blurred
+                blur.blur(&self.device, encoder, &mut self.pool, sheet, group.sigma)
             } else {
                 sheet
             };
-            let done = self.post_process(group, done, format);
+            let done = self.post_process(group, done, format, encoder);
             if let Some(images) = &mut self.images {
                 images.adopt(id, &self.device, group.key, &done.view, u64::from(size[0]) * u64::from(size[1]) * 4);
             }
             if let Some(shaders) = &mut self.shaders {
                 shaders.adopt_backdrop(id, &self.device, group.key, &done.view);
+            }
+            // Back to the pool when no longer shown; not one through passes,
+            // whose pictures a pass may read again next frame (`g_previous`).
+            if group.passes.is_empty()
+                && let Some((_, old)) = self.group_sheets.insert(group.key, (id, done))
+            {
+                self.pool.give(old);
             }
             log::debug!("surface {id}: drew a group, {}×{} px, blurred over {:.1} px", size[0], size[1], group.sigma);
         }
@@ -616,7 +677,7 @@ impl Gpu {
     /// what the one before left (its `g_backdrop`) and draws over its own
     /// box in a copy of it, emptied first, so what a pass returns there
     /// replaces what was; outside its box the picture goes on as it was.
-    fn post_process(&mut self, group: &crate::Group, mut stage: blur::Sheet, format: wgpu::TextureFormat) -> blur::Sheet {
+    fn post_process(&mut self, group: &crate::Group, mut stage: blur::Sheet, format: wgpu::TextureFormat, encoder: &mut wgpu::CommandEncoder) -> blur::Sheet {
         if group.passes.is_empty() {
             return stage;
         }
@@ -633,13 +694,12 @@ impl Gpu {
             let mut drawn = pass.clone();
             drawn.backdrop = Some((reading, pass.backdrop.map_or([0.0; 4], |(_, at)| at)));
             let next = blur::Sheet::new(&self.device, format, size, "post-processing pass");
-            let mut encoder = self.device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_texture(
                 stage.texture.as_image_copy(),
                 next.texture.as_image_copy(),
                 wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
             );
-            shaders.upload(&self.device, &self.queue, [size[0] as f32, size[1] as f32], std::slice::from_ref(&drawn));
+            shaders.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [size[0] as f32, size[1] as f32], std::slice::from_ref(&drawn));
             // The pass's box, whole pixels, inside the texture.
             let x0 = drawn.origin[0].floor().clamp(0.0, size[0] as f32) as u32;
             let y0 = drawn.origin[1].floor().clamp(0.0, size[1] as f32) as u32;
@@ -660,7 +720,6 @@ impl Gpu {
                 clear.draw(&mut rp);
                 shaders.draw(&mut rp, 0..1);
             }
-            self.queue.submit([encoder.finish()]);
             shaders.drop_backdrop(reading);
             self.passes_drawn += 1;
             if remembers {
@@ -740,9 +799,9 @@ impl Gpu {
         }
         let shown: &[crate::Image] = patched.as_deref().unwrap_or(&list.images);
         let shapes = self.rects.get_or_insert_with(|| rect::Pipeline::new(&self.device, format));
-        shapes.upload(&self.device, &self.queue, [width as f32, height as f32], &list.rects, &list.fields);
+        shapes.upload(&self.device, &self.queue, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.rects, &list.fields);
         let paths = self.paths.get_or_insert_with(|| path::Pipeline::new(&self.device, format));
-        paths.upload(&self.device, &self.queue, [width as f32, height as f32], &list.paths);
+        paths.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.paths);
         let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
         for i in &list.images {
             if !images.has(i.key)
@@ -751,9 +810,9 @@ impl Gpu {
                 images.adopt(id, &self.device, i.key, view, 0);
             }
         }
-        images.upload(id, &self.device, &self.queue, [width as f32, height as f32], shown);
+        images.upload(id, &self.device, &self.queue, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], shown);
         let shaders = self.shaders.get_or_insert_with(|| shader::Pipeline::new(&self.device, format));
-        shaders.upload(&self.device, &self.queue, [width as f32, height as f32], &list.shaders);
+        shaders.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.shaders);
         // Shader nodes' simulations step before anything is drawn.
         shaders.simulate(encoder);
         // Sprites are kept as images are, and bound from there.
@@ -763,7 +822,7 @@ impl Gpu {
             }
         }
         let particles = self.particles.get_or_insert_with(|| particles::Pipeline::new(&self.device, format, images.texture_layout()));
-        particles.upload(&self.device, &self.queue, [width as f32, height as f32], &list.emitters);
+        particles.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.emitters);
         // Simulated particles stepped to this frame's time before they are
         // drawn.
         particles.simulate(encoder);
@@ -772,7 +831,9 @@ impl Gpu {
         let text = self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format));
         let layers: Vec<(Layer, Layer)> = list.layers().collect();
         let mut fonts = self.fonts.lock().unwrap();
-        let mut used = 0;
+        // Renderers of their own in this frame, after the ones its other
+        // drawings took: each prepares its vertices through the queue.
+        let mut used = self.text_cursor;
         // Which text renderer each layer's texts are in.
         let mut text_at: Vec<Option<usize>> = vec![None; layers.len()];
         for (l, (from, to)) in layers.iter().enumerate() {
@@ -823,10 +884,41 @@ impl Gpu {
             }
         }
         drop(fonts);
+        self.text_cursor = used;
 
-        // The layers drawn in runs: before a run whose first layer shows a
-        // frost to make, the pass ends, the frost is read and blurred, and
-        // the next pass goes on over what was drawn.
+        // Where each layer leaves paint: a changed rectangle draws only the
+        // layers that reach it, and a frost need wait only for those that
+        // reach its area.
+        let reach: Vec<Option<[f32; 4]>> = layers.iter().map(|(from, to)| list.paint_between(*from, *to)).collect();
+        // A frost may be made at any point from just after the last layer
+        // under its image that paints into its area up to that image: what
+        // is drawn in between does not touch it. Gathered at as few points
+        // as hold them all (each at the latest point that still serves the
+        // ones before it), so a bar of cells, each its own layer, splits
+        // the pass once instead of once a cell.
+        let mut jobs: Vec<(usize, usize, blur::Glass)> = jobs
+            .into_iter()
+            .map(|(layer, g)| {
+                let a = [g.area[0] as f32, g.area[1] as f32, g.area[2] as f32, g.area[3] as f32];
+                let earliest = (0..layer).rev().find(|l| reach[*l].is_some_and(|b| b[0] < a[2] && a[0] < b[2] && b[1] < a[3] && a[1] < b[3])).map_or(0, |l| l + 1);
+                (earliest, layer, g)
+            })
+            .collect();
+        jobs.sort_by_key(|j| j.1);
+        let mut point: Option<usize> = None;
+        let jobs: Vec<(usize, blur::Glass)> = jobs
+            .into_iter()
+            .map(|(earliest, layer, g)| match point {
+                Some(p) if p >= earliest => (p, g),
+                _ => {
+                    point = Some(layer);
+                    (layer, g)
+                }
+            })
+            .collect();
+        // The layers drawn in runs: before a run whose first layer is a
+        // point where frosts are made, the pass ends, the frosts are read
+        // and blurred, and the next pass goes on over what was drawn.
         let mut splits: Vec<usize> = jobs.iter().map(|j| j.0).collect();
         splits.sort_unstable();
         splits.dedup();
@@ -837,6 +929,9 @@ impl Gpu {
         let rects: &[[u32; 4]] = match &within {
             Some(r) => r.as_slice(),
             None => &whole,
+        };
+        let meets = |l: usize, r: [u32; 4]| {
+            reach[l].is_some_and(|b| b[0] < (r[0] + r[2]) as f32 && (r[0] as f32) < b[2] && b[1] < (r[1] + r[3]) as f32 && (r[1] as f32) < b[3])
         };
         for (run, w) in edges.windows(2).enumerate() {
             let (first, last) = (w[0], w[1]);
@@ -873,6 +968,9 @@ impl Gpu {
                 // everything an earlier one drew, and a raised one's cut what
                 // lies under them first.
                 for (l, (from, to)) in layers.iter().enumerate().take(last).skip(first) {
+                    if within.is_some() && !meets(l, [x, y, w, h]) {
+                        continue;
+                    }
                     shapes.draw(&mut pass, from.rects as u32..to.rects as u32);
                     paths.draw(&mut pass, from.paths..to.paths);
                     images.draw(&mut pass, from.images..to.images);
