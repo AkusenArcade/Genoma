@@ -1014,6 +1014,7 @@ pub type Commit = Box<dyn FnOnce(bool) + Send>;
 
 enum Message {
     Create { id: SurfaceId, display: Raw, surface: Raw },
+    Offscreen(SurfaceId),
     Draw { id: SurfaceId, width: u32, height: u32, list: Box<DrawList>, commit: Commit },
     /// With a sender, answered once the swapchain is gone.
     Destroy { id: SurfaceId, done: Option<std::sync::mpsc::Sender<()>> },
@@ -1063,7 +1064,7 @@ fn replaced(id: SurfaceId, waiting: &VecDeque<Message>) -> bool {
     for message in waiting {
         match message {
             Message::Draw { id: other, .. } if *other == id => return true,
-            Message::Create { id: other, .. } | Message::Destroy { id: other, .. } if *other == id => return false,
+            Message::Create { id: other, .. } | Message::Offscreen(other) | Message::Destroy { id: other, .. } if *other == id => return false,
             _ => {}
         }
     }
@@ -1118,6 +1119,7 @@ impl Renderer {
                                 log::error!("surface {id}: {e}");
                             }
                         }
+                        Message::Offscreen(id) => gpu.create_offscreen(id),
                         Message::Draw { id, .. } if replaced(id, &waiting) => {}
                         Message::Draw { id, width, height, list, commit } => {
                             gpu.draw(id, width, height, *list, commit)
@@ -1172,6 +1174,13 @@ impl Renderer {
     /// that outlive the target, which lasts until [`Renderer::destroy_target`].
     pub unsafe fn create_target(&self, id: SurfaceId, display: NonNull<c_void>, surface: NonNull<c_void>) {
         let _ = self.tx.send(Message::Create { id, display: Raw(display), surface: Raw(surface) });
+    }
+
+    /// A target `id` drawn into a texture nobody shows: frames are drawn as
+    /// a surface's, nothing is presented. A compositor without a screen
+    /// draws there, so its tests measure real drawing.
+    pub fn offscreen(&self, id: SurfaceId) {
+        let _ = self.tx.send(Message::Offscreen(id));
     }
 
     /// Draws `list` on the surface at `width`×`height` physical pixels.

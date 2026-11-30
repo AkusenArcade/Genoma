@@ -10,6 +10,11 @@ changes what a shell sees.
 
 ### Added
 
+- `Renderer::offscreen(id)`: a target drawn into a texture nobody shows,
+  frames drawn as a surface's (canvas, damage, frost) and not presented.
+  What a compositor without a screen draws into, so its tests measure real
+  drawing (Stroma's headless backend).
+
 - `g.glass { blur, saturation, contrast, brightness, noise }`: the glass a
   compositor that draws the shell's surfaces itself (Stroma) lays under
   their blurred shapes, as the shell says; sent with each list. Elsewhere

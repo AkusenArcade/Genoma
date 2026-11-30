@@ -68,8 +68,31 @@ struct Text {
     cache: glyphon::Cache,
 }
 
+/// Where a target's frames go: a surface's swapchain, or a texture of its
+/// own that nobody shows (a compositor without a screen, for its tests).
+enum Out {
+    Surface(wgpu::Surface<'static>),
+    Offscreen(Option<wgpu::Texture>),
+}
+
+/// A frame's picture: the swapchain's, presented once drawn, or the
+/// offscreen texture.
+enum Frame {
+    Surface(wgpu::SurfaceTexture),
+    Offscreen(wgpu::Texture),
+}
+
+impl Frame {
+    fn texture(&self) -> &wgpu::Texture {
+        match self {
+            Frame::Surface(f) => &f.texture,
+            Frame::Offscreen(t) => t,
+        }
+    }
+}
+
 struct Target {
-    surface: wgpu::Surface<'static>,
+    out: Out,
     format: wgpu::TextureFormat,
     present_mode: wgpu::PresentMode,
     size: Option<(u32, u32)>,
@@ -86,12 +109,28 @@ struct Target {
 }
 
 impl Target {
-    fn configure(&self, device: &wgpu::Device, width: u32, height: u32) {
+    fn configure(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         if self.copyable {
             usage |= wgpu::TextureUsages::COPY_DST;
         }
-        self.surface.configure(
+        let surface = match &mut self.out {
+            Out::Surface(s) => s,
+            Out::Offscreen(texture) => {
+                *texture = Some(device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("offscreen"),
+                    size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: usage | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                }));
+                return;
+            }
+        };
+        surface.configure(
             device,
             &wgpu::SurfaceConfiguration {
                 usage,
@@ -295,9 +334,32 @@ impl Gpu {
         let copyable = caps.usages.contains(wgpu::TextureUsages::COPY_DST);
         self.targets.insert(
             id,
-            Target { surface, format, present_mode, size: None, viewport: None, copyable, canvas: None, last: None, streak: 0, drawn: None },
+            Target { out: Out::Surface(surface), format, present_mode, size: None, viewport: None, copyable, canvas: None, last: None, streak: 0, drawn: None },
         );
         Ok(())
+    }
+
+    /// A target drawn into a texture nobody shows, in the pipelines' format
+    /// (BGRA, as a compositor's screens, before anything else is drawn):
+    /// every frame is drawn as a surface's would be, canvas, damage and
+    /// frost included, and only the presenting is left out.
+    pub(crate) fn create_offscreen(&mut self, id: SurfaceId) {
+        let format = self.pipeline_format.unwrap_or(wgpu::TextureFormat::Bgra8Unorm);
+        self.targets.insert(
+            id,
+            Target {
+                out: Out::Offscreen(None),
+                format,
+                present_mode: wgpu::PresentMode::Mailbox,
+                size: None,
+                viewport: None,
+                copyable: true,
+                canvas: None,
+                last: None,
+                streak: 0,
+                drawn: None,
+            },
+        );
     }
 
     pub(crate) fn destroy_target(&mut self, id: SurfaceId) {
@@ -462,22 +524,37 @@ impl Gpu {
         // because the GPU or the compositor held it, said apart from one that
         // took long to draw.
         let asked = std::time::Instant::now();
-        let mut acquired = target.surface.get_current_texture();
-        if matches!(acquired, wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) {
-            // Once more, with a new swapchain: nothing else would draw this
-            // frame again.
-            target.configure(&self.device, width, height);
-            acquired = target.surface.get_current_texture();
-        }
+        let frame = match &mut target.out {
+            Out::Offscreen(t) => match t {
+                Some(t) => Ok(Frame::Offscreen(t.clone())),
+                None => Err(wgpu::CurrentSurfaceTexture::Lost),
+            },
+            Out::Surface(_) => {
+                let acquire = |t: &Target| match &t.out {
+                    Out::Surface(s) => s.get_current_texture(),
+                    Out::Offscreen(_) => unreachable!("a surface's target"),
+                };
+                let mut acquired = acquire(target);
+                if matches!(acquired, wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) {
+                    // Once more, with a new swapchain: nothing else would draw this
+                    // frame again.
+                    target.configure(&self.device, width, height);
+                    acquired = acquire(target);
+                }
+                match acquired {
+                    wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(Frame::Surface(frame)),
+                    other => Err(other),
+                }
+            }
+        };
         let waited = asked.elapsed();
         self.waited = waited;
         if waited > std::time::Duration::from_millis(8) {
             log::warn!("surface {id}: waited {} ms for a buffer", waited.as_millis());
         }
-        let frame = match acquired {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            other => {
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(other) => {
                 log::warn!("surface {id}: no frame to draw into: {other:?}");
                 target.size = None;
                 // The groups drawn are kept by their keys: what was recorded
@@ -489,7 +566,7 @@ impl Gpu {
                 return;
             }
         };
-        let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let frame_view = frame.texture().create_view(&wgpu::TextureViewDescriptor::default());
         let format = target.format;
         let mut viewport = target
             .viewport
@@ -527,7 +604,7 @@ impl Gpu {
                 canvas.valid = true;
                 encoder.copy_texture_to_texture(
                     canvas.texture.as_image_copy(),
-                    frame.texture.as_image_copy(),
+                    frame.texture().as_image_copy(),
                     wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 );
             }
@@ -535,7 +612,9 @@ impl Gpu {
         }
         self.submit(encoder);
         commit(true);
-        self.queue.present(frame);
+        if let Frame::Surface(frame) = frame {
+            self.queue.present(frame);
+        }
         if let Some(text) = &mut self.text {
             text.atlas.trim();
         }
