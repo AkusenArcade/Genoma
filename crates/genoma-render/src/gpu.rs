@@ -60,6 +60,8 @@ pub(crate) struct Gpu {
     /// frosted glass reads the frame as it is drawn, which a screen's
     /// buffer cannot be.
     into_canvas: Option<([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
+    /// Buffers of somebody else's drawn into again and again (`keep_target`).
+    kept_targets: HashMap<u64, wgpu::Texture>,
 }
 
 /// Glyphon's pieces, made once the surface format is known.
@@ -239,6 +241,7 @@ impl Gpu {
             frost_used: Vec::new(),
             externals: Default::default(),
             into_canvas: None,
+            kept_targets: HashMap::new(),
         })
     }
 
@@ -277,9 +280,32 @@ impl Gpu {
     /// `list` drawn into a buffer of somebody else's (a screen's), and
     /// waited for.
     pub(crate) fn draw_into(&mut self, b: external::Dmabuf, list: &DrawList) -> Result<std::time::Duration, String> {
-        let (width, height) = (b.width, b.height);
-        let (_, format, _) = *external::FORMATS.iter().find(|f| f.0 == b.fourcc).ok_or("format")?;
         let texture = external::import(&self.device, b, true)?;
+        self.draw_into_texture(&texture, list)
+    }
+
+    /// A buffer of somebody else's kept as a target under `key`: a screen's
+    /// few buffers, imported once instead of at every frame.
+    pub(crate) fn keep_target(&mut self, key: u64, b: external::Dmabuf) -> Result<(), String> {
+        let texture = external::import(&self.device, b, true)?;
+        self.kept_targets.insert(key, texture);
+        Ok(())
+    }
+
+    pub(crate) fn forget_target(&mut self, key: u64) {
+        self.kept_targets.remove(&key);
+    }
+
+    /// `list` drawn into the target kept under `key`, and waited for here,
+    /// on the render thread.
+    pub(crate) fn draw_kept(&mut self, key: u64, list: &DrawList) -> Result<std::time::Duration, String> {
+        let texture = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
+        self.draw_into_texture(&texture, list)
+    }
+
+    fn draw_into_texture(&mut self, texture: &wgpu::Texture, list: &DrawList) -> Result<std::time::Duration, String> {
+        let (width, height) = (texture.width(), texture.height());
+        let format = texture.format();
         let from = std::time::Instant::now();
         const INTO: SurfaceId = SurfaceId::MAX - 1;
         let mut encoder = self.device.create_command_encoder(&Default::default());

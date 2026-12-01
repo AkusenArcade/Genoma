@@ -10,6 +10,12 @@ changes what a shell sees.
 
 ### Added
 
+- `Renderer::keep_target(key, dmabuf)`, `draw_kept(key, list, done)` and
+  `forget_target(key)`: a compositor's few monitor buffers imported once
+  and drawn into without waiting, `done` called on the render thread once
+  the GPU has finished. `draw_into` imported the buffer at every frame and
+  held the caller until the GPU was done.
+
 - Stroma in `@genoma/compositor` (`compositor.name` "stroma"): its event
   stream read into the common model (rooms as workspaces, windows with their
   pid and place, the focus, the keyboard's layouts), and its actions: focus

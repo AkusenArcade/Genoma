@@ -1023,6 +1023,9 @@ enum Message {
     DropBuffer(u64),
     WhenDone(Box<dyn FnOnce() + Send>),
     DrawInto { buffer: external::Dmabuf, list: Box<DrawList>, reply: mpsc::Sender<Result<std::time::Duration, String>> },
+    KeepTarget { key: u64, buffer: external::Dmabuf, reply: mpsc::Sender<Result<(), String>> },
+    ForgetTarget(u64),
+    DrawKept { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<std::time::Duration, String>) + Send> },
     Formats(mpsc::Sender<Vec<(u32, u64)>>),
     /// Drawn into a texture of its own and read back: straight RGBA.
     Snapshot { width: u32, height: u32, list: Box<DrawList>, reply: mpsc::Sender<Result<Vec<u8>, String>> },
@@ -1138,6 +1141,11 @@ impl Renderer {
                         Message::DrawInto { buffer, list, reply } => {
                             let _ = reply.send(gpu.draw_into(buffer, &list));
                         }
+                        Message::KeepTarget { key, buffer, reply } => {
+                            let _ = reply.send(gpu.keep_target(key, buffer));
+                        }
+                        Message::ForgetTarget(key) => gpu.forget_target(key),
+                        Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
                         Message::Formats(reply) => {
                             let _ = reply.send(gpu.formats());
                         }
@@ -1235,6 +1243,27 @@ impl Renderer {
         let (reply, answer) = mpsc::channel();
         let _ = self.tx.send(Message::DrawInto { buffer, list: Box::new(list), reply });
         answer.recv().unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// A buffer of somebody else's (one of a screen's few) kept as a target
+    /// under `key`, imported once: `draw_kept` draws into it.
+    pub fn keep_target(&self, key: u64, buffer: external::Dmabuf) -> Result<(), String> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Message::KeepTarget { key, buffer, reply });
+        answer.recv().unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// The target kept under `key` let go of.
+    pub fn forget_target(&self, key: u64) {
+        let _ = self.tx.send(Message::ForgetTarget(key));
+    }
+
+    /// `list` drawn into the target kept under `key`, without waiting:
+    /// `done` is called on the render thread once the GPU has finished it,
+    /// with how long that took. The caller's loop goes on meanwhile (a
+    /// compositor's input and clients), where `draw_into` held it.
+    pub fn draw_kept(&self, key: u64, list: DrawList, done: impl FnOnce(Result<std::time::Duration, String>) + Send + 'static) {
+        let _ = self.tx.send(Message::DrawKept { key, list: Box::new(list), done: Box::new(done) });
     }
 
     pub fn destroy_target(&self, id: SurfaceId) {
