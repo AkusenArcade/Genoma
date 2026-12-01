@@ -56,8 +56,11 @@
         pointer), window_close (its content leaving), window_move (windows
         making room, the camera going along its line). duration is in
         milliseconds, the shell's speed setting applied; the curve is a
-        cubic Bezier's two control points. Sent when first known and again
-        when it changes; an entry never sent keeps the compositor's own.
+        cubic Bezier's two control points. A spring instead has a stiffness
+        above 0, with its damping (a coefficient, not a ratio) and mass,
+        and no duration: it settles, and a motion redirected keeps its
+        speed. Sent when first known and again when it changes; an entry
+        never sent keeps the compositor's own.
       </description>
       <arg name="name" type="string"/>
       <arg name="duration" type="uint"/>
@@ -65,6 +68,9 @@
       <arg name="y1" type="fixed"/>
       <arg name="x2" type="fixed"/>
       <arg name="y2" type="fixed"/>
+      <arg name="stiffness" type="fixed"/>
+      <arg name="damping" type="fixed"/>
+      <arg name="mass" type="fixed"/>
     </request>
   </interface>
 

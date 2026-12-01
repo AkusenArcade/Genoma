@@ -36,8 +36,9 @@ pub struct SceneOut {
     encoder: Encoder,
     /// The 1×1 transparent picture every listed surface shows.
     pub pixel: WlBuffer,
-    /// The timing entries told to the compositor, as told (version 2).
-    told: [Option<(u32, [f64; 4])>; TIMED.len()],
+    /// The timing entries told to the compositor, as told (version 2):
+    /// milliseconds, the curve, and a spring's stiffness, damping, mass.
+    told: [Option<(u32, [f64; 4], [f64; 3])>; TIMED.len()],
 }
 
 /// The interface's timing entries the compositor's own motion keeps pace
@@ -105,18 +106,18 @@ impl SceneOut {
 impl SceneOut {
     /// The timing entries the compositor keeps pace with, told when first
     /// defined and again when they change (the speed setting, performance
-    /// mode's instant motion). A spring is not told: the compositor keeps
-    /// its own for that entry.
+    /// mode's instant motion): a curve over a duration, or a spring.
     fn tell_timing(&mut self) {
         if self.manager.version() < 2 {
             return;
         }
         for (i, name) in TIMED.iter().enumerate() {
-            let Some(t) = genoma_core::timing::get(name).filter(|t| t.spring.is_none()) else { continue };
-            let now = ((t.duration * 1000.0).round().max(0.0) as u32, [t.curve.x1, t.curve.y1, t.curve.x2, t.curve.y2]);
+            let Some(t) = genoma_core::timing::get(name) else { continue };
+            let spring = t.spring.map_or([0.0; 3], |s| [s.stiffness, s.damping, s.mass]);
+            let now = ((t.duration * 1000.0).round().max(0.0) as u32, [t.curve.x1, t.curve.y1, t.curve.x2, t.curve.y2], spring);
             if self.told[i] != Some(now) {
-                let [x1, y1, x2, y2] = now.1;
-                self.manager.timing(name.to_string(), now.0, x1, y1, x2, y2);
+                let ([x1, y1, x2, y2], [k, d, m]) = (now.1, now.2);
+                self.manager.timing(name.to_string(), now.0, x1, y1, x2, y2, k, d, m);
                 self.told[i] = Some(now);
             }
         }
