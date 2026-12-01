@@ -9,7 +9,7 @@ use std::{io::Write, os::fd::OwnedFd};
 use genoma_render::{DrawList, wire::Encoder};
 use genoma_scene::Blur;
 use smithay_client_toolkit::reexports::client::{
-    QueueHandle,
+    Proxy, QueueHandle,
     globals::GlobalList,
     protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm},
 };
@@ -36,7 +36,13 @@ pub struct SceneOut {
     encoder: Encoder,
     /// The 1×1 transparent picture every listed surface shows.
     pub pixel: WlBuffer,
+    /// The timing entries told to the compositor, as told (version 2).
+    told: [Option<(u32, [f64; 4])>; TIMED.len()],
 }
+
+/// The interface's timing entries the compositor's own motion keeps pace
+/// with (`timing` in the protocol), when the interface defines them.
+const TIMED: [&str; 3] = ["window_open", "window_close", "window_move"];
 
 impl SceneOut {
     /// There when the compositor offers the protocol and it is not refused.
@@ -44,7 +50,7 @@ impl SceneOut {
         if std::env::var_os("GENOMA_NO_SCENE").is_some() {
             return None;
         }
-        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=1, Ignore).ok()?;
+        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=2, Ignore).ok()?;
         let shm: WlShm = globals.bind(qh, 1..=1, Ignore).ok()?;
         // Not sealed: the compositor maps a pool to write as well as read.
         let fd = memfd(&[0; 4]).ok()?;
@@ -52,12 +58,13 @@ impl SceneOut {
         let pixel = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, Ignore);
         pool.destroy();
         log::info!("the compositor draws the layer surfaces' lists (stroma-scene-v1)");
-        Some(SceneOut { manager, encoder: Encoder::default(), pixel })
+        Some(SceneOut { manager, encoder: Encoder::default(), pixel, told: [None; TIMED.len()] })
     }
 
     /// A frame's list sent for `scene`, with the resources it names that
     /// the compositor has not had yet. Applied on the surface's next commit.
     pub fn send(&mut self, scene: &StromaSceneV1, list: &DrawList, blurs: &[Blur], glass: genoma_script::Glass, scale: f64) -> Result<(), String> {
+        self.tell_timing();
         let (bytes, resources) = self.encoder.encode(list);
         for r in resources {
             let fd = sealed(&r.bytes).map_err(|e| e.to_string())?;
@@ -92,6 +99,27 @@ impl SceneOut {
         let fd = sealed(&body).map_err(|e| e.to_string())?;
         scene.set_list(std::os::fd::AsFd::as_fd(&fd), body.len() as u32, scale);
         Ok(())
+    }
+}
+
+impl SceneOut {
+    /// The timing entries the compositor keeps pace with, told when first
+    /// defined and again when they change (the speed setting, performance
+    /// mode's instant motion). A spring is not told: the compositor keeps
+    /// its own for that entry.
+    fn tell_timing(&mut self) {
+        if self.manager.version() < 2 {
+            return;
+        }
+        for (i, name) in TIMED.iter().enumerate() {
+            let Some(t) = genoma_core::timing::get(name).filter(|t| t.spring.is_none()) else { continue };
+            let now = ((t.duration * 1000.0).round().max(0.0) as u32, [t.curve.x1, t.curve.y1, t.curve.x2, t.curve.y2]);
+            if self.told[i] != Some(now) {
+                let [x1, y1, x2, y2] = now.1;
+                self.manager.timing(name.to_string(), now.0, x1, y1, x2, y2);
+                self.told[i] = Some(now);
+            }
+        }
     }
 }
 

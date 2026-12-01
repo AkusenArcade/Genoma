@@ -18,7 +18,7 @@
     This protocol is private to Stroma and Genoma, and changes with them.
   </description>
 
-  <interface name="stroma_scene_manager_v1" version="1">
+  <interface name="stroma_scene_manager_v1" version="2">
     <request name="destroy" type="destructor"/>
 
     <request name="get_scene">
@@ -47,6 +47,24 @@
       <arg name="kind" type="uint"/>
       <arg name="key_hi" type="uint"/>
       <arg name="key_lo" type="uint"/>
+    </request>
+
+    <request name="timing" since="2">
+      <description summary="how long the shell's own motion takes">
+        One entry of the shell's timing set, for the compositor's motion
+        that keeps the shell's pace: window_open (a window growing from the
+        pointer), window_close (its content leaving), window_move (windows
+        making room, the camera going along its line). duration is in
+        milliseconds, the shell's speed setting applied; the curve is a
+        cubic Bezier's two control points. Sent when first known and again
+        when it changes; an entry never sent keeps the compositor's own.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="duration" type="uint"/>
+      <arg name="x1" type="fixed"/>
+      <arg name="y1" type="fixed"/>
+      <arg name="x2" type="fixed"/>
+      <arg name="y2" type="fixed"/>
     </request>
   </interface>
 
