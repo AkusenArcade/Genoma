@@ -3636,21 +3636,29 @@ fn turn_about(px: f32, py: f32, turn: [f32; 3], eye: f32) -> [[f32; 4]; 4] {
     mul(to, mul(persp, mul(z, mul(x, mul(y, back)))))
 }
 
-/// A rounded rectangle (physical pixels) through a transform that only
-/// scales and moves it, as a shape receding or growing does: still a
-/// rounded rectangle, its radius scaled with it, logical units. `None` for
-/// a turn, a slant or depth: those give an outline. As an outline, a
-/// receding Bioma organism's glass reached Stroma as its bounds, square
-/// corners frosted outside its round ones (2026-12-01).
+/// A rounded rectangle (physical pixels) through a transform that keeps it
+/// facing the eye, as a shape growing, or receding into depth under a
+/// perspective, does: still a rounded rectangle, its radius scaled with
+/// it, logical units. On the plane z = 0 such a transform divides every
+/// point by the same w (no turn feeds x or y into it), so the rectangle
+/// stays upright and only scales and moves. `None` for a turn or a slant:
+/// those give an outline. As an outline, a receding Bioma organism's glass
+/// reached Stroma as its bounds, square corners frosted outside its round
+/// ones (2026-12-01, first by scale, then by depth: Bioma's "behind").
 fn scaled_rect(m: [[f32; 4]; 4], [x, y, w, h]: [f32; 4], radius: f32, scale: f32) -> Option<[f32; 5]> {
     const E: f32 = 1e-5;
-    let plain = m[0][1].abs() < E && m[1][0].abs() < E && m[3][0].abs() < E && m[3][1].abs() < E && (m[3][3] - 1.0).abs() < E;
-    let (sx, sy) = (m[0][0], m[1][1]);
-    if !plain || sx <= E || sy <= E {
+    let facing = m[0][1].abs() < E && m[1][0].abs() < E && m[3][0].abs() < E && m[3][1].abs() < E;
+    let d = m[3][3];
+    if !facing || d <= E {
         return None;
     }
+    let (sx, sy) = (m[0][0] / d, m[1][1] / d);
+    if sx <= E || sy <= E {
+        return None;
+    }
+    let (tx, ty) = (m[0][3] / d, m[1][3] / d);
     let r = radius.min(w / 2.0).min(h / 2.0).max(0.0) * sx.min(sy);
-    Some([(sx * x + m[0][3]) / scale, (sy * y + m[1][3]) / scale, w * sx / scale, h * sy / scale, r / scale])
+    Some([(sx * x + tx) / scale, (sy * y + ty) / scale, w * sx / scale, h * sy / scale, r / scale])
 }
 
 /// A rounded rectangle's outline, physical pixels, through a depth matrix,
@@ -5793,6 +5801,24 @@ mod tests {
         // Turned: an outline instead.
         m[0][1] = 0.3;
         assert!(scaled_rect(m, [20.0, 40.0, 200.0, 100.0], 20.0, 2.0).is_none());
+    }
+
+    /// Pushed back under a perspective, as Bioma's organisms go behind an
+    /// open cell: the same as the scale it looks like, and what
+    /// `projected_outline` draws of it.
+    #[test]
+    fn a_rounded_rect_receding_in_depth_stays_one() {
+        let m = turn_about(500.0, 300.0, [0.0, 0.0, -200.0], 1000.0);
+        let r = scaled_rect(m, [100.0, 100.0, 400.0, 200.0], 40.0, 1.0).expect("still a rounded rectangle");
+        // Farther, smaller, drawn towards the centre of the perspective.
+        let k = 1.0 / 1.2;
+        let want = [500.0 + (100.0 - 500.0) * k, 300.0 + (100.0 - 300.0) * k, 400.0 * k, 200.0 * k, 40.0 * k];
+        for (a, b) in r.iter().zip(want) {
+            assert!((a - b).abs() < 1e-3, "{r:?} against {want:?}");
+        }
+        let outline = projected_outline(m, [100.0, 100.0, 400.0, 200.0], 40.0, 1.0).expect("an outline");
+        let lo = outline.iter().fold([f32::MAX; 2], |a, p| [a[0].min(p[0]), a[1].min(p[1])]);
+        assert!((lo[0] - r[0]).abs() < 1.0 && (lo[1] - r[1]).abs() < 1.0, "outline from {lo:?}, rectangle at {r:?}");
     }
 
     #[test]
