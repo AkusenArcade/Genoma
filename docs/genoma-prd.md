@@ -237,6 +237,11 @@ toolkits, so it is planned rather than discovered.
   case, else halfway between the capitals' and the lower case's, from the
   face's OS/2 heights. Layout keeps the line's height; a face without those
   heights (symbols, emoji) keeps cosmic-text's place.
+  The middle is the box's as drawn: a box centred in its parent may be
+  drawn a pixel shorter or taller than its lines to keep both ends on
+  pixels, and the lines follow it. The start is rounded once, where the
+  first baseline lands, since the glyphs add that baseline already
+  rounded: a letter is never more than half a pixel from the middle.
 - **Rasterisation.** `swash` into a shared atlas keyed by font, glyph,
   physical size and subpixel offset. Text is redrawn at each scale, never
   stretched.

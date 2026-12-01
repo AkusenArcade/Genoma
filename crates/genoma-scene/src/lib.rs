@@ -3122,6 +3122,17 @@ fn optical_shift(db: &ct::fontdb::Database, buffer: &ct::Buffer) -> f32 {
     run.line_top + run.line_height / 2.0 - (run.line_y - middle * glyph.font_size)
 }
 
+/// Where a text's lines start, physical pixels, for them to start `top`
+/// logical units down. The glyphs add their first line's baseline already
+/// rounded (glyphon rounds `line_y`), so the start is what puts that
+/// baseline on the pixel nearest the exact one: rounding the start and the
+/// baseline each on its own could lose almost a pixel, always the same way
+/// for a face and a size (IBM Plex Serif at 19 sat a pixel low).
+fn text_top(top: f32, buffer: &ct::Buffer, scale: f32) -> f32 {
+    let line_y = buffer.layout_runs().next().map_or(0.0, |r| r.line_y);
+    ((top + line_y) * scale).round() - (line_y * scale).round()
+}
+
 /// How wide `text` is set in `style` at `size`, logical units: what a layout
 /// that hands out room by number (Bioma's tissues) needs before drawing.
 pub fn measure_text(fonts: &mut ct::FontSystem, text: &str, size: f32, style: &TextStyle<'_>) -> f32 {
@@ -3400,7 +3411,7 @@ fn draw_field(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout
         // Its letters in the middle of the line, as a text's; the caret and
         // the selection keep the line.
         let shift = optical_shift(fonts.db(), &buffer);
-        out.list.push_text(Text { buffer: buffer.clone(), origin: [px(left0 - if empty { 0.0 } else { edit.scroll }), px(top + shift)], scale, color: fade(colour), clip: out.clip }, [shown * scale, line * scale]);
+        out.list.push_text(Text { buffer: buffer.clone(), origin: [px(left0 - if empty { 0.0 } else { edit.scroll }), text_top(top + shift, &buffer, scale)], scale, color: fade(colour), clip: out.clip }, [shown * scale, line * scale]);
     }
     let hair = scale.round().max(1.0);
     if let Some((a, b)) = display.composing {
@@ -5273,11 +5284,17 @@ fn collect_turned(
             }
             let buffer = shape(fonts, n);
             // On a whole pixel, as the box it is centred in is, its letters
-            // in the middle of their lines whatever the face.
-            let shift = optical_shift(fonts.db(), &buffer);
+            // in the middle of their lines whatever the face. A box centred
+            // in its parent can be drawn a pixel shorter or taller than its
+            // lines, so both ends stay on pixels (`on_pixels`): the lines
+            // are centred in the box as drawn, or they sit half a pixel off.
+            let lines: f32 = buffer.layout_runs().map(|r| r.line_height).sum();
+            let room = layout.size.height - layout.padding.top - layout.padding.bottom;
+            let snapped = if ((room - lines) * scale).abs() <= 1.0 + 1e-3 { (room - lines) / 2.0 } else { 0.0 };
+            let shift = optical_shift(fonts.db(), &buffer) + snapped;
             let at = [
                 ((origin[0] + layout.padding.left) * scale).round(),
-                ((origin[1] + layout.padding.top + shift) * scale).round(),
+                text_top(origin[1] + layout.padding.top + shift, &buffer, scale),
             ];
             // Lit by a gradient: rasterised with it, as tilted text is.
             let lit = n.color_bottom[3] > 0.0;
@@ -5717,7 +5734,7 @@ mod tests {
     #[test]
     fn letters_sit_in_the_middle_of_their_line_whatever_the_face() {
         let mut fonts = ct::FontSystem::new();
-        let families = ["Spectral", "Orbitron", "Space Mono", "Literata", "Source Serif 4 SmText", "Newsreader Text", "Noto Sans", "DejaVu Sans"];
+        let families = ["Spectral", "Orbitron", "Space Mono", "Literata", "Source Serif 4 SmText", "Newsreader Text", "IBM Plex Serif", "Noto Sans", "DejaVu Sans"];
         let mut seen = 0;
         for family in families {
             for text in ["Main", "MAIN 10:05"] {

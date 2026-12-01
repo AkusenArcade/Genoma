@@ -47,6 +47,12 @@ changes what a shell sees.
 
 ### Changed
 
+- Texts and fields put the middle of their letters on the middle of their
+  line, whatever the face: cosmic-text centres a face's declared ascent and
+  descent, so the same line held Spectral in the middle, Literata low and
+  Newsreader high. The middle is the capitals' for a line without lower
+  case, else halfway between the capitals' and the lower case's, from the
+  face's OS/2 heights; a face without them keeps cosmic-text's place.
 - Frosted glass (`backdrop_blur`) reads what is under it from the surface as
   drawn, at the point it is drawn, instead of drawing that again into a
   texture of its own: one set of textures a surface, at its size halved,
@@ -68,6 +74,13 @@ changes what a shell sees.
 
 ### Fixed
 
+- A text centred in its parent sat up to a pixel and a half low: the box
+  drawn a pixel shorter than its lines (to keep both ends on pixels) and
+  the start and the baseline each rounded on its own. Its letters are now
+  within half a pixel of the middle.
+- An app's held modifiers are cleared when the keyboard leaves it: Ctrl and
+  Alt from Ctrl+Alt+F3, released on the other VT, made every key after the
+  return a command with no text.
 - A snapshot taken by a process that also draws a surface (a compositor's
   screen, in BGRA) no longer stops the render thread: it draws in the
   surface's format and is read back as RGBA.
