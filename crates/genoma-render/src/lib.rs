@@ -1026,6 +1026,7 @@ enum Message {
     KeepTarget { key: u64, buffer: external::Dmabuf, reply: mpsc::Sender<Result<(), String>> },
     ForgetTarget(u64),
     DrawKept { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<std::time::Duration, String>) + Send> },
+    DrawKeptFenced { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send> },
     Formats(mpsc::Sender<Vec<(u32, u64)>>),
     /// Drawn into a texture of its own and read back: straight RGBA.
     Snapshot { width: u32, height: u32, list: Box<DrawList>, reply: mpsc::Sender<Result<Vec<u8>, String>> },
@@ -1146,6 +1147,7 @@ impl Renderer {
                         }
                         Message::ForgetTarget(key) => gpu.forget_target(key),
                         Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
+                        Message::DrawKeptFenced { key, list, done } => done(gpu.draw_kept_fenced(key, &list)),
                         Message::Formats(reply) => {
                             let _ = reply.send(gpu.formats());
                         }
@@ -1264,6 +1266,16 @@ impl Renderer {
     /// compositor's input and clients), where `draw_into` held it.
     pub fn draw_kept(&self, key: u64, list: DrawList, done: impl FnOnce(Result<std::time::Duration, String>) + Send + 'static) {
         let _ = self.tx.send(Message::DrawKept { key, list: Box::new(list), done: Box::new(done) });
+    }
+
+    /// `list` drawn into the target kept under `key`, and not waited for
+    /// at all: `done` is called on the render thread once it is submitted,
+    /// with a sync_file the GPU signals when it has finished (a screen's
+    /// flip waits on it itself, `IN_FENCE_FD`). None when it is finished
+    /// already, or when the device cannot export one (then it was waited
+    /// for, as `draw_kept` does).
+    pub fn draw_kept_fenced(&self, key: u64, list: DrawList, done: impl FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send + 'static) {
+        let _ = self.tx.send(Message::DrawKeptFenced { key, list: Box::new(list), done: Box::new(done) });
     }
 
     pub fn destroy_target(&self, id: SurfaceId) {

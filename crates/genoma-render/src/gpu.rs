@@ -62,6 +62,10 @@ pub(crate) struct Gpu {
     into_canvas: Option<([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
     /// Buffers of somebody else's drawn into again and again (`keep_target`).
     kept_targets: HashMap<u64, wgpu::Texture>,
+    /// VK_KHR_external_semaphore_fd's functions, where the device has it.
+    sync_fd: Option<(ash::Device, ash::khr::external_semaphore_fd::Device)>,
+    /// Semaphores whose frame the GPU has finished: destroyed at the next.
+    spent: std::sync::Arc<std::sync::Mutex<Vec<ash::vk::Semaphore>>>,
 }
 
 /// Glyphon's pieces, made once the surface format is known.
@@ -200,12 +204,30 @@ impl Gpu {
         let info = adapter.get_info();
         log::info!("drawing on {} (pci {})", info.name, info.device_pci_bus_id);
 
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let desc = wgpu::DeviceDescriptor {
             label: Some("genoma"),
             required_features: adapter.features() & wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
             ..Default::default()
-        }))
-        .map_err(Error::Device)?;
+        };
+        // With VK_KHR_external_semaphore_fd where the GPU has it: a frame
+        // drawn into a screen's buffer can then hand the screen a fence
+        // (a sync_file) instead of being waited for (`draw_kept_fenced`).
+        // wgpu does not enable it itself: the device is opened through
+        // wgpu-hal with it added.
+        let opened = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }.and_then(|hal| {
+            if !hal.physical_device_capabilities().supports_extension(ash::khr::external_semaphore_fd::NAME) {
+                return None;
+            }
+            let add: Box<wgpu::hal::vulkan::CreateDeviceCallback> = Box::new(|args| args.extensions.push(ash::khr::external_semaphore_fd::NAME));
+            unsafe { hal.open_with_callback(desc.required_features, &desc.required_limits, &desc.memory_hints, Some(add)) }.ok()
+        });
+        let fenced = opened.is_some();
+        let (device, queue) = match opened {
+            Some(open) => unsafe { adapter.create_device_from_hal(open, &desc) }.map_err(Error::Device)?,
+            None => pollster::block_on(adapter.request_device(&desc)).map_err(Error::Device)?,
+        };
+        let sync_fd = if fenced { semaphore_fd(&instance, &device) } else { None };
+        log::info!("frames for screens {}", if sync_fd.is_some() { "fenced (sync_file)" } else { "waited for" });
 
         let belt = wgpu::util::StagingBelt::new(device.clone(), 1 << 20);
         Ok(Gpu {
@@ -242,6 +264,8 @@ impl Gpu {
             externals: Default::default(),
             into_canvas: None,
             kept_targets: HashMap::new(),
+            sync_fd,
+            spent: Default::default(),
         })
     }
 
@@ -303,10 +327,30 @@ impl Gpu {
         self.draw_into_texture(&texture, list)
     }
 
+    /// `list` drawn into the target kept under `key`, not waited for: a
+    /// sync_file the GPU signals once it has finished, for the screen to
+    /// wait on itself. Without VK_KHR_external_semaphore_fd, waited for
+    /// here, and none.
+    pub(crate) fn draw_kept_fenced(&mut self, key: u64, list: &DrawList) -> Result<Option<std::os::fd::OwnedFd>, String> {
+        let texture = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
+        if self.sync_fd.is_none() {
+            self.draw_into_texture(&texture, list)?;
+            return Ok(None);
+        }
+        self.record_into_texture(&texture, list, true)
+    }
+
     fn draw_into_texture(&mut self, texture: &wgpu::Texture, list: &DrawList) -> Result<std::time::Duration, String> {
+        let from = std::time::Instant::now();
+        self.record_into_texture(texture, list, false)?;
+        Ok(from.elapsed())
+    }
+
+    /// `list` drawn into `texture` and submitted: with `fenced`, a
+    /// sync_file of its end returned at once; else waited for.
+    fn record_into_texture(&mut self, texture: &wgpu::Texture, list: &DrawList, fenced: bool) -> Result<Option<std::os::fd::OwnedFd>, String> {
         let (width, height) = (texture.width(), texture.height());
         let format = texture.format();
-        let from = std::time::Instant::now();
         const INTO: SurfaceId = SurfaceId::MAX - 1;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.draw_groups(INTO, format, list, &mut encoder);
@@ -334,14 +378,56 @@ impl Gpu {
         let frosts = frosts_of(list);
         self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
         encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+        let semaphore = if fenced { self.signal_semaphore() } else { None };
         self.submit(encoder);
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let fence = match semaphore {
+            Some(sem) => self.export_fence(sem),
+            None => {
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                None
+            }
+        };
         // As a surface's frame: without it, every group drawn into a buffer
         // stayed, and a blur whose key changes at every frame filled the
         // GPU in a minute (Stroma headless, 2026-12-01: 16 GB, and the
         // session's compositor fell with it).
         self.let_go(INTO, shown_keys(list));
-        Ok(from.elapsed())
+        Ok(fence)
+    }
+
+    /// A binary semaphore that can be exported as a sync_file, signalled by
+    /// the next submission. Those of finished frames destroyed first.
+    fn signal_semaphore(&mut self) -> Option<ash::vk::Semaphore> {
+        let (raw, _) = self.sync_fd.as_ref()?;
+        for sem in self.spent.lock().unwrap().drain(..) {
+            unsafe { raw.destroy_semaphore(sem, None) };
+        }
+        let mut export = ash::vk::ExportSemaphoreCreateInfo::default().handle_types(ash::vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+        let info = ash::vk::SemaphoreCreateInfo::default().push_next(&mut export);
+        let sem = unsafe { raw.create_semaphore(&info, None) }.map_err(|e| log::warn!("an exportable semaphore: {e}")).ok()?;
+        let queue = unsafe { self.queue.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        queue.add_signal_semaphore(sem, None);
+        Some(sem)
+    }
+
+    /// The submitted semaphore as a sync_file; the semaphore kept until the
+    /// GPU has finished (its signal is still pending), then destroyed. None
+    /// if it could not be exported, the frame then waited for.
+    fn export_fence(&mut self, sem: ash::vk::Semaphore) -> Option<std::os::fd::OwnedFd> {
+        let spent = self.spent.clone();
+        self.queue.on_submitted_work_done(move || spent.lock().unwrap().push(sem));
+        let (_, f) = self.sync_fd.as_ref()?;
+        let info = ash::vk::SemaphoreGetFdInfoKHR::default().semaphore(sem).handle_type(ash::vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+        match unsafe { f.get_semaphore_fd(&info) } {
+            // -1: signalled already.
+            Ok(-1) => None,
+            Ok(fd) => Some(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) }),
+            Err(e) => {
+                log::warn!("a frame's sync_file: {e}; waited for instead");
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                None
+            }
+        }
     }
 
     /// The pictures drawn for `id`'s groups that this frame no longer
@@ -1143,6 +1229,15 @@ pub(crate) struct FrostAt {
     key: u64,
     bounds: [f32; 4],
     sigma: f32,
+}
+
+/// VK_KHR_external_semaphore_fd's functions on wgpu's own device.
+fn semaphore_fd(instance: &wgpu::Instance, device: &wgpu::Device) -> Option<(ash::Device, ash::khr::external_semaphore_fd::Device)> {
+    let instance = unsafe { instance.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let raw = hal.raw_device().clone();
+    let f = ash::khr::external_semaphore_fd::Device::new(instance.shared_instance().raw_instance(), &raw);
+    Some((raw, f))
 }
 
 /// The keys of the pictures a frame shows: its images (and masks) and its
