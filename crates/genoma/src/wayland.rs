@@ -3807,6 +3807,10 @@ impl KeyboardHandler for App {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, wl: &wl_surface::WlSurface, _: u32) {
         if self.keyboard_on.as_ref() == Some(wl) {
             self.keyboard_on = None;
+            // Held keys are released wherever the keyboard went (another
+            // VT, another window): a Ctrl or Alt still held here would keep
+            // every key after the return a command, typing nothing.
+            self.modifiers = Modifiers::default();
             self.tell_modifiers(Modifiers::default());
         }
         log::debug!("keyboard off surface {:?}", self.by_wl(wl).map(|i| self.surfaces[i].id));
