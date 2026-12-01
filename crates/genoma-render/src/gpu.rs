@@ -56,6 +56,10 @@ pub(crate) struct Gpu {
     /// The clusters' keys the frame being drawn shows: kept with it.
     frost_used: Vec<u64>,
     externals: external::Externals,
+    /// What `draw_into` draws a frame in before it goes into the buffer:
+    /// frosted glass reads the frame as it is drawn, which a screen's
+    /// buffer cannot be.
+    into_canvas: Option<([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
 }
 
 /// Glyphon's pieces, made once the surface format is known.
@@ -234,6 +238,7 @@ impl Gpu {
             belt,
             frost_used: Vec::new(),
             externals: Default::default(),
+            into_canvas: None,
         })
     }
 
@@ -275,7 +280,6 @@ impl Gpu {
         let (width, height) = (b.width, b.height);
         let (_, format, _) = *external::FORMATS.iter().find(|f| f.0 == b.fourcc).ok_or("format")?;
         let texture = external::import(&self.device, b, true)?;
-        let view = texture.create_view(&Default::default());
         let from = std::time::Instant::now();
         const INTO: SurfaceId = SurfaceId::MAX - 1;
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -283,7 +287,27 @@ impl Gpu {
         let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
-        self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None, None);
+        // Drawn in a canvas, as a surface with glass is: its frosts are made
+        // from it (without, every glass on a terminal was missing, with what
+        // only its frost shows), then the frame is copied into the buffer.
+        if self.into_canvas.as_ref().is_none_or(|c| c.0 != [width, height] || c.1 != format) {
+            let canvas = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("draw_into canvas"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = canvas.create_view(&Default::default());
+            self.into_canvas = Some(([width, height], format, canvas, view));
+        }
+        let (_, _, canvas, view) = self.into_canvas.clone().expect("made");
+        let frosts = frosts_of(list);
+        self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
+        encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         self.submit(encoder);
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         Ok(from.elapsed())

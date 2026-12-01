@@ -81,7 +81,13 @@ fn describe(width: u32, height: u32, format: wgpu::TextureFormat, usage: wgpu::T
 pub(crate) fn import(device: &wgpu::Device, b: Dmabuf, target: bool) -> Result<wgpu::Texture, String> {
     let (_, format, _) = *FORMATS.iter().find(|f| f.0 == b.fourcc).ok_or_else(|| format!("format {:#x}", b.fourcc))?;
     let (usage, hal_usage, state) = if target {
-        (wgpu::TextureUsages::RENDER_ATTACHMENT, wgpu::wgt::TextureUses::COLOR_TARGET, wgpu::wgt::TextureUses::UNINITIALIZED)
+        // Drawn into, or a frame drawn elsewhere copied in (`draw_into`'s
+        // canvas, which frosted glass reads).
+        (
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+            wgpu::wgt::TextureUses::COLOR_TARGET | wgpu::wgt::TextureUses::COPY_DST,
+            wgpu::wgt::TextureUses::UNINITIALIZED,
+        )
     } else {
         (wgpu::TextureUsages::TEXTURE_BINDING, wgpu::wgt::TextureUses::RESOURCE, wgpu::wgt::TextureUses::RESOURCE)
     };

@@ -74,6 +74,11 @@ changes what a shell sees.
 
 ### Fixed
 
+- `Renderer::draw_into` (a compositor drawing a monitor's buffer) makes
+  frosted glass: it draws in a canvas of its own, which the glass reads,
+  and copies the frame into the buffer. It drew with no canvas, so every
+  live glass was missing, with what only it showed (Bioma's cells on
+  Stroma, on a terminal). An imported target buffer takes copies too.
 - A text centred in its parent sat up to a pixel and a half low: the box
   drawn a pixel shorter than its lines (to keep both ends on pixels) and
   the start and the baseline each rounded on its own. Its letters are now

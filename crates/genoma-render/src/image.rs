@@ -478,6 +478,7 @@ impl Pipeline {
             // no longer here: not drawn this once, and the scene decodes it
             // again, as the key is no longer resident.
             if !self.ensure(device, queue, image.key, &image.pixels, image.width, image.height) {
+                log::debug!("image {:#x} not held and sent without pixels: not drawn", image.key);
                 continue;
             }
             for key in std::iter::once(image.key).chain(image.mask) {
