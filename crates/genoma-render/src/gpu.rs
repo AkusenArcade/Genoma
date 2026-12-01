@@ -336,7 +336,31 @@ impl Gpu {
         encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         self.submit(encoder);
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        // As a surface's frame: without it, every group drawn into a buffer
+        // stayed, and a blur whose key changes at every frame filled the
+        // GPU in a minute (Stroma headless, 2026-12-01: 16 GB, and the
+        // session's compositor fell with it).
+        self.let_go(INTO, shown_keys(list));
         Ok(from.elapsed())
+    }
+
+    /// The pictures drawn for `id`'s groups that this frame no longer
+    /// shows (nor its frosts), let go once it is drawn.
+    fn let_go(&mut self, id: SurfaceId, mut keep: std::collections::HashSet<u64>) {
+        keep.extend(self.frost_used.drain(..));
+        let gone: Vec<u64> = self.group_sheets.iter().filter(|(k, (owner, _))| *owner == id && !keep.contains(*k)).map(|(k, _)| *k).collect();
+        for k in gone {
+            if let Some((_, sheet)) = self.group_sheets.remove(&k) {
+                self.pool.give(sheet);
+            }
+        }
+        self.pool.tick();
+        if let Some(images) = &mut self.images {
+            images.release(id, &keep);
+        }
+        if let Some(shaders) = &mut self.shaders {
+            shaders.release(id, &keep);
+        }
     }
 
     pub(crate) fn adapter_info(&self) -> wgpu::AdapterInfo {
@@ -427,27 +451,9 @@ impl Gpu {
         let counts = (list.rects.len(), list.images.len(), list.texts.len());
         // What this frame shows of the pictures drawn for groups: the rest
         // of this surface's are let go once it is drawn.
-        let mut keep: std::collections::HashSet<u64> = list
-            .images
-            .iter()
-            .flat_map(|i| std::iter::once(i.key).chain(i.mask))
-            .chain(list.groups.iter().map(|g| g.key))
-            .collect();
+        let keep = shown_keys(&list);
         self.draw_inner(id, width, height, list, commit);
-        keep.extend(self.frost_used.drain(..));
-        let gone: Vec<u64> = self.group_sheets.iter().filter(|(k, (owner, _))| *owner == id && !keep.contains(*k)).map(|(k, _)| *k).collect();
-        for k in gone {
-            if let Some((_, sheet)) = self.group_sheets.remove(&k) {
-                self.pool.give(sheet);
-            }
-        }
-        self.pool.tick();
-        if let Some(images) = &mut self.images {
-            images.release(id, &keep);
-        }
-        if let Some(shaders) = &mut self.shaders {
-            shaders.release(id, &keep);
-        }
+        self.let_go(id, keep);
         let took = started.elapsed();
         log::trace!("render {} us", took.as_micros());
         let tally = self.tallies.entry(id).or_insert((0, Default::default(), Default::default(), std::time::Instant::now()));
@@ -1130,6 +1136,12 @@ pub(crate) struct FrostAt {
     key: u64,
     bounds: [f32; 4],
     sigma: f32,
+}
+
+/// The keys of the pictures a frame shows: its images (and masks) and its
+/// groups'.
+fn shown_keys(list: &DrawList) -> std::collections::HashSet<u64> {
+    list.images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask)).chain(list.groups.iter().map(|g| g.key)).collect()
 }
 
 fn frosts_of(list: &DrawList) -> Vec<FrostAt> {
