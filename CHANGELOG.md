@@ -74,6 +74,12 @@ changes what a shell sees.
 
 ### Fixed
 
+- A layer surface taken away (its output gone, or the compositor closing
+  it) waits for the renderer to let it go before it is destroyed, as a
+  popup and a window already did: a frame still on the render thread sent
+  its viewport's size for a destroyed surface, a protocol error, and the
+  compositor ended the connection. Bioma on Umbriel died so at a switch to
+  another terminal.
 - `Renderer::draw_into` (a compositor drawing a monitor's buffer) makes
   frosted glass: it draws in a canvas of its own, which the glass reads,
   and copies the frame into the buffer. It drew with no canvas, so every

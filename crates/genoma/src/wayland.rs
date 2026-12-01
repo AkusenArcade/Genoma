@@ -1360,9 +1360,12 @@ impl App {
     fn drop_lock_surfaces(&mut self) {
         let gone: Vec<SurfaceId> =
             self.surfaces.iter().filter(|s| matches!(s.role, Role::Lock(_))).map(|s| s.id).collect();
+        // Waited for: a frame still on the render thread commits its
+        // viewport's size, and on a destroyed surface that is a protocol
+        // error, the end of the connection.
         if let Some(renderer) = &self.renderer {
             for id in &gone {
-                renderer.destroy_target(*id);
+                renderer.destroy_target_now(*id);
             }
         }
         self.surfaces.retain(|s| !gone.contains(&s.id));
@@ -2020,9 +2023,15 @@ impl App {
                 self.close_popup(i);
             }
         }
+        // Waited for, as a popup's and a window's are: a frame still on the
+        // render thread commits its viewport's size, and on a destroyed
+        // surface that is a protocol error. Umbriel ended Bioma's connection
+        // so when its outputs went at a switch to another terminal
+        // ("wp_viewport.set_destination sent after wl_surface has been
+        // destroyed", 2026-12-01).
         if let Some(renderer) = &self.renderer {
             for id in &gone {
-                renderer.destroy_target(*id);
+                renderer.destroy_target_now(*id);
             }
         }
         self.surfaces.retain(|s| !gone.contains(&s.id));
@@ -3408,11 +3417,12 @@ impl LayerShellHandler for App {
                     self.close_popup(j);
                 }
             }
-            let s = self.surfaces.remove(i);
-            self.drag = None;
+            // The renderer lets go first (see the outputs' refit).
             if let Some(renderer) = &self.renderer {
-                renderer.destroy_target(s.id);
+                renderer.destroy_target_now(id);
             }
+            self.surfaces.remove(i);
+            self.drag = None;
         }
     }
 
