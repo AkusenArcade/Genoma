@@ -229,6 +229,14 @@ toolkits, so it is planned rather than discovered.
 
 - **Shaping and layout.** `cosmic-text` 0.19, which brings shaping, fallback
   fonts, bidirectional text and colour emoji.
+- **Letters in the middle of their line, whatever the face.** cosmic-text
+  centres a face's declared ascent and descent, which every face draws its
+  own way, so the same line held Spectral in the middle, Literata 2 px low
+  and Newsreader high. A text and a field move their glyphs so the middle
+  of the letters sits on the line's: the capitals' for a line without lower
+  case, else halfway between the capitals' and the lower case's, from the
+  face's OS/2 heights. Layout keeps the line's height; a face without those
+  heights (symbols, emoji) keeps cosmic-text's place.
 - **Rasterisation.** `swash` into a shared atlas keyed by font, glyph,
   physical size and subpixel offset. Text is redrawn at each scale, never
   stretched.

@@ -3078,6 +3078,50 @@ impl TextStyle<'_> {
     }
 }
 
+/// Where a face's letters stand, em above the baseline: the middle of its
+/// capitals and the middle of its lower case, as its OS/2 table gives their
+/// heights. `None` for a face that gives neither (symbols, emoji). Remembered
+/// by face while the font database stays the same size.
+fn letter_middles(db: &ct::fontdb::Database, id: ct::fontdb::ID) -> Option<(f32, f32)> {
+    use std::{collections::HashMap, sync::Mutex};
+    type Known = (usize, HashMap<ct::fontdb::ID, Option<(f32, f32)>>);
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(|| (db.len(), HashMap::new()));
+    if known.0 != db.len() {
+        *known = (db.len(), HashMap::new());
+    }
+    *known.1.entry(id).or_insert_with(|| {
+        db.with_face_data(id, |data, index| {
+            use ct::skrifa::MetadataProvider;
+            let font = ct::skrifa::FontRef::from_index(data, index).ok()?;
+            let m = font.metrics(ct::skrifa::instance::Size::unscaled(), ct::skrifa::instance::LocationRef::default());
+            let em = m.units_per_em as f32;
+            let (cap, x) = (m.cap_height?, m.x_height?);
+            (em > 0.0 && cap > 0.0 && x > 0.0).then(|| (cap / em / 2.0, x / em / 2.0))
+        })
+        .flatten()
+    })
+}
+
+/// How far down a text's lines move so its letters, rather than the box its
+/// font declares, sit in the middle of each line: logical units. cosmic-text
+/// centres the face's ascent and descent, and faces draw that box their own
+/// way (room for accents, long or short descenders), so the same line put
+/// Spectral in the middle, Literata low and Newsreader high. The middle is
+/// the capitals' for a line without lower case (labels, figures), else
+/// halfway between the capitals' and the lower case's. Read from the first
+/// line, in the face of its first glyph that gives its heights; a text with
+/// none keeps cosmic-text's place.
+fn optical_shift(db: &ct::fontdb::Database, buffer: &ct::Buffer) -> f32 {
+    let Some(run) = buffer.layout_runs().next() else { return 0.0 };
+    let Some((glyph, (cap, x))) = run.glyphs.iter().find_map(|g| letter_middles(db, g.font_id).map(|m| (g, m))) else {
+        return 0.0;
+    };
+    let middle = if run.text.chars().any(char::is_lowercase) { (cap + x) / 2.0 } else { cap };
+    run.line_top + run.line_height / 2.0 - (run.line_y - middle * glyph.font_size)
+}
+
 /// How wide `text` is set in `style` at `size`, logical units: what a layout
 /// that hands out room by number (Bioma's tissues) needs before drawing.
 pub fn measure_text(fonts: &mut ct::FontSystem, text: &str, size: f32, style: &TextStyle<'_>) -> f32 {
@@ -3353,7 +3397,10 @@ fn draw_field(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout
     };
     if !empty || !n.placeholder.is_empty() {
         let shown = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
-        out.list.push_text(Text { buffer: buffer.clone(), origin: [px(left0 - if empty { 0.0 } else { edit.scroll }), px(top)], scale, color: fade(colour), clip: out.clip }, [shown * scale, line * scale]);
+        // Its letters in the middle of the line, as a text's; the caret and
+        // the selection keep the line.
+        let shift = optical_shift(fonts.db(), &buffer);
+        out.list.push_text(Text { buffer: buffer.clone(), origin: [px(left0 - if empty { 0.0 } else { edit.scroll }), px(top + shift)], scale, color: fade(colour), clip: out.clip }, [shown * scale, line * scale]);
     }
     let hair = scale.round().max(1.0);
     if let Some((a, b)) = display.composing {
@@ -5225,10 +5272,12 @@ fn collect_turned(
                 }
             }
             let buffer = shape(fonts, n);
-            // On a whole pixel, as the box it is centred in is.
+            // On a whole pixel, as the box it is centred in is, its letters
+            // in the middle of their lines whatever the face.
+            let shift = optical_shift(fonts.db(), &buffer);
             let at = [
                 ((origin[0] + layout.padding.left) * scale).round(),
-                ((origin[1] + layout.padding.top) * scale).round(),
+                ((origin[1] + layout.padding.top + shift) * scale).round(),
             ];
             // Lit by a gradient: rasterised with it, as tilted text is.
             let lit = n.color_bottom[3] > 0.0;
@@ -5659,6 +5708,41 @@ mod tests {
         // Radial needs no angle; conic starts at twelve without one.
         assert_eq!(fill_shape_code(1, None), 2000.0);
         assert_eq!(fill_shape_code(2, Some(45.0)), 3045.0);
+    }
+
+    /// After the shift, a line's letters sit in its middle whatever the
+    /// face: capitals alone on their own middle, mixed case halfway between
+    /// the capitals' and the lower case's. Faces missing here are skipped;
+    /// `--nocapture` prints each face's shift, for the eye to compare.
+    #[test]
+    fn letters_sit_in_the_middle_of_their_line_whatever_the_face() {
+        let mut fonts = ct::FontSystem::new();
+        let families = ["Spectral", "Orbitron", "Space Mono", "Literata", "Source Serif 4 SmText", "Newsreader Text", "Noto Sans", "DejaVu Sans"];
+        let mut seen = 0;
+        for family in families {
+            for text in ["Main", "MAIN 10:05"] {
+                let mut n = Node::new(Kind::Text, Role::None);
+                n.text = text.into();
+                n.font_size = 15.0;
+                n.font = Some(family.into());
+                let buffer = shape(&mut fonts, &mut n);
+                let run = buffer.layout_runs().next().expect("one line");
+                let id = run.glyphs[0].font_id;
+                let face = fonts.db().face(id).map(|f| f.families[0].0.clone()).unwrap_or_default();
+                if face != family {
+                    continue;
+                }
+                let Some((cap, x)) = letter_middles(fonts.db(), id) else { continue };
+                seen += 1;
+                let shift = optical_shift(fonts.db(), &buffer);
+                let middle = if text.chars().any(char::is_lowercase) { (cap + x) / 2.0 } else { cap };
+                let letters = run.line_y + shift - middle * 15.0;
+                let line = run.line_top + run.line_height / 2.0;
+                println!("{family:>22} {text:>10}: shift {shift:+.2}");
+                assert!((letters - line).abs() < 1e-3, "{family} {text}: letters at {letters}, line middle at {line}");
+            }
+        }
+        assert!(seen > 0, "no face to measure");
     }
 
     #[test]
