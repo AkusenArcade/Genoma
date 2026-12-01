@@ -688,10 +688,14 @@ impl Gpu {
     /// came first (a compositor's screen is BGRA), swapped back on reading.
     pub(crate) fn snapshot(&mut self, width: u32, height: u32, list: &DrawList) -> Result<Vec<u8>, String> {
         const SNAPSHOT: SurfaceId = SurfaceId::MAX;
-        // Not sRGB, as the surfaces are not: colours arrive encoded.
+        // Not sRGB, as the surfaces are not: colours arrive encoded. The
+        // pipelines' format, or the one an offscreen target takes before
+        // anything is drawn: a snapshot taken first made pipelines for RGBA
+        // that the offscreen frames after it, in BGRA, could not use
+        // (Stroma with two screens, 2026-12-01).
         let format = match self.pipeline_format {
-            Some(f @ wgpu::TextureFormat::Bgra8Unorm) => f,
-            _ => wgpu::TextureFormat::Rgba8Unorm,
+            Some(f @ wgpu::TextureFormat::Rgba8Unorm) => f,
+            _ => wgpu::TextureFormat::Bgra8Unorm,
         };
         let bgra = format == wgpu::TextureFormat::Bgra8Unorm;
         let (width, height) = (width.max(1), height.max(1));
@@ -885,6 +889,9 @@ impl Gpu {
         glass: Option<(&wgpu::Texture, &[FrostAt])>,
     ) {
         let [width, height] = size;
+        // The pipelines are made for the first format drawn in: what a
+        // snapshot or a new target must take.
+        self.pipeline_format.get_or_insert(format);
         // Frosted glass to make in this frame: each read from `view`'s
         // texture once the layers under its image are drawn. One outside the
         // redrawn area keeps its frost.
