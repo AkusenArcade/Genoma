@@ -3636,6 +3636,23 @@ fn turn_about(px: f32, py: f32, turn: [f32; 3], eye: f32) -> [[f32; 4]; 4] {
     mul(to, mul(persp, mul(z, mul(x, mul(y, back)))))
 }
 
+/// A rounded rectangle (physical pixels) through a transform that only
+/// scales and moves it, as a shape receding or growing does: still a
+/// rounded rectangle, its radius scaled with it, logical units. `None` for
+/// a turn, a slant or depth: those give an outline. As an outline, a
+/// receding Bioma organism's glass reached Stroma as its bounds, square
+/// corners frosted outside its round ones (2026-12-01).
+fn scaled_rect(m: [[f32; 4]; 4], [x, y, w, h]: [f32; 4], radius: f32, scale: f32) -> Option<[f32; 5]> {
+    const E: f32 = 1e-5;
+    let plain = m[0][1].abs() < E && m[1][0].abs() < E && m[3][0].abs() < E && m[3][1].abs() < E && (m[3][3] - 1.0).abs() < E;
+    let (sx, sy) = (m[0][0], m[1][1]);
+    if !plain || sx <= E || sy <= E {
+        return None;
+    }
+    let r = radius.min(w / 2.0).min(h / 2.0).max(0.0) * sx.min(sy);
+    Some([(sx * x + m[0][3]) / scale, (sy * y + m[1][3]) / scale, w * sx / scale, h * sy / scale, r / scale])
+}
+
 /// A rounded rectangle's outline, physical pixels, through a depth matrix,
 /// in logical units. Each corner is a few segments: the region it becomes is
 /// cut in whole logical rows, which hides the facets. None when part of it
@@ -4564,6 +4581,8 @@ fn collect_turned(
             if n.blur {
                 if out.transform == Rect::IDENTITY {
                     out.blur.push(Blur::Rounded([x, y, w, h, radius / scale]));
+                } else if let Some(r) = scaled_rect(out.transform, [x * scale, y * scale, size[0], size[1]], radius, scale) {
+                    out.blur.push(Blur::Rounded(r));
                 } else if let Some(outline) = projected_outline(out.transform, [x * scale, y * scale, size[0], size[1]], radius, scale) {
                     out.blur.push(Blur::Outline(outline));
                 }
@@ -5760,6 +5779,20 @@ mod tests {
             }
         }
         assert!(seen > 0, "no face to measure");
+    }
+
+    #[test]
+    fn a_scaled_rounded_rect_stays_one() {
+        let mut m = Rect::IDENTITY;
+        m[0][0] = 0.5;
+        m[1][1] = 0.5;
+        m[0][3] = 100.0;
+        m[1][3] = 50.0;
+        let r = scaled_rect(m, [20.0, 40.0, 200.0, 100.0], 20.0, 2.0).expect("still a rounded rectangle");
+        assert_eq!(r, [55.0, 35.0, 50.0, 25.0, 5.0]);
+        // Turned: an outline instead.
+        m[0][1] = 0.3;
+        assert!(scaled_rect(m, [20.0, 40.0, 200.0, 100.0], 20.0, 2.0).is_none());
     }
 
     #[test]
