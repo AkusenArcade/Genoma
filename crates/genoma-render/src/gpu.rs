@@ -640,7 +640,7 @@ impl Gpu {
         // read, and a change under a glass redraws all the glass's area, so
         // what it reads there is this frame's and not its own last frost.
         let frosts = frosts_of(&list);
-        let damage = with_frosts(damage, &frosts);
+        let damage = with_frosts(damage, &frosts, [width, height]);
         self.damaged = damage;
         let use_canvas = target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK || !frosts.is_empty());
         if !use_canvas {
@@ -1252,13 +1252,24 @@ fn frosts_of(list: &DrawList) -> Vec<FrostAt> {
 
 /// The damage grown to every glass area it meets, until none it meets is
 /// left out: under a glass, all its area is drawn again before it is read.
-fn with_frosts(damage: Damage, frosts: &[FrostAt]) -> Damage {
+/// Within the surface (`size`): a glass partly past its edge grows the
+/// damage only as far as the edge, where a scissor may reach.
+fn with_frosts(damage: Damage, frosts: &[FrostAt], size: [u32; 2]) -> Damage {
     let Damage::Within(mut rects) = damage else { return damage };
+    let (w, h) = (size[0] as f32, size[1] as f32);
     loop {
         let mut grown = false;
         for f in frosts {
-            let b = [f.bounds[0].max(0.0).floor() as u32, f.bounds[1].max(0.0).floor() as u32, f.bounds[2].ceil() as u32, f.bounds[3].ceil() as u32];
+            let b = [
+                f.bounds[0].clamp(0.0, w).floor() as u32,
+                f.bounds[1].clamp(0.0, h).floor() as u32,
+                f.bounds[2].clamp(0.0, w).ceil() as u32,
+                f.bounds[3].clamp(0.0, h).ceil() as u32,
+            ];
             let area = [b[0], b[1], b[2].saturating_sub(b[0]), b[3].saturating_sub(b[1])];
+            if area[2] == 0 || area[3] == 0 {
+                continue;
+            }
             if rects.meets(f.bounds) && !rects.covers(area) {
                 rects.add(area);
                 grown = true;
@@ -1336,5 +1347,28 @@ impl Clear {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A glass reaching past the surface's edge grows the damage to the
+    /// edge, not past it: a scissor past the target is a wgpu error, and
+    /// the render thread's end.
+    #[test]
+    fn a_glass_past_the_edge_grows_the_damage_to_the_edge() {
+        let damage = Damage::Within(crate::Rects::one([0, 0, 10, 10]));
+        let frosts = [FrostAt { key: 1, bounds: [-30.0, -30.0, 957.0, 1122.0], sigma: 18.0 }];
+        let Damage::Within(rects) = with_frosts(damage, &frosts, [1920, 1080]) else { panic!("still a part") };
+        let [x, y, w, h] = rects.bounds();
+        assert!(x + w <= 1920 && y + h <= 1080, "{:?}", rects.bounds());
+        assert_eq!(rects.bounds(), [0, 0, 957, 1080]);
+        // Wholly past the edge: nothing grown, and an end.
+        let damage = Damage::Within(crate::Rects::one([0, 0, 10, 10]));
+        let gone = [FrostAt { key: 2, bounds: [-500.0, 0.0, -100.0, 100.0], sigma: 18.0 }];
+        let Damage::Within(rects) = with_frosts(damage, &gone, [1920, 1080]) else { panic!("still a part") };
+        assert_eq!(rects.bounds(), [0, 0, 10, 10]);
     }
 }

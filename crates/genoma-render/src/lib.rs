@@ -847,6 +847,14 @@ impl DrawList {
         for p in self.paint.iter_mut().flatten() {
             clip(p);
         }
+        // Its groups with it: a frost reads the surface where its bounds
+        // say, and a drawn group's list is in the same coordinates as its
+        // bounds. Left behind, a frost read off the surface and its image
+        // had no picture.
+        for g in &mut self.groups {
+            clip(&mut g.bounds);
+            g.list = std::mem::take(&mut g.list).shifted(dx, dy);
+        }
         // The matrices turn about surface points; moved with everything else,
         // they turn the same way about the moved ones.
         for r in &mut self.rects {
@@ -1330,6 +1338,37 @@ mod tests {
                 assert!((now[0] - (was[0] - dx)).abs() < 1e-3 && (now[1] - (was[1] - dy)).abs() < 1e-3, "{was:?} → {now:?}");
             }
         }
+    }
+
+    /// A list moved takes its groups along: a frost's bounds (where it
+    /// reads the surface) and a drawn group's own list.
+    #[test]
+    fn a_moved_list_takes_its_groups() {
+        let mut inner = super::DrawList::default();
+        inner.push_image(super::Image {
+            key: 3,
+            pixels: Default::default(),
+            width: 10,
+            height: 10,
+            origin: [40.0, 50.0],
+            size: [10.0, 10.0],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            radius: 0.0,
+            alpha: 1.0,
+            clip: super::Rect::NO_CLIP,
+            fade: [0.0; 4],
+            transform: super::Rect::IDENTITY,
+            filter: super::Image::NO_FILTER,
+            mask: None,
+            blend: 0,
+        });
+        let mut list = super::DrawList::default();
+        list.groups.push(super::Group { key: 1, list: super::DrawList::default(), bounds: [100.0, 100.0, 200.0, 150.0], sigma: 4.0, passes: Vec::new(), live: true });
+        list.groups.push(super::Group { key: 2, list: inner, bounds: [40.0, 50.0, 50.0, 60.0], sigma: 0.0, passes: Vec::new(), live: false });
+        let moved = list.shifted(30.0, 20.0);
+        assert_eq!(moved.groups[0].bounds, [70.0, 80.0, 170.0, 130.0]);
+        assert_eq!(moved.groups[1].bounds, [10.0, 30.0, 20.0, 40.0]);
+        assert_eq!(moved.groups[1].list.images[0].origin, [10.0, 30.0]);
     }
 
     /// The built-in pipelines' WGSL, checked as wgpu would at start: a
