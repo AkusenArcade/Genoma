@@ -39,6 +39,8 @@ pub struct SceneOut {
     /// The timing entries told to the compositor, as told (version 2):
     /// milliseconds, the curve, and a spring's stiffness, damping, mass.
     told: [Option<(u32, [f64; 4], [f64; 3])>; TIMED.len()],
+    /// The windows' look told to the compositor (version 3).
+    told_look: Option<genoma_core::window_look::WindowLook>,
 }
 
 /// The interface's timing entries the compositor's own motion keeps pace
@@ -51,7 +53,7 @@ impl SceneOut {
         if std::env::var_os("GENOMA_NO_SCENE").is_some() {
             return None;
         }
-        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=2, Ignore).ok()?;
+        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=3, Ignore).ok()?;
         let shm: WlShm = globals.bind(qh, 1..=1, Ignore).ok()?;
         // Not sealed: the compositor maps a pool to write as well as read.
         let fd = memfd(&[0; 4]).ok()?;
@@ -59,13 +61,14 @@ impl SceneOut {
         let pixel = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, Ignore);
         pool.destroy();
         log::info!("the compositor draws the layer surfaces' lists (stroma-scene-v1)");
-        Some(SceneOut { manager, encoder: Encoder::default(), pixel, told: [None; TIMED.len()] })
+        Some(SceneOut { manager, encoder: Encoder::default(), pixel, told: [None; TIMED.len()], told_look: None })
     }
 
     /// A frame's list sent for `scene`, with the resources it names that
     /// the compositor has not had yet. Applied on the surface's next commit.
     pub fn send(&mut self, scene: &StromaSceneV1, list: &DrawList, blurs: &[Blur], glass: genoma_script::Glass, scale: f64) -> Result<(), String> {
         self.tell_timing();
+        self.tell_look();
         let (bytes, resources) = self.encoder.encode(list);
         for r in resources {
             let fd = sealed(&r.bytes).map_err(|e| e.to_string())?;
@@ -104,6 +107,19 @@ impl SceneOut {
 }
 
 impl SceneOut {
+    /// The windows' look, told when first said and again when it changes
+    /// (the theme retinted, the radius or the ring's width set).
+    fn tell_look(&mut self) {
+        if self.manager.version() < 3 {
+            return;
+        }
+        let Some(look) = genoma_core::window_look::get() else { return };
+        if self.told_look != Some(look) {
+            self.manager.window_look(look.ring_from, look.ring_to, look.ring, look.ring_width, look.ring_angle, look.radius);
+            self.told_look = Some(look);
+        }
+    }
+
     /// The timing entries the compositor keeps pace with, told when first
     /// defined and again when they change (the speed setting, performance
     /// mode's instant motion): a curve over a duration, or a spring.

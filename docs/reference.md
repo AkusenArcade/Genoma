@@ -77,6 +77,7 @@ Each takes the properties below; a property given a function is a binding, re-ru
 | `fill` | colour | yes | Capsule fill. |
 | `rim_top` | colour | yes | The lit border at the top edge. |
 | `rim_bottom` | colour | yes | The lit border from mid-height down. |
+| `rim_angle` | number |  | Spreads the rim's light over the whole shape along this angle, whole degrees as `fill_angle` takes them (CSS's: 180 runs from the top down): `rim_top` where the line starts, `rim_bottom` where it ends, mixed in sRGB as niri mixes a window's border. Unset, the light falls from the top to mid-height. |
 | `level` | number | yes | Fill height, 0 to 1: a liquid rising from the bottom. |
 | `text` | string |  | What a text node says. |
 | `size` | number |  | Font size, logical units. |
@@ -725,6 +726,14 @@ glass: (glass: { blur: number?, saturation: number?, contrast: number?, brightne
 ```
 
 The glass under the blurred shapes, for a compositor that draws the shell's surfaces itself (Stroma, stroma-scene-v1); elsewhere the compositor's own settings say and this does nothing. `blur` in logical units (0: the compositor's own); saturation, contrast and brightness 1 change nothing; `noise` is grain against banding (0 none).
+
+### `g.windows_look`
+
+```luau
+windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number? }) -> ()
+```
+
+How a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 3) is to draw them: a ring inside each window's edge, `ring_width` logical units wide (2); the focused window's lit from `ring_from` to `ring_to` along `ring_angle` (165, degrees as CSS turns a gradient), mixed in sRGB as niri mixes its border; every other window's in `ring`. Colours are `#rrggbb` or `#rrggbbaa`; `radius` is the windows' corner radius (20). Told with the next list sent, and again when it changes; elsewhere it does nothing.
 
 ### `g.pressed_at`
 

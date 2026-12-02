@@ -142,6 +142,7 @@ pub struct Node {
     fill: [f32; 4],
     rim_top: [f32; 4],
     rim_bottom: [f32; 4],
+    rim_angle: Option<f32>,
     level: f32,
     color: [f32; 4],
     color_bottom: [f32; 4],
@@ -427,6 +428,7 @@ impl Node {
             fill: [0.0; 4],
             rim_top: [0.0; 4],
             rim_bottom: [0.0; 4],
+            rim_angle: None,
             level: 1.0,
             color: [1.0; 4],
             color_bottom: [0.0; 4],
@@ -1883,6 +1885,7 @@ fn value_of(n: &Node, style: &Style, prop: Prop) -> Option<Value> {
             Prop::D => Value::Text(n.outline.clone()?),
             Prop::RimTop => Value::Color(n.rim_top),
             Prop::RimBottom => Value::Color(n.rim_bottom),
+            Prop::RimAngle => Value::Number(n.rim_angle?),
             Prop::Color => Value::Color(n.color),
             Prop::ColorBottom => Value::Color(n.color_bottom),
             Prop::Shadow => Value::Color(n.shadow),
@@ -2159,6 +2162,7 @@ impl Scene {
             Prop::PaddingRight => (style.padding.right, restyle) = (LengthPercentage::length(take!(number)), true),
             Prop::RimTop => n.rim_top = take!(colour),
             Prop::RimBottom => n.rim_bottom = take!(colour),
+            Prop::RimAngle => n.rim_angle = Some(take!(number)),
             Prop::Color => n.color = take!(colour),
             Prop::ColorBottom => n.color_bottom = take!(colour),
             Prop::Shadow => n.shadow = take!(colour),
@@ -3694,6 +3698,12 @@ fn projected_outline(m: [[f32; 4]; 4], [x, y, w, h]: [f32; 4], radius: f32, scal
 
 /// Bioma's rim: 1 logical unit, rounded to the physical pixel, never under 2
 /// physical pixels; or a given stroke, crisped to whole pixels.
+/// A turned rim, in the rect's flags (`wave[3]`): the whole degrees plus one,
+/// four times over, above the two flags of the fill; nothing when unset.
+fn rim_turn(n: &Node) -> f32 {
+    n.rim_angle.map_or(0.0, |a| 4.0 * (a.round().rem_euclid(360.0) + 1.0))
+}
+
 fn rim_width(n: &Node, scale: f32) -> f32 {
     if n.rim_top[3] <= 0.0 && n.rim_bottom[3] <= 0.0 {
         return 0.0;
@@ -4786,7 +4796,7 @@ fn collect_turned(
                         n.wave * scale,
                         n.wave_period * scale,
                         n.wave_phase,
-                        (if n.level_left { 1.0 } else { 0.0 }) + if n.fill_across { 2.0 } else { 0.0 },
+                        (if n.level_left { 1.0 } else { 0.0 }) + if n.fill_across { 2.0 } else { 0.0 } + rim_turn(n),
                     ],
                     arc: [0.0, n.arc, n.dash[0] * scale, n.dash[1] * scale],
                     fill_to: if n.fill_bottom[3] > 0.0 { fade(n.fill_bottom) } else { [0.0; 4] },
@@ -6846,6 +6856,30 @@ mod tests {
         assert_eq!(offset(&scene, n), 100.0, "exactly on the target");
         assert!(peak > 100.0 && peak < 110.0, "a little overshoot at this damping: {peak}");
         assert!(frames < 150, "settles in about a second: {frames} frames");
+    }
+
+    /// A turned rim says its angle to the renderer above the fill's flags;
+    /// an unset one leaves them as they were.
+    #[test]
+    fn a_turned_rim_tells_its_angle() {
+        let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
+        let mut scene = Scene::new(fonts);
+        let root = scene.root();
+        let n = scene.create(Kind::Capsule, Role::None);
+        scene.append(root, n);
+        for (p, v) in [(Prop::Width, 40.0), (Prop::Height, 40.0)] {
+            scene.set(n, p, Value::Number(v), None).unwrap();
+        }
+        scene.set(n, Prop::Fill, Value::Color([1.0; 4]), None).unwrap();
+        scene.set(n, Prop::RimTop, Value::Color([1.0, 0.0, 0.0, 1.0]), None).unwrap();
+        scene.set(n, Prop::RimBottom, Value::Color([0.0, 0.0, 1.0, 1.0]), None).unwrap();
+        scene.set(n, Prop::FillAcross, Value::Bool(true), None).unwrap();
+        scene.layout(Some(100.0), Some(50.0));
+        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 2.0, "unset: the fill's flag alone");
+        scene.set(n, Prop::RimAngle, Value::Number(165.0), None).unwrap();
+        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 2.0 + 4.0 * 166.0);
+        scene.set(n, Prop::RimAngle, Value::Number(-15.0), None).unwrap();
+        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 2.0 + 4.0 * 346.0, "turned into 0…359");
     }
 
     /// Far from the origin an f32 step is coarse: a slow spring's last

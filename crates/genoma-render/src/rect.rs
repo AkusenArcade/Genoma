@@ -34,7 +34,9 @@ pub struct Rect {
     /// The fill's surface as a wave: amplitude and wavelength in pixels, and
     /// the phase (0…1) it has travelled. Zero amplitude is a flat level. The
     /// last is flags: 1 for a level that fills from the left, 2 for a fill
-    /// gradient that runs from the left edge to the right one.
+    /// gradient that runs from the left edge to the right one; above them,
+    /// four times the rim's angle in whole degrees plus one, for a rim lit
+    /// along that angle over the whole shape (0: from the top to mid-height).
     pub wave: [f32; 4],
     /// Only this part of the shape is drawn: start and sweep in turns,
     /// clockwise from twelve. A sweep of 1 or more is the whole shape; on a
@@ -518,10 +520,18 @@ fn body(in: Varyings) -> vec4<f32> {
     // radius is concentric by construction.
     let inner = clamp(0.5 - (d + rim) / aa, 0.0, 1.0);
 
-    // The light reaches the bottom colour at mid-height and stays there.
+    // The light reaches the bottom colour at mid-height and stays there;
+    // turned (`rim_angle`, above the fill's two flags), it runs over the
+    // whole shape along its angle, mixed in sRGB as niri mixes a border.
     let height = in.local.y + in.half.y;
     let t = clamp(height / max(in.half.y, 1.0), 0.0, 1.0);
-    let rim_colour = mix(in.rim_top, in.rim_bottom, t);
+    var rim_colour = mix(in.rim_top, in.rim_bottom, t);
+    let rim_turn = u32(in.wave.w + 0.5) >> 2u;
+    if (rim_turn > 0u) {
+        let along = clamp(along_shape(in.local, in.half, 1000.0 + f32(rim_turn - 1u)), 0.0, 1.0);
+        let mixed = mix(encoded(in.rim_top.rgb), encoded(in.rim_bottom.rgb), along);
+        rim_colour = vec4<f32>(decoded(mixed), mix(in.rim_top.a, in.rim_bottom.a, along));
+    }
 
     // The liquid's surface, antialiased like every other edge.
     let from_bottom = in.half.y - in.local.y;
@@ -606,6 +616,14 @@ fn along_shape(local: vec2<f32>, half: vec2<f32>, code: f32) -> f32 {
         return length(local / max(half, vec2<f32>(1.0)));
     }
     return fract(atan2(local.x, -local.y) / 6.2831853 - radians / 6.2831853 + 1.0);
+}
+
+// Linear light to sRGB's encoding and back.
+fn encoded(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+fn decoded(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
 // Toward a clip's foot, everything fades: alpha and colour, premultiplied.

@@ -2976,6 +2976,37 @@ impl Script {
                 Ok(())
             })?,
         )?;
+        // g.windows_look { ring_from = "#88a772", ring_to = "#4f643f",
+        // ring = "#12160f", ring_width = 2, ring_angle = 165, radius = 20 }:
+        // how a compositor that draws the windows itself (Stroma) is to
+        // draw them: a ring inside each window's edge, the focused one's lit
+        // from `ring_from` to `ring_to` along the angle, the others' in
+        // `ring`; their corners. Told with the next list; elsewhere nothing.
+        g.set(
+            "windows_look",
+            lua.create_function(|_, t: mlua::Table| {
+                let colour = |k: &str| -> mlua::Result<u32> {
+                    let text: String = t.get(k)?;
+                    let hex = text.strip_prefix('#').unwrap_or(&text);
+                    let full = match hex.len() {
+                        6 => format!("{hex}ff"),
+                        8 => hex.to_owned(),
+                        _ => String::new(),
+                    };
+                    u32::from_str_radix(&full, 16).map_err(|_| mlua::Error::runtime(format!("g.windows_look: {k} is not #rrggbb[aa]: {text}")))
+                };
+                let n = |k: &str, d: f64| t.get::<Option<f64>>(k).map(|v| v.unwrap_or(d));
+                genoma_core::window_look::set(genoma_core::window_look::WindowLook {
+                    ring_from: colour("ring_from")?,
+                    ring_to: colour("ring_to")?,
+                    ring: colour("ring")?,
+                    ring_width: n("ring_width", 2.0)?.max(0.0),
+                    ring_angle: n("ring_angle", 165.0)?,
+                    radius: n("radius", 20.0)?.max(0.0),
+                });
+                Ok(())
+            })?,
+        )?;
         // g.pressed_at() → x, y: where on its surface the last press was, of
         // the pointer or a finger: where a menu opens.
         let pressed_at = self.pressed_at.clone();

@@ -756,6 +756,16 @@ export type G = {
     -- units (0: the compositor's own); saturation, contrast and brightness
     -- 1 change nothing; `noise` is grain against banding (0 none).
     glass: (glass: { blur: number?, saturation: number?, contrast: number?, brightness: number?, noise: number? }) -> (),
+    -- How a compositor that draws the windows itself (Stroma,
+    -- stroma-scene-v1 version 3) is to draw them: a ring inside each
+    -- window's edge, `ring_width` logical units wide (2); the focused
+    -- window's lit from `ring_from` to `ring_to` along `ring_angle` (165,
+    -- degrees as CSS turns a gradient), mixed in sRGB as niri mixes its
+    -- border; every other window's in `ring`. Colours are `#rrggbb` or
+    -- `#rrggbbaa`; `radius` is the windows' corner radius (20). Told with
+    -- the next list sent, and again when it changes; elsewhere it does
+    -- nothing.
+    windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number? }) -> (),
 
     -- Where on its surface the last press was, the pointer's or a finger's:
     -- where a menu opens.

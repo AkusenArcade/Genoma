@@ -10,6 +10,15 @@ changes what a shell sees.
 
 ### Added
 
+- `g.windows_look { ring_from, ring_to, ring, ring_width, ring_angle,
+  radius }`: how Stroma is to draw its windows — the focused one's ring lit
+  along an angle, the others' in one colour, their corners — told over
+  stroma-scene-v1 version 3 (`window_look`).
+
+- `rim_angle` on a capsule: its rim lit over the whole shape along an
+  angle, `rim_top` to `rim_bottom` mixed in sRGB, as niri lights a window's
+  border. Unset, the light falls from the top to mid-height as before.
+
 - `Renderer::keep_target(key, dmabuf)`, `draw_kept(key, list, done)` and
   `forget_target(key)`: a compositor's few monitor buffers imported once
   and drawn into without waiting, `done` called on the render thread once
@@ -79,6 +88,11 @@ changes what a shell sees.
   that reach it.
 
 ### Fixed
+
+- A slow spring far from the origin (past 131072, where Stroma puts its
+  second monitor's windows) stopped short of its target and asked for
+  frames for ever: its steps were lost to f32's spacing there. Springs
+  integrate in f64.
 
 - A layer surface taken away (its output gone, or the compositor closing
   it) waits for the renderer to let it go before it is destroyed, as a

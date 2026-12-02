@@ -18,7 +18,7 @@
     This protocol is private to Stroma and Genoma, and changes with them.
   </description>
 
-  <interface name="stroma_scene_manager_v1" version="2">
+  <interface name="stroma_scene_manager_v1" version="3">
     <request name="destroy" type="destructor"/>
 
     <request name="get_scene">
@@ -71,6 +71,24 @@
       <arg name="stiffness" type="fixed"/>
       <arg name="damping" type="fixed"/>
       <arg name="mass" type="fixed"/>
+    </request>
+
+    <request name="window_look" since="3">
+      <description summary="how the shell would have the windows drawn">
+        The compositor's windows in the shell's look: a ring inside every
+        window's edge, ring_width logical units wide; the focused window's
+        lit from ring_from to ring_to along ring_angle (degrees, as CSS
+        turns a gradient: 180 runs from the top down), mixed in sRGB; the
+        others' in ring. Colours are sRGB, 0xRRGGBBAA. radius is the
+        windows' corner radius, logical units. Sent when first known and
+        again when it changes; never sent, the compositor's own look stays.
+      </description>
+      <arg name="ring_from" type="uint"/>
+      <arg name="ring_to" type="uint"/>
+      <arg name="ring" type="uint"/>
+      <arg name="ring_width" type="fixed"/>
+      <arg name="ring_angle" type="fixed"/>
+      <arg name="radius" type="fixed"/>
     </request>
   </interface>
 
