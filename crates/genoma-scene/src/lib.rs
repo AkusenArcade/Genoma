@@ -2952,6 +2952,13 @@ impl Scene {
 
     /// What the surface shows, at `scale` physical pixels per logical unit.
     pub fn draw_list(&mut self, scale: f32) -> DrawList {
+        self.draw_list_without(scale, &std::collections::HashSet::new())
+    }
+
+    /// What the surface shows with these nodes left out, and all they
+    /// hold: one scene drawn in parts, each laid where its owner wants it
+    /// (a compositor's windows, its scratchpad apart in its overview).
+    pub fn draw_list_without(&mut self, scale: f32, left_out: &std::collections::HashSet<NodeId>) -> DrawList {
         let mut list = DrawList::default();
         let mut fonts = self.fonts.lock().unwrap();
         let viewport = self.tree.layout(self.root).map_or([0.0; 2], |l| [l.size.width * scale, l.size.height * scale]);
@@ -2959,7 +2966,7 @@ impl Scene {
         let others = self.combined_shapes();
         self.distance.begin(self.combine_names());
         let ring_colour = self.focus_ring.and_then(|n| self.navigate_scope(n)).and_then(|s| self.tree.get_node_context(s)).map(|s| s.focus_color);
-        let mut out = Out { frame: self.frame, under: None, pointer: self.pointer, others, list: &mut list, fade: [0.0; 2], transform: Rect::IDENTITY, now: self.now, parent_shape: None, shape_here: None, clip: Rect::NO_CLIP, icons: &mut self.icons, images: &mut self.images, glyphs: &mut self.glyphs, distance: &mut self.distance, blur: Vec::new(), upper: DrawList::default(), raised: false, drawn_images: Vec::new(), animated: Vec::new(), mask: None, passes: None, emitted: std::collections::HashMap::new(), shots: std::mem::take(&mut self.shots), morphing: Vec::new(), viewport };
+        let mut out = Out { frame: self.frame, under: None, pointer: self.pointer, others, list: &mut list, fade: [0.0; 2], transform: Rect::IDENTITY, now: self.now, parent_shape: None, shape_here: None, clip: Rect::NO_CLIP, icons: &mut self.icons, images: &mut self.images, glyphs: &mut self.glyphs, distance: &mut self.distance, blur: Vec::new(), upper: DrawList::default(), raised: false, drawn_images: Vec::new(), animated: Vec::new(), mask: None, passes: None, emitted: std::collections::HashMap::new(), shots: std::mem::take(&mut self.shots), morphing: Vec::new(), viewport, left_out };
         collect(&mut self.tree, &mut fonts, self.root, [0.0; 4], [0.0; 4], 1.0, scale, &mut out);
         // The keyboard's ring: round the focused node, a little outside it,
         // in its walk's colour.
@@ -3478,6 +3485,8 @@ fn visible_part(at: [f32; 2], size: [u32; 2], decoded: [u32; 2], viewport: [f32;
 
 struct Out<'a> {
     frame: u64,
+    /// Nodes not drawn, nor anything they hold (`draw_list_without`).
+    left_out: &'a std::collections::HashSet<NodeId>,
     /// What is under the shader node being drawn, kept for it: the node,
     /// the drawn group's key, and where its texture lies from the node's
     /// corner, logical units.
@@ -3884,6 +3893,9 @@ fn collect(
     scale: f32,
     out: &mut Out,
 ) {
+    if out.left_out.contains(&node) {
+        return;
+    }
     // A pass of the node being gathered: kept for its picture, not drawn
     // here. What else it draws (its WGSL's mistake) is shown as it is.
     if let Some((owner, _)) = &out.passes
