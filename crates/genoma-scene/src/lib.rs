@@ -644,8 +644,11 @@ struct Animation {
     to: Value,
     start: Instant,
     timing: Timing,
-    /// A spring's position and velocity, per component of the value.
-    spring: Option<(Vec<f32>, Vec<f32>)>,
+    /// A spring's position and velocity, per component of the value. In
+    /// f64: far from the origin (Stroma's second screen's windows stand
+    /// past 131072) an f32 step smaller than half its spacing was lost, and
+    /// a spring stopped short of its target, asking for frames for ever.
+    spring: Option<(Vec<f64>, Vec<f64>)>,
 }
 
 /// Whether moving `prop` from `a` to `b` changes nothing anyone can see: a
@@ -1808,7 +1811,7 @@ impl Scene {
                     .and_then(|a| a.spring.as_ref().map(|(_, v)| v.clone()));
                 self.animations.retain(|a| !(a.node == node && a.prop == prop));
                 let spring = timing.spring.map(|_| {
-                    let x = components(&from);
+                    let x: Vec<f64> = components(&from).into_iter().map(f64::from).collect();
                     let v = carried.filter(|v| v.len() == x.len()).unwrap_or_else(|| vec![0.0; x.len()]);
                     (x, v)
                 });
@@ -2551,26 +2554,26 @@ impl Scene {
             if let (Some(spring), Some((x, v))) = (a.timing.spring, a.spring.as_mut()) {
                 let waiting = now.saturating_duration_since(a.start).as_secs_f64() < a.timing.delay;
                 if !waiting {
-                    let target = components(&a.to);
+                    let target: Vec<f64> = components(&a.to).into_iter().map(f64::from).collect();
                     // After a quiet spell the last step can be seconds old; a
                     // spring moves at most a frame's worth at a time.
-                    let sdt = dt.min(1.0 / 30.0);
+                    let sdt = f64::from(dt.min(1.0 / 30.0));
                     let steps = ((sdt / (1.0 / 480.0)).ceil() as usize).clamp(1, 64);
-                    let h = sdt / steps as f32;
+                    let h = sdt / steps as f64;
                     for _ in 0..steps {
                         for i in 0..x.len() {
-                            let force = -(spring.stiffness as f32) * (x[i] - target[i]) - (spring.damping as f32) * v[i];
-                            v[i] += force / spring.mass as f32 * h;
+                            let force = -spring.stiffness * (x[i] - target[i]) - spring.damping * v[i];
+                            v[i] += force / spring.mass * h;
                             x[i] += v[i] * h;
                         }
                     }
-                    let near = match a.to {
+                    let near = f64::from(match a.to {
                         Value::Color(_) => 0.002,
                         _ => step() / scale.max(0.01),
-                    };
+                    });
                     let settled = x.iter().zip(&target).all(|(p, t)| (p - t).abs() < near)
                         && v.iter().all(|s| s.abs() < near * 4.0);
-                    let value = if settled { a.to.clone() } else { from_components(&a.to, x) };
+                    let value = if settled { a.to.clone() } else { from_components(&a.to, &x.iter().map(|c| *c as f32).collect::<Vec<_>>()) };
                     let _ = self.apply(a.node, a.prop, value);
                     if !settled {
                         running.push(a);
@@ -6843,6 +6846,28 @@ mod tests {
         assert_eq!(offset(&scene, n), 100.0, "exactly on the target");
         assert!(peak > 100.0 && peak < 110.0, "a little overshoot at this damping: {peak}");
         assert!(frames < 150, "settles in about a second: {frames} frames");
+    }
+
+    /// Far from the origin an f32 step is coarse: a slow spring's last
+    /// steps, smaller than half of it, were lost, and it stopped short of
+    /// its target, transitioning for ever (Stroma's second screen).
+    #[test]
+    fn a_slow_spring_far_from_the_origin_settles() {
+        let (mut scene, n, _) = spring_scene();
+        let slow = Timing { spring: Some(genoma_core::timing::Spring { stiffness: 50.0, damping: 2.0 * 50f64.sqrt(), mass: 1.0 }), duration: 0.0, curve: genoma_core::timing::Curve::LINEAR, delay: 0.0 };
+        let t0 = Instant::now();
+        scene.advance(t0, 1.0);
+        scene.set(n, Prop::OffsetX, Value::Number(131_072.0 - 1_268.0), None).unwrap();
+        scene.set(n, Prop::OffsetX, Value::Number(131_072.0 + 12.0), Some(slow)).unwrap();
+        let mut frames = 0;
+        let mut t = t0;
+        while scene.transitioning() && frames < 1200 {
+            t += Duration::from_millis(16);
+            scene.advance(t, 1.0);
+            frames += 1;
+        }
+        assert!(!scene.transitioning(), "settled within 1200 frames, at {}", offset(&scene, n));
+        assert_eq!(offset(&scene, n), 131_084.0);
     }
 
     #[test]
