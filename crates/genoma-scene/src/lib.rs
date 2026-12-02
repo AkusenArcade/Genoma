@@ -903,6 +903,8 @@ pub struct Scene {
     pointer: Option<(f32, f32, bool)>,
     /// Counts the frames drawn, for `drawn_frame`.
     frame: u64,
+    /// Drawn in parts (`begin_parts`): every part is the same frame.
+    parts: bool,
 }
 
 /// A shape the compositor blurs behind, logical units.
@@ -954,6 +956,7 @@ impl Scene {
             focus_ring: None,
             pointer: None,
             frame: 0,
+            parts: false,
         }
     }
 
@@ -2955,6 +2958,21 @@ impl Scene {
         self.draw_list_without(scale, &std::collections::HashSet::new())
     }
 
+    /// One frame drawn in parts (`draw_list_without`), on one surface or
+    /// several: what any part draws is seen. Without it each part is a
+    /// frame of its own, and what the last left out counts as unseen: its
+    /// transitions wait (a compositor's windows on another monitor, or
+    /// apart from its scratchpad's).
+    pub fn begin_parts(&mut self) {
+        self.frame += 1;
+        self.parts = true;
+    }
+
+    /// The frame drawn in parts is done: the next draw is a frame anew.
+    pub fn end_parts(&mut self) {
+        self.parts = false;
+    }
+
     /// What the surface shows with these nodes left out, and all they
     /// hold: one scene drawn in parts, each laid where its owner wants it
     /// (a compositor's windows, its scratchpad apart in its overview).
@@ -2962,7 +2980,9 @@ impl Scene {
         let mut list = DrawList::default();
         let mut fonts = self.fonts.lock().unwrap();
         let viewport = self.tree.layout(self.root).map_or([0.0; 2], |l| [l.size.width * scale, l.size.height * scale]);
-        self.frame += 1;
+        if !self.parts {
+            self.frame += 1;
+        }
         let others = self.combined_shapes();
         self.distance.begin(self.combine_names());
         let ring_colour = self.focus_ring.and_then(|n| self.navigate_scope(n)).and_then(|s| self.tree.get_node_context(s)).map(|s| s.focus_color);
