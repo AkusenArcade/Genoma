@@ -59,9 +59,12 @@ pub(crate) struct Gpu {
     /// What `draw_into` draws a frame in before it goes into the buffer:
     /// frosted glass reads the frame as it is drawn, which a screen's
     /// buffer cannot be.
-    into_canvas: Option<([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
-    /// Buffers of somebody else's drawn into again and again (`keep_target`).
-    kept_targets: HashMap<u64, wgpu::Texture>,
+    /// One for each owner (crate::gpu::owned): two screens of one size
+    /// never draw in each other's.
+    into_canvas: HashMap<SurfaceId, ([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
+    /// Buffers of somebody else's drawn into again and again (`keep_target`),
+    /// and whose they are: a screen's few buffers are one owner's.
+    kept_targets: HashMap<u64, (wgpu::Texture, SurfaceId)>,
     /// VK_KHR_external_semaphore_fd's functions, where the device has it.
     sync_fd: Option<(ash::Device, ash::khr::external_semaphore_fd::Device)>,
     /// Semaphores whose frame the GPU has finished: destroyed at the next.
@@ -262,7 +265,7 @@ impl Gpu {
             belt,
             frost_used: Vec::new(),
             externals: Default::default(),
-            into_canvas: None,
+            into_canvas: HashMap::new(),
             kept_targets: HashMap::new(),
             sync_fd,
             spent: Default::default(),
@@ -305,26 +308,32 @@ impl Gpu {
     /// waited for.
     pub(crate) fn draw_into(&mut self, b: external::Dmabuf, list: &DrawList) -> Result<std::time::Duration, String> {
         let texture = external::import(&self.device, b, true)?;
-        self.draw_into_texture(&texture, list)
+        self.draw_into_texture(&texture, INTO, list)
     }
 
     /// A buffer of somebody else's kept as a target under `key`: a screen's
     /// few buffers, imported once instead of at every frame.
-    pub(crate) fn keep_target(&mut self, key: u64, b: external::Dmabuf) -> Result<(), String> {
+    pub(crate) fn keep_target(&mut self, key: u64, b: external::Dmabuf, owner: u32) -> Result<(), String> {
         let texture = external::import(&self.device, b, true)?;
-        self.kept_targets.insert(key, texture);
+        self.kept_targets.insert(key, (texture, owned(owner)));
         Ok(())
     }
 
+    /// Its owner's last buffer gone: what the owner drew with goes too.
     pub(crate) fn forget_target(&mut self, key: u64) {
-        self.kept_targets.remove(&key);
+        let Some((_, id)) = self.kept_targets.remove(&key) else { return };
+        if !self.kept_targets.values().any(|(_, o)| *o == id) {
+            self.into_canvas.remove(&id);
+            self.chains.remove(&id);
+            self.let_go(id, std::collections::HashSet::new());
+        }
     }
 
     /// `list` drawn into the target kept under `key`, and waited for here,
     /// on the render thread.
     pub(crate) fn draw_kept(&mut self, key: u64, list: &DrawList) -> Result<std::time::Duration, String> {
-        let texture = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
-        self.draw_into_texture(&texture, list)
+        let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
+        self.draw_into_texture(&texture, id, list)
     }
 
     /// `list` drawn into the target kept under `key`, not waited for: a
@@ -332,35 +341,38 @@ impl Gpu {
     /// wait on itself. Without VK_KHR_external_semaphore_fd, waited for
     /// here, and none.
     pub(crate) fn draw_kept_fenced(&mut self, key: u64, list: &DrawList) -> Result<Option<std::os::fd::OwnedFd>, String> {
-        let texture = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
+        let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
         if self.sync_fd.is_none() {
-            self.draw_into_texture(&texture, list)?;
+            self.draw_into_texture(&texture, id, list)?;
             return Ok(None);
         }
-        self.record_into_texture(&texture, list, true)
+        self.record_into_texture(&texture, id, list, true)
     }
 
-    fn draw_into_texture(&mut self, texture: &wgpu::Texture, list: &DrawList) -> Result<std::time::Duration, String> {
+    fn draw_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: &DrawList) -> Result<std::time::Duration, String> {
         let from = std::time::Instant::now();
-        self.record_into_texture(texture, list, false)?;
+        self.record_into_texture(texture, id, list, false)?;
         Ok(from.elapsed())
     }
 
     /// `list` drawn into `texture` and submitted: with `fenced`, a
     /// sync_file of its end returned at once; else waited for.
-    fn record_into_texture(&mut self, texture: &wgpu::Texture, list: &DrawList, fenced: bool) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    /// `id`: whose buffer it is. Its blur chain, its frosts, its groups'
+    /// sheets and its canvas are its own: one screen's frame drawn after
+    /// another's no longer let go of what the other shows (redrawn at every
+    /// frame) nor made the chain again at the other's size.
+    fn record_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: &DrawList, fenced: bool) -> Result<Option<std::os::fd::OwnedFd>, String> {
         let (width, height) = (texture.width(), texture.height());
         let format = texture.format();
-        const INTO: SurfaceId = SurfaceId::MAX - 1;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.draw_groups(INTO, format, list, &mut encoder);
+        self.draw_groups(id, format, list, &mut encoder);
         let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         // Drawn in a canvas, as a surface with glass is: its frosts are made
         // from it (without, every glass on a terminal was missing, with what
         // only its frost shows), then the frame is copied into the buffer.
-        if self.into_canvas.as_ref().is_none_or(|c| c.0 != [width, height] || c.1 != format) {
+        if self.into_canvas.get(&id).is_none_or(|c| c.0 != [width, height] || c.1 != format) {
             let canvas = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("draw_into canvas"),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -372,11 +384,11 @@ impl Gpu {
                 view_formats: &[],
             });
             let view = canvas.create_view(&Default::default());
-            self.into_canvas = Some(([width, height], format, canvas, view));
+            self.into_canvas.insert(id, ([width, height], format, canvas, view));
         }
-        let (_, _, canvas, view) = self.into_canvas.clone().expect("made");
+        let (_, _, canvas, view) = self.into_canvas.get(&id).cloned().expect("made");
         let frosts = frosts_of(list);
-        self.render(&mut encoder, &view, format, INTO, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
+        self.render(&mut encoder, &view, format, id, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
         encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         let semaphore = if fenced { self.signal_semaphore() } else { None };
         self.submit(encoder);
@@ -391,7 +403,7 @@ impl Gpu {
         // stayed, and a blur whose key changes at every frame filled the
         // GPU in a minute (Stroma headless, 2026-12-01: 16 GB, and the
         // session's compositor fell with it).
-        self.let_go(INTO, shown_keys(list));
+        self.let_go(id, shown_keys(list));
         Ok(fence)
     }
 
@@ -1242,6 +1254,14 @@ fn semaphore_fd(instance: &wgpu::Instance, device: &wgpu::Device) -> Option<(ash
 
 /// The keys of the pictures a frame shows: its images (and masks) and its
 /// groups'.
+/// Whose a one-off `draw_into` is.
+const INTO: SurfaceId = SurfaceId::MAX - 1;
+
+/// The id a kept target's owner draws as, out of the way of surfaces'.
+fn owned(owner: u32) -> SurfaceId {
+    INTO - 1 - (owner & 0x00ff_ffff)
+}
+
 fn shown_keys(list: &DrawList) -> std::collections::HashSet<u64> {
     list.images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask)).chain(list.groups.iter().map(|g| g.key)).collect()
 }

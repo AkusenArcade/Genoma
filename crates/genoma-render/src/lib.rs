@@ -1031,7 +1031,7 @@ enum Message {
     DropBuffer(u64),
     WhenDone(Box<dyn FnOnce() + Send>),
     DrawInto { buffer: external::Dmabuf, list: Box<DrawList>, reply: mpsc::Sender<Result<std::time::Duration, String>> },
-    KeepTarget { key: u64, buffer: external::Dmabuf, reply: mpsc::Sender<Result<(), String>> },
+    KeepTarget { key: u64, buffer: external::Dmabuf, owner: u32, reply: mpsc::Sender<Result<(), String>> },
     ForgetTarget(u64),
     DrawKept { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<std::time::Duration, String>) + Send> },
     DrawKeptFenced { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send> },
@@ -1150,8 +1150,8 @@ impl Renderer {
                         Message::DrawInto { buffer, list, reply } => {
                             let _ = reply.send(gpu.draw_into(buffer, &list));
                         }
-                        Message::KeepTarget { key, buffer, reply } => {
-                            let _ = reply.send(gpu.keep_target(key, buffer));
+                        Message::KeepTarget { key, buffer, owner, reply } => {
+                            let _ = reply.send(gpu.keep_target(key, buffer, owner));
                         }
                         Message::ForgetTarget(key) => gpu.forget_target(key),
                         Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
@@ -1256,10 +1256,13 @@ impl Renderer {
     }
 
     /// A buffer of somebody else's (one of a screen's few) kept as a target
-    /// under `key`, imported once: `draw_kept` draws into it.
-    pub fn keep_target(&self, key: u64, buffer: external::Dmabuf) -> Result<(), String> {
+    /// under `key`, imported once: `draw_kept` draws into it. `owner` says
+    /// whose it is (a screen, a cast; below 2^24): the buffers of one owner
+    /// share what it draws with (blur, frosts, groups' sheets, a canvas),
+    /// two owners never do.
+    pub fn keep_target(&self, key: u64, buffer: external::Dmabuf, owner: u32) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
-        let _ = self.tx.send(Message::KeepTarget { key, buffer, reply });
+        let _ = self.tx.send(Message::KeepTarget { key, buffer, owner, reply });
         answer.recv().unwrap_or_else(|e| Err(e.to_string()))
     }
 
