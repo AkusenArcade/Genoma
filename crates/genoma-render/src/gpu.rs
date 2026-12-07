@@ -362,7 +362,9 @@ impl Gpu {
     /// another's no longer let go of what the other shows (redrawn at every
     /// frame) nor made the chain again at the other's size.
     fn record_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: &DrawList, fenced: bool) -> Result<Option<std::os::fd::OwnedFd>, String> {
-        let (width, height) = (texture.width(), texture.height());
+        let target = [texture.width(), texture.height()];
+        // Composed upright: drawn so in the canvas, turned onto the buffer.
+        let [width, height] = crate::upright(list.turn, target);
         let format = texture.format();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.draw_groups(id, format, list, &mut encoder);
@@ -389,7 +391,12 @@ impl Gpu {
         let (_, _, canvas, view) = self.into_canvas.get(&id).cloned().expect("made");
         let frosts = frosts_of(list);
         self.render(&mut encoder, &view, format, id, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
-        encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+        if list.turn == 0 {
+            encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+        } else {
+            let out = texture.create_view(&Default::default());
+            self.draw_turned(&mut encoder, &view, [width, height], id, list.turn, &out, target, format, &mut viewport);
+        }
         let semaphore = if fenced { self.signal_semaphore() } else { None };
         self.submit(encoder);
         let fence = match semaphore {
@@ -403,7 +410,9 @@ impl Gpu {
         // stayed, and a blur whose key changes at every frame filled the
         // GPU in a minute (Stroma headless, 2026-12-01: 16 GB, and the
         // session's compositor fell with it).
-        self.let_go(id, shown_keys(list));
+        let mut keep = shown_keys(list);
+        keep.insert(turned_key(id));
+        self.let_go(id, keep);
         Ok(fence)
     }
 
@@ -549,7 +558,8 @@ impl Gpu {
         let counts = (list.rects.len(), list.images.len(), list.texts.len());
         // What this frame shows of the pictures drawn for groups: the rest
         // of this surface's are let go once it is drawn.
-        let keep = shown_keys(&list);
+        let mut keep = shown_keys(&list);
+        keep.insert(turned_key(id));
         self.draw_inner(id, width, height, list, commit);
         self.let_go(id, keep);
         let took = started.elapsed();
@@ -644,6 +654,10 @@ impl Gpu {
         // before: the canvas costs a surface's worth of memory.
         target.streak = if target.drawn.is_some_and(|d| now.duration_since(d) < CANVAS_BEAT) { target.streak + 1 } else { 0 };
         target.drawn = Some(now);
+        // Composed upright, drawn so in the canvas, turned onto the frame.
+        let target_size = [width, height];
+        let turn = list.turn;
+        let [width, height] = crate::upright(turn, target_size);
         let damage = match &target.last {
             Some(before) => list.damage(before, [width, height]),
             None => Damage::Whole,
@@ -654,7 +668,8 @@ impl Gpu {
         let frosts = frosts_of(&list);
         let damage = with_frosts(damage, &frosts, [width, height]);
         self.damaged = damage;
-        let use_canvas = target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK || !frosts.is_empty());
+        // A turned frame is always drawn in a canvas: it is turned from it.
+        let use_canvas = turn != 0 || (target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK || !frosts.is_empty()));
         if !use_canvas {
             target.canvas = None;
         } else if target.canvas.is_none() {
@@ -692,7 +707,7 @@ impl Gpu {
                 if matches!(acquired, wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) {
                     // Once more, with a new swapchain: nothing else would draw this
                     // frame again.
-                    target.configure(&self.device, width, height);
+                    target.configure(&self.device, target_size[0], target_size[1]);
                     acquired = acquire(target);
                 }
                 match acquired {
@@ -756,11 +771,16 @@ impl Gpu {
                 let target = self.targets.get_mut(&id).expect("target");
                 let canvas = target.canvas.as_mut().expect("canvas");
                 canvas.valid = true;
-                encoder.copy_texture_to_texture(
-                    canvas.texture.as_image_copy(),
-                    frame.texture().as_image_copy(),
-                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                );
+                if turn == 0 {
+                    encoder.copy_texture_to_texture(
+                        canvas.texture.as_image_copy(),
+                        frame.texture().as_image_copy(),
+                        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    );
+                } else {
+                    let from = canvas.view.clone();
+                    self.draw_turned(&mut encoder, &from, [width, height], id, turn, &frame_view, target_size, format, &mut viewport);
+                }
             }
             None => self.render(&mut encoder, &frame_view, format, id, [width, height], &list, &mut viewport, None, None),
         }
@@ -796,7 +816,9 @@ impl Gpu {
             _ => wgpu::TextureFormat::Bgra8Unorm,
         };
         let bgra = format == wgpu::TextureFormat::Bgra8Unorm;
-        let (width, height) = (width.max(1), height.max(1));
+        let target = [width.max(1), height.max(1)];
+        // Composed upright, drawn so, then turned onto the picture read.
+        let [width, height] = crate::upright(list.turn, target);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("snapshot"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -816,6 +838,24 @@ impl Gpu {
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         let frosts = frosts_of(list);
         self.render(&mut encoder, &view, format, SNAPSHOT, [width, height], list, &mut viewport, None, Some((&texture, &frosts[..])));
+        let texture = if list.turn == 0 {
+            texture
+        } else {
+            let out = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("snapshot, turned"),
+                size: wgpu::Extent3d { width: target[0], height: target[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let out_view = out.create_view(&Default::default());
+            self.draw_turned(&mut encoder, &view, [width, height], SNAPSHOT, list.turn, &out_view, target, format, &mut viewport);
+            out
+        };
+        let [width, height] = target;
         // Rows padded to the copy's alignment, unpadded after.
         let row = width * 4;
         let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -855,6 +895,47 @@ impl Gpu {
         drop(mapped);
         buffer.unmap();
         Ok(out)
+    }
+
+    /// An upright picture (`from`, `upright` large) drawn turned by `turn`
+    /// onto `to`, `size` large: a screen on its side. Pixel for pixel, as a
+    /// quarter turn takes texel centres to pixel centres.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_turned(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        from: &wgpu::TextureView,
+        upright: [u32; 2],
+        id: SurfaceId,
+        turn: u8,
+        to: &wgpu::TextureView,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        viewport: &mut glyphon::Viewport,
+    ) {
+        let key = turned_key(id);
+        let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
+        images.adopt(id, &self.device, key, from, u64::from(upright[0]) * u64::from(upright[1]) * 4);
+        let up = [upright[0] as f32, upright[1] as f32];
+        let mut list = DrawList::default();
+        list.push_image(crate::Image {
+            key,
+            pixels: Default::default(),
+            width: upright[0],
+            height: upright[1],
+            origin: [0.0, 0.0],
+            size: up,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            radius: 0.0,
+            alpha: 1.0,
+            clip: crate::Rect::NO_CLIP,
+            fade: [0.0; 4],
+            transform: crate::turn_matrix(turn, up),
+            filter: crate::Image::NO_FILTER,
+            mask: None,
+            blend: crate::Image::OPAQUE,
+        });
+        self.render(encoder, to, format, id, size, &list, viewport, None, None);
     }
 
     fn draw_groups(&mut self, id: SurfaceId, format: wgpu::TextureFormat, list: &DrawList, encoder: &mut wgpu::CommandEncoder) {
@@ -1391,4 +1472,10 @@ mod tests {
         let Damage::Within(rects) = with_frosts(damage, &gone, [1920, 1080]) else { panic!("still a part") };
         assert_eq!(rects.bounds(), [0, 0, 10, 10]);
     }
+}
+
+/// The key a target's upright frame is shown under while it is turned onto
+/// the target: one a target, apart from every picture's and group's.
+fn turned_key(id: SurfaceId) -> u64 {
+    0x7475_726e_0000_0000 | u64::from(id)
 }

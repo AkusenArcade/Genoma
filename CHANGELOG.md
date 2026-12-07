@@ -19,6 +19,12 @@ changes what a shell sees.
   path through its matrix, distance fields resampled and groups keyed
   anew. A compositor composes once and draws each monitor at its own
   scale.
+- `DrawList::turn` (genoma-render): a list composed upright drawn onto a
+  target standing on its side, by wl_output's eight transforms (a
+  monitor turned), in every way a list is drawn (a surface, a buffer, a
+  snapshot): drawn whole, frosted glass and partial redraws included, in
+  a canvas, then turned onto the target pixel for pixel. `upright` and
+  `turn_matrix` give the size it is composed at and where a point lands.
 
 ## 0.1.29 — 2026-12-07
 

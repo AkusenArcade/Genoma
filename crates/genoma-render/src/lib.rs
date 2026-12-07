@@ -175,6 +175,44 @@ pub struct DrawList {
     /// kind as `order`'s ranks: what a frame that redraws only what changed
     /// has to clear and draw again (see [`DrawList::damage`]).
     paint: [Vec<[f32; 4]>; 6],
+    /// How the target stands, as wl_output's transform numbers it (0
+    /// normal; 1, 2, 3 turned 90, 180, 270 degrees counter-clockwise; 4 to
+    /// 7 the same, flipped first): the list is composed upright, at
+    /// [`upright`] of the target's size, and drawn onto it turned so. A
+    /// screen standing on its side.
+    pub turn: u8,
+}
+
+/// The size a list is composed at for a target of `size` pixels turned by
+/// `turn` (see [`DrawList::turn`]): its sides swapped a quarter turn.
+pub fn upright(turn: u8, size: [u32; 2]) -> [u32; 2] {
+    if turn % 2 == 1 { [size[1], size[0]] } else { size }
+}
+
+/// The matrix (by rows, applied to a column: see [`Rect::transform`])
+/// taking a point of an upright picture `size` large to where it lands on
+/// a target turned by `turn`: wl_output's transforms, counter-clockwise,
+/// flipped (left for right) before turning for 4 to 7.
+pub fn turn_matrix(turn: u8, size: [f32; 2]) -> [[f32; 4]; 4] {
+    let [w, h] = size;
+    // Flipped first: x to w − x.
+    let flip: [[f32; 3]; 2] = if turn >= 4 { [[-1.0, 0.0, w], [0.0, 1.0, 0.0]] } else { [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] };
+    // Then turned counter-clockwise: (x, y) to (y, w − x), (w − x, h − y)
+    // or (h − y, x) for a quarter, a half and three quarters.
+    let turned: [[f32; 3]; 2] = match turn % 4 {
+        1 => [[0.0, 1.0, 0.0], [-1.0, 0.0, w]],
+        2 => [[-1.0, 0.0, w], [0.0, -1.0, h]],
+        3 => [[0.0, -1.0, h], [1.0, 0.0, 0.0]],
+        _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    };
+    // turned · flip, both affine.
+    let mut m = Rect::IDENTITY;
+    for r in 0..2 {
+        m[r][0] = turned[r][0] * flip[0][0] + turned[r][1] * flip[1][0];
+        m[r][1] = turned[r][0] * flip[0][1] + turned[r][1] * flip[1][1];
+        m[r][3] = turned[r][0] * flip[0][2] + turned[r][1] * flip[1][2] + turned[r][2];
+    }
+    m
 }
 
 /// A subtree drawn blurred: its own list drawn into a texture over
@@ -611,6 +649,9 @@ impl DrawList {
     /// count of anything, is the whole surface; so is a change over more
     /// than half of it, which a whole frame draws as cheaply.
     pub fn damage(&self, before: &DrawList, viewport: [u32; 2]) -> Damage {
+        if self.turn != before.turn {
+            return Damage::Whole;
+        }
         let counts = |l: &DrawList| [l.rects.len(), l.paths.len(), l.images.len(), l.shaders.len(), l.emitters.len(), l.texts.len()];
         if counts(self) != counts(before) || self.breaks.len() != before.breaks.len() {
             return Damage::Whole;
@@ -776,6 +817,7 @@ impl DrawList {
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.turn.hash(&mut h);
         for b in &self.breaks {
             (b.rects, b.paths, b.images, b.shaders, b.emitters, b.texts).hash(&mut h);
         }
@@ -1591,6 +1633,27 @@ mod tests {
         assert_eq!(moved.groups[0].bounds, [70.0, 80.0, 170.0, 130.0]);
         assert_eq!(moved.groups[1].bounds, [10.0, 30.0, 20.0, 40.0]);
         assert_eq!(moved.groups[1].list.images[0].origin, [10.0, 30.0]);
+    }
+
+    /// A screen on its side: the upright picture's corners land where
+    /// wl_output's transforms put them (counter-clockwise, flipped first).
+    #[test]
+    fn a_turned_picture_lands_as_wl_output_says() {
+        let apply = |m: &[[f32; 4]; 4], p: [f32; 2]| [m[0][0] * p[0] + m[0][1] * p[1] + m[0][3], m[1][0] * p[0] + m[1][1] * p[1] + m[1][3]];
+        let (w, h) = (40.0, 30.0);
+        // The upright top-left corner, and where each transform puts it on
+        // a target turned so (w × h, or h × w a quarter turn).
+        let expected = [[0.0, 0.0], [0.0, w], [w, h], [h, 0.0], [w, 0.0], [0.0, 0.0], [0.0, h], [h, w]];
+        for (turn, want) in expected.iter().enumerate() {
+            let m = super::turn_matrix(turn as u8, [w, h]);
+            assert_eq!(apply(&m, [0.0, 0.0]), *want, "turn {turn}");
+            // The whole picture stays on the target.
+            let [tw, th] = super::upright(turn as u8, [40, 30]).map(|v| v as f32);
+            for p in [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]] {
+                let q = apply(&m, p);
+                assert!(q[0] >= 0.0 && q[0] <= tw && q[1] >= 0.0 && q[1] <= th, "turn {turn}: {p:?} → {q:?}");
+            }
+        }
     }
 
     /// A turned item in a list grown s times lands s times as far: a turn
