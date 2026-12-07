@@ -10,6 +10,16 @@ changes what a shell sees.
 
 ### Added
 
+- BlueZ's pairing agent: `bluetooth:serve_agent()` registers it as the
+  default one; each question BlueZ asks (`confirm`, `display`, `pin`,
+  `passkey`, `authorize`) is `bluetooth.prompt` until `bluetooth:accept(id,
+  text?)` or `bluetooth:reject(id)` answers it, or BlueZ cancels it.
+  Without an agent, a device that shows a passkey or wants a PIN could not
+  pair. `bluetooth.agent` says whether it is registered.
+
+- `network.saved`: every Wi-Fi network a saved profile knows, in range or
+  not, so one out of range can be forgotten too.
+
 - `g.windows_look { ring_from, ring_to, ring, ring_width, ring_angle,
   radius }`: how Stroma is to draw its windows — the focused one's ring lit
   along an angle, the others' in one colour, their corners — told over

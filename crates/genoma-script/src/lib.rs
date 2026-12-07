@@ -860,6 +860,9 @@ impl UserData for NetworkRef {
             }
             Ok(list)
         });
+        // network.saved → { "ssid", … }: every network a saved profile
+        // knows, in range or not, by name.
+        fields.add_field_method_get("saved", |_, this| Ok(this.0.saved.get()));
     }
 
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
@@ -1082,9 +1085,42 @@ impl UserData for BluetoothRef {
             t.set("error", error)?;
             Ok(LuaValue::Table(t))
         });
+        // bluetooth.agent: whether this program answers BlueZ's pairing
+        // questions (bluetooth:serve_agent()).
+        fields.add_field_method_get("agent", |_, this| Ok(this.0.agent.get()));
+        // bluetooth.prompt → { id, address, name, kind, code, service }, the
+        // question the pairing agent waits on, or nil. kind: "confirm",
+        // "display", "pin", "passkey", "authorize".
+        fields.add_field_method_get("prompt", |lua, this| {
+            let Some(p) = this.0.prompt.get() else { return Ok(LuaValue::Nil) };
+            let t = lua.create_table()?;
+            t.set("id", p.id)?;
+            t.set("address", p.address)?;
+            t.set("name", p.name)?;
+            t.set("kind", p.kind)?;
+            t.set("code", p.code)?;
+            t.set("service", p.service)?;
+            Ok(LuaValue::Table(t))
+        });
     }
 
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        // bluetooth:serve_agent(): answers BlueZ's pairing questions from
+        // here on, as the default agent. One program on a desktop should.
+        methods.add_method("serve_agent", |_, this, ()| {
+            this.0.serve_agent();
+            Ok(())
+        });
+        // bluetooth:accept(id, text?): yes, or what was typed for "pin" and
+        // "passkey"; bluetooth:reject(id): no.
+        methods.add_method("accept", |_, this, (id, text): (u64, Option<String>)| {
+            this.0.accept(id, text);
+            Ok(())
+        });
+        methods.add_method("reject", |_, this, id: u64| {
+            this.0.reject(id);
+            Ok(())
+        });
         methods.add_method("set_powered", |_, this, on: bool| {
             this.0.set_powered(on);
             Ok(())

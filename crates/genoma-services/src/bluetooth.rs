@@ -8,8 +8,22 @@
 //! together; it is called again after any change BlueZ signals, once the
 //! burst has settled. BlueZ has no "connecting" state of its own, so a device
 //! is busy for as long as a call on it is in flight, as Quickshell does.
+//!
+//! A shell can also serve BlueZ's pairing agent (`serve_agent`): without one,
+//! a device that shows a passkey or asks for a PIN cannot pair. Each question
+//! BlueZ asks becomes `prompt` until the interface answers it (`accept`,
+//! `reject`) or BlueZ cancels it. Only on request, so that one program on
+//! the desktop answers, not every one that reads the devices.
 
-use std::{cell::RefCell, collections::HashMap, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use calloop::channel::Sender;
 use futures_util::StreamExt;
@@ -20,6 +34,7 @@ use crate::bus::{self, Bus};
 
 const BLUEZ: &str = "org.bluez";
 const SETTLE: Duration = Duration::from_millis(60);
+const AGENT_PATH: &str = "/org/genoma/BluetoothAgent";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Adapter {
@@ -51,8 +66,29 @@ pub struct Device {
     pub busy: &'static str,
 }
 
+/// A question BlueZ's agent was asked while pairing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Prompt {
+    pub id: u64,
+    pub address: String,
+    pub name: String,
+    /// "confirm": does `code` match what the device shows (yes or no).
+    /// "display": type `code` on the device; nothing to answer.
+    /// "pin", "passkey": what the device shows or expects, typed here.
+    /// "authorize": may it pair, or use a service (`service`), at all.
+    pub kind: &'static str,
+    /// The passkey (six digits) or PIN, for "confirm" and "display".
+    pub code: String,
+    /// For "authorize" on a service: its UUID.
+    pub service: String,
+}
+
 pub enum Update {
     State { adapter: Option<Adapter>, devices: Vec<(String, Device)> },
+    /// The agent was registered with BlueZ, or why not.
+    Agent(Result<(), String>),
+    /// A question is asked (Some) or settled (None, with the id it ends).
+    Prompt(Option<Prompt>, u64),
     /// A call on the device at `address` began ("connecting", "pairing"…)
     /// or ended (empty), and how it ended.
     Busy { address: String, busy: &'static str, failure: Option<String> },
@@ -64,6 +100,11 @@ pub struct Bluetooth {
     pub devices: Signal<Vec<Device>>,
     /// The last failed call: the device's address and BlueZ's error.
     pub failure: Signal<Option<(String, String)>>,
+    /// Whether the pairing agent is registered.
+    pub agent: Signal<bool>,
+    /// The question the agent waits on, if any.
+    pub prompt: Signal<Option<Prompt>>,
+    answers: Answers,
     paths: RefCell<HashMap<String, String>>,
     busy: RefCell<HashMap<String, &'static str>>,
     bus: RefCell<Option<Bus>>,
@@ -76,6 +117,9 @@ impl Default for Bluetooth {
             adapter: Signal::new(None),
             devices: Signal::new(Vec::new()),
             failure: Signal::new(None),
+            agent: Signal::new(false),
+            prompt: Signal::new(None),
+            answers: Arc::default(),
             paths: RefCell::default(),
             busy: RefCell::default(),
             bus: RefCell::new(None),
@@ -170,11 +214,29 @@ impl Bluetooth {
                 self.adapter.set(adapter);
                 self.devices.set(list);
             }
+            Update::Agent(Ok(())) => self.agent.set(true),
+            Update::Agent(Err(e)) => {
+                log::warn!("bluetooth agent: {e}");
+                self.agent.set(false);
+            }
+            Update::Prompt(Some(p), _) => self.prompt.set(Some(p)),
+            // u64::MAX: whatever is shown.
+            Update::Prompt(None, id) => {
+                if self.prompt.get_untracked().flatten().is_some_and(|p| p.id == id || id == u64::MAX) {
+                    self.prompt.set(None);
+                }
+            }
             Update::Busy { address, busy, failure } => {
                 if busy.is_empty() {
                     self.busy.borrow_mut().remove(&address);
                 } else {
                     self.busy.borrow_mut().insert(address.clone(), busy);
+                }
+                // A code shown for a pairing goes with the pairing.
+                if busy.is_empty()
+                    && self.prompt.get_untracked().flatten().is_some_and(|p| p.kind == "display" && p.address == address)
+                {
+                    self.prompt.set(None);
                 }
                 let mut list = self.devices.get_untracked().unwrap_or_default();
                 if let Some(d) = list.iter_mut().find(|d| d.address == address) {
@@ -209,6 +271,50 @@ impl Bluetooth {
             }
             Ok(())
         });
+    }
+
+    /// Serves BlueZ's pairing agent and makes it the default one. Once: a
+    /// second call does nothing.
+    pub fn serve_agent(&self) {
+        let (Some(bus), Some(post)) = (self.bus.borrow().clone(), self.post.borrow().clone()) else {
+            log::warn!("bluetooth agent: the service has not started");
+            return;
+        };
+        if self.agent.get_untracked().unwrap_or(false) {
+            return;
+        }
+        let answers = self.answers.clone();
+        bus.spawn("bluetooth agent", async move {
+            let result: zbus::Result<()> = async {
+                let conn = bus::system().await?;
+                let agent = Agent { post: post.clone(), answers, next: AtomicU64::new(1) };
+                // Served once: a second registration finds it there.
+                let _ = conn.object_server().at(AGENT_PATH, agent).await?;
+                let manager = zbus::Proxy::new(&conn, BLUEZ, "/org/bluez", "org.bluez.AgentManager1").await?;
+                let path = zbus::ObjectPath::try_from(AGENT_PATH)?;
+                // Shows a code and can take one typed: every pairing method.
+                manager.call_method("RegisterAgent", &(&path, "KeyboardDisplay")).await?;
+                manager.call_method("RequestDefaultAgent", &(&path,)).await?;
+                Ok(())
+            }
+            .await;
+            let _ = post.send(Update::Agent(result.map_err(|e| e.to_string())));
+            Ok(())
+        });
+    }
+
+    /// Answers the question `id`: yes, or with what was typed for "pin"
+    /// and "passkey".
+    pub fn accept(&self, id: u64, text: Option<String>) {
+        if let Some(answer) = self.answers.lock().unwrap().remove(&id) {
+            let _ = answer.send(Some(text.unwrap_or_default()));
+        }
+    }
+
+    pub fn reject(&self, id: u64) {
+        if let Some(answer) = self.answers.lock().unwrap().remove(&id) {
+            let _ = answer.send(None);
+        }
     }
 
     fn adapter_path(&self) -> Option<String> {
@@ -309,4 +415,156 @@ pub enum DeviceCall {
     Pair,
     CancelPair,
     Trusted(bool),
+}
+
+// ---- The pairing agent ------------------------------------------------------------
+
+type Answers = Arc<Mutex<HashMap<u64, futures_channel::oneshot::Sender<Option<String>>>>>;
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.bluez.Error")]
+enum AgentError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    Rejected(String),
+    Canceled(String),
+}
+
+struct Agent {
+    post: Sender<Update>,
+    answers: Answers,
+    next: AtomicU64,
+}
+
+impl Agent {
+    /// The device's address and the name a person knows it by.
+    async fn who(conn: &zbus::Connection, device: &OwnedObjectPath) -> (String, String) {
+        let props = zbus::fdo::PropertiesProxy::builder(conn).destination(BLUEZ).path(device.clone());
+        let Ok(props) = props.build().await else { return (String::new(), String::new()) };
+        let Ok(iface) = zbus::names::InterfaceName::try_from("org.bluez.Device1") else {
+            return (String::new(), String::new());
+        };
+        let get = |v: Result<OwnedVariant, zbus::fdo::Error>| v.ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default();
+        let address = get(props.get(iface.clone(), "Address").await);
+        let name = get(props.get(iface, "Alias").await);
+        (address, name)
+    }
+
+    /// Shows the question and waits for its answer: the text given, or
+    /// Rejected.
+    async fn ask(
+        &self,
+        conn: &zbus::Connection,
+        device: &OwnedObjectPath,
+        kind: &'static str,
+        code: String,
+        service: String,
+    ) -> Result<String, AgentError> {
+        let (address, name) = Self::who(conn, device).await;
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (answer_in, answer_out) = futures_channel::oneshot::channel();
+        self.answers.lock().unwrap().insert(id, answer_in);
+        let prompt = Prompt { id, address, name, kind, code, service };
+        let _ = self.post.send(Update::Prompt(Some(prompt), id));
+        let answer = answer_out.await.ok().flatten();
+        self.answers.lock().unwrap().remove(&id);
+        let _ = self.post.send(Update::Prompt(None, id));
+        answer.ok_or_else(|| AgentError::Rejected("refused".into()))
+    }
+
+    /// Shown, not waited on: settled by the next question, a cancel or
+    /// the end of the pairing.
+    async fn show(&self, conn: &zbus::Connection, device: &OwnedObjectPath, code: String) {
+        let (address, name) = Self::who(conn, device).await;
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let prompt = Prompt { id, address, name, kind: "display", code, service: String::new() };
+        let _ = self.post.send(Update::Prompt(Some(prompt), id));
+    }
+
+    /// Every question in flight ends unanswered, and what is shown goes.
+    fn settle_all(&self) {
+        for (id, answer) in self.answers.lock().unwrap().drain() {
+            let _ = answer.send(None);
+            let _ = self.post.send(Update::Prompt(None, id));
+        }
+        let _ = self.post.send(Update::Prompt(None, u64::MAX));
+    }
+}
+
+#[zbus::interface(name = "org.bluez.Agent1")]
+impl Agent {
+    fn release(&self) {
+        self.settle_all();
+    }
+
+    async fn request_pin_code(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        device: OwnedObjectPath,
+    ) -> Result<String, AgentError> {
+        let pin = self.ask(conn, &device, "pin", String::new(), String::new()).await?;
+        // 1 to 16 characters, as BlueZ takes it.
+        if pin.is_empty() || pin.len() > 16 {
+            return Err(AgentError::Rejected("a PIN is 1 to 16 characters".into()));
+        }
+        Ok(pin)
+    }
+
+    async fn display_pin_code(&self, #[zbus(connection)] conn: &zbus::Connection, device: OwnedObjectPath, pincode: String) {
+        self.show(conn, &device, pincode).await;
+    }
+
+    async fn request_passkey(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        device: OwnedObjectPath,
+    ) -> Result<u32, AgentError> {
+        let typed = self.ask(conn, &device, "passkey", String::new(), String::new()).await?;
+        typed
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n <= 999_999)
+            .ok_or_else(|| AgentError::Rejected("a passkey is six digits".into()))
+    }
+
+    async fn display_passkey(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        device: OwnedObjectPath,
+        passkey: u32,
+        _entered: u16,
+    ) {
+        self.show(conn, &device, format!("{passkey:06}")).await;
+    }
+
+    async fn request_confirmation(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        device: OwnedObjectPath,
+        passkey: u32,
+    ) -> Result<(), AgentError> {
+        self.ask(conn, &device, "confirm", format!("{passkey:06}"), String::new()).await.map(|_| ())
+    }
+
+    async fn request_authorization(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        device: OwnedObjectPath,
+    ) -> Result<(), AgentError> {
+        self.ask(conn, &device, "authorize", String::new(), String::new()).await.map(|_| ())
+    }
+
+    async fn authorize_service(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        device: OwnedObjectPath,
+        uuid: String,
+    ) -> Result<(), AgentError> {
+        self.ask(conn, &device, "authorize", String::new(), uuid).await.map(|_| ())
+    }
+
+    fn cancel(&self) {
+        self.settle_all();
+    }
 }

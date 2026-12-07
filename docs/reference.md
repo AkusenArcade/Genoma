@@ -1273,6 +1273,14 @@ read networks: { { ssid: string, strength: number, secured: boolean, connected: 
 
 The connected one first, then by strength.
 
+### `network.saved`
+
+```luau
+read saved: { string }
+```
+
+Every network a saved profile knows, in range or not, by name.
+
 ### `network:set_wifi_enabled`
 
 ```luau
@@ -1428,6 +1436,44 @@ read failure: { address: string, error: string }?
 ```
 
 The last failed call.
+
+### `bluetooth.agent`
+
+```luau
+read agent: boolean
+```
+
+Whether this program answers BlueZ's pairing questions (serve_agent).
+
+### `bluetooth.prompt`
+
+```luau
+read prompt: { id: number, address: string, name: string, kind: string, code: string, service: string }?
+```
+
+The question the pairing agent waits on. kind: "confirm" (does `code` match the device's), "display" (type `code` on the device; nothing to answer), "pin" or "passkey" (typed here), "authorize" (may it pair, or use `service`, a UUID).
+
+### `bluetooth:serve_agent`
+
+```luau
+serve_agent: (self: Bluetooth) -> ()
+```
+
+Answers BlueZ's pairing questions from here on, as the default agent. One program on a desktop should.
+
+### `bluetooth:accept`
+
+```luau
+accept: (self: Bluetooth, id: number, text: string?) -> ()
+```
+
+Yes to the question, with what was typed for "pin" and "passkey".
+
+### `bluetooth:reject`
+
+```luau
+reject: (self: Bluetooth, id: number) -> ()
+```
 
 ### `bluetooth:set_powered`
 

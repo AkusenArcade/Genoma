@@ -1044,6 +1044,8 @@ export type Network = {
     read devices: { { interface: string, kind: string, state: string, connected: boolean, carrier: boolean, speed: number, connection: string? } },
     -- The connected one first, then by strength.
     read networks: { { ssid: string, strength: number, secured: boolean, connected: boolean, frequency: number, known: boolean } },
+    -- Every network a saved profile knows, in range or not, by name.
+    read saved: { string },
     set_wifi_enabled: (self: Network, on: boolean) -> (),
     -- network:set_scanning(true) while a list is on screen, false after.
     set_scanning: (self: Network, on: boolean) -> (),
@@ -1085,6 +1087,19 @@ export type Bluetooth = {
     read devices: { { [string]: any } },
     -- The last failed call.
     read failure: { address: string, error: string }?,
+    -- Whether this program answers BlueZ's pairing questions (serve_agent).
+    read agent: boolean,
+    -- The question the pairing agent waits on. kind: "confirm" (does
+    -- `code` match the device's), "display" (type `code` on the device;
+    -- nothing to answer), "pin" or "passkey" (typed here), "authorize"
+    -- (may it pair, or use `service`, a UUID).
+    read prompt: { id: number, address: string, name: string, kind: string, code: string, service: string }?,
+    -- Answers BlueZ's pairing questions from here on, as the default agent.
+    -- One program on a desktop should.
+    serve_agent: (self: Bluetooth) -> (),
+    -- Yes to the question, with what was typed for "pin" and "passkey".
+    accept: (self: Bluetooth, id: number, text: string?) -> (),
+    reject: (self: Bluetooth, id: number) -> (),
     set_powered: (self: Bluetooth, on: boolean) -> (),
     -- bluetooth:set_discovering(true) while a list is open, false after.
     set_discovering: (self: Bluetooth, on: boolean) -> (),

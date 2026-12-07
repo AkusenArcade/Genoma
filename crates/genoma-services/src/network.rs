@@ -70,6 +70,8 @@ pub struct State {
     /// What the Wi-Fi device sees, one entry per network (the strongest of
     /// its access points), the connected one first, then by strength.
     pub networks: Vec<AccessPoint>,
+    /// The Wi-Fi networks a saved profile knows, in range or not, by name.
+    pub saved: Vec<String>,
 }
 
 pub enum Update {
@@ -86,6 +88,7 @@ pub struct Network {
     pub wifi_hardware: Signal<bool>,
     pub devices: Signal<Vec<Device>>,
     pub networks: Signal<Vec<AccessPoint>>,
+    pub saved: Signal<Vec<String>>,
     /// The last failure, until the next attempt.
     pub failure: Signal<String>,
     bus: RefCell<Option<Bus>>,
@@ -102,6 +105,7 @@ impl Default for Network {
             wifi_hardware: Signal::new(false),
             devices: Signal::new(Vec::new()),
             networks: Signal::new(Vec::new()),
+            saved: Signal::new(Vec::new()),
             failure: Signal::new(String::new()),
             bus: RefCell::new(None),
             scanner: RefCell::new(None),
@@ -359,6 +363,10 @@ async fn read(conn: &zbus::Connection) -> zbus::Result<State> {
     // Connected first: a laptop on a dock has its own port empty and the
     // dock's carrying the connection (Bioma's Network.qml).
     state.devices.sort_by(|a, b| b.connected.cmp(&a.connected));
+    let mut saved = known;
+    saved.sort_by_key(|s| s.to_lowercase());
+    saved.dedup();
+    state.saved = saved;
     Ok(state)
 }
 
@@ -385,6 +393,7 @@ impl Network {
                 self.wifi_hardware.set(s.wifi_hardware);
                 self.devices.set(s.devices);
                 self.networks.set(s.networks);
+                self.saved.set(s.saved);
             }
             Update::Failed(reason) => self.failure.set(reason),
         });
