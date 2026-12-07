@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `tint` in `g.windows_look`: a colour the compositor's own glass takes a
+  light hint of (Stroma's scratchpad plate), told over stroma-scene-v1
+  version 4 (`glass_tint`).
+
 ## 0.1.29 — 2026-12-07
 
 ### Added

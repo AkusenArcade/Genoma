@@ -18,6 +18,8 @@ pub struct WindowLook {
     pub ring_width: f64,
     pub ring_angle: f64,
     pub radius: f64,
+    /// The colour the compositor's own glass takes a hint of, if said.
+    pub tint: Option<u32>,
 }
 
 thread_local! {

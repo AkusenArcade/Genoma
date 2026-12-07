@@ -3013,11 +3013,12 @@ impl Script {
             })?,
         )?;
         // g.windows_look { ring_from = "#88a772", ring_to = "#4f643f",
-        // ring = "#12160f", ring_width = 2, ring_angle = 165, radius = 20 }:
-        // how a compositor that draws the windows itself (Stroma) is to
-        // draw them: a ring inside each window's edge, the focused one's lit
-        // from `ring_from` to `ring_to` along the angle, the others' in
-        // `ring`; their corners. Told with the next list; elsewhere nothing.
+        // ring = "#12160f", ring_width = 2, ring_angle = 165, radius = 20,
+        // tint = "#3fbfa0" }: how a compositor that draws the windows itself
+        // (Stroma) is to draw them: a ring inside each window's edge, the
+        // focused one's lit from `ring_from` to `ring_to` along the angle,
+        // the others' in `ring`; their corners; the colour its own glass
+        // takes a hint of. Told with the next list; elsewhere nothing.
         g.set(
             "windows_look",
             lua.create_function(|_, t: mlua::Table| {
@@ -3039,6 +3040,7 @@ impl Script {
                     ring_width: n("ring_width", 2.0)?.max(0.0),
                     ring_angle: n("ring_angle", 165.0)?,
                     radius: n("radius", 20.0)?.max(0.0),
+                    tint: if t.contains_key("tint")? { Some(colour("tint")?) } else { None },
                 });
                 Ok(())
             })?,

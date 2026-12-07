@@ -730,10 +730,10 @@ The glass under the blurred shapes, for a compositor that draws the shell's surf
 ### `g.windows_look`
 
 ```luau
-windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number? }) -> ()
+windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string? }) -> ()
 ```
 
-How a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 3) is to draw them: a ring inside each window's edge, `ring_width` logical units wide (2); the focused window's lit from `ring_from` to `ring_to` along `ring_angle` (165, degrees as CSS turns a gradient), mixed in sRGB as niri mixes its border; every other window's in `ring`. Colours are `#rrggbb` or `#rrggbbaa`; `radius` is the windows' corner radius (20). Told with the next list sent, and again when it changes; elsewhere it does nothing.
+How a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 3) is to draw them: a ring inside each window's edge, `ring_width` logical units wide (2); the focused window's lit from `ring_from` to `ring_to` along `ring_angle` (165, degrees as CSS turns a gradient), mixed in sRGB as niri mixes its border; every other window's in `ring`. Colours are `#rrggbb` or `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint` (version 4) is a colour the compositor's own glass, its scratchpad's plate, takes a light hint of. Told with the next list sent, and again when it changes; elsewhere it does nothing.
 
 ### `g.pressed_at`
 

@@ -762,10 +762,11 @@ export type G = {
     -- window's lit from `ring_from` to `ring_to` along `ring_angle` (165,
     -- degrees as CSS turns a gradient), mixed in sRGB as niri mixes its
     -- border; every other window's in `ring`. Colours are `#rrggbb` or
-    -- `#rrggbbaa`; `radius` is the windows' corner radius (20). Told with
-    -- the next list sent, and again when it changes; elsewhere it does
-    -- nothing.
-    windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number? }) -> (),
+    -- `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint`
+    -- (version 4) is a colour the compositor's own glass, its scratchpad's
+    -- plate, takes a light hint of. Told with the next list sent, and again
+    -- when it changes; elsewhere it does nothing.
+    windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string? }) -> (),
 
     -- Where on its surface the last press was, the pointer's or a finger's:
     -- where a menu opens.

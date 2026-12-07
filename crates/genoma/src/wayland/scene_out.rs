@@ -53,7 +53,7 @@ impl SceneOut {
         if std::env::var_os("GENOMA_NO_SCENE").is_some() {
             return None;
         }
-        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=3, Ignore).ok()?;
+        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=4, Ignore).ok()?;
         let shm: WlShm = globals.bind(qh, 1..=1, Ignore).ok()?;
         // Not sealed: the compositor maps a pool to write as well as read.
         let fd = memfd(&[0; 4]).ok()?;
@@ -116,6 +116,12 @@ impl SceneOut {
         let Some(look) = genoma_core::window_look::get() else { return };
         if self.told_look != Some(look) {
             self.manager.window_look(look.ring_from, look.ring_to, look.ring, look.ring_width, look.ring_angle, look.radius);
+            if let Some(tint) = look.tint
+                && self.manager.version() >= 4
+                && self.told_look.and_then(|t| t.tint) != Some(tint)
+            {
+                self.manager.glass_tint(tint);
+            }
             self.told_look = Some(look);
         }
     }

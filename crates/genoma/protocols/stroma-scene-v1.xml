@@ -18,7 +18,7 @@
     This protocol is private to Stroma and Genoma, and changes with them.
   </description>
 
-  <interface name="stroma_scene_manager_v1" version="3">
+  <interface name="stroma_scene_manager_v1" version="4">
     <request name="destroy" type="destructor"/>
 
     <request name="get_scene">
@@ -89,6 +89,17 @@
       <arg name="ring_width" type="fixed"/>
       <arg name="ring_angle" type="fixed"/>
       <arg name="radius" type="fixed"/>
+    </request>
+
+    <request name="glass_tint" since="4">
+      <description summary="the shell's colour for the compositor's own glass">
+        A colour the compositor's own glass (its scratchpad's plate, say)
+        may take a light hint of, so it reads as the shell's: sRGB,
+        0xRRGGBBAA. How much of it shows is the compositor's choice. Sent
+        when first known and again when it changes; never sent, the
+        compositor's glass keeps its own colour.
+      </description>
+      <arg name="colour" type="uint"/>
     </request>
   </interface>
 
