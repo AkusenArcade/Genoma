@@ -105,6 +105,11 @@ pub struct Bluetooth {
     /// The question the agent waits on, if any.
     pub prompt: Signal<Option<Prompt>>,
     answers: Answers,
+    /// `serve_agent` was asked for: served once the service starts, if it
+    /// had not yet (an interface asks while it loads, before).
+    agent_wanted: std::cell::Cell<bool>,
+    /// The registration has been sent: once is enough.
+    agent_sent: std::cell::Cell<bool>,
     paths: RefCell<HashMap<String, String>>,
     busy: RefCell<HashMap<String, &'static str>>,
     bus: RefCell<Option<Bus>>,
@@ -120,6 +125,8 @@ impl Default for Bluetooth {
             agent: Signal::new(false),
             prompt: Signal::new(None),
             answers: Arc::default(),
+            agent_wanted: std::cell::Cell::new(false),
+            agent_sent: std::cell::Cell::new(false),
             paths: RefCell::default(),
             busy: RefCell::default(),
             bus: RefCell::new(None),
@@ -253,6 +260,9 @@ impl Bluetooth {
     pub fn start(&self, bus: &Bus, post: Sender<Update>) {
         *self.bus.borrow_mut() = Some(bus.clone());
         *self.post.borrow_mut() = Some(post.clone());
+        if self.agent_wanted.get() {
+            self.serve_agent();
+        }
         let pause = bus.clone();
         bus.spawn("bluetooth", async move {
             let conn = bus::system().await?;
@@ -273,14 +283,12 @@ impl Bluetooth {
         });
     }
 
-    /// Serves BlueZ's pairing agent and makes it the default one. Once: a
-    /// second call does nothing.
+    /// Serves BlueZ's pairing agent and makes it the default one, now or
+    /// as soon as the service starts. Once: a second call does nothing.
     pub fn serve_agent(&self) {
-        let (Some(bus), Some(post)) = (self.bus.borrow().clone(), self.post.borrow().clone()) else {
-            log::warn!("bluetooth agent: the service has not started");
-            return;
-        };
-        if self.agent.get_untracked().unwrap_or(false) {
+        self.agent_wanted.set(true);
+        let (Some(bus), Some(post)) = (self.bus.borrow().clone(), self.post.borrow().clone()) else { return };
+        if self.agent_sent.replace(true) {
             return;
         }
         let answers = self.answers.clone();
