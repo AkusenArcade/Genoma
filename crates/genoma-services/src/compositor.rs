@@ -194,7 +194,7 @@ pub struct Compositor {
     /// How far windows stay from each edge of the screen (top, right,
     /// bottom, left), logical units, where the compositor says over IPC
     /// (Hyprland's `general:gaps_out`, Umbriel's `layout.gap` plus its
-    /// struts); none elsewhere.
+    /// struts, Stroma's `layout.gap`); none elsewhere.
     pub gaps: Signal<Option<[f64; 4]>>,
     /// Hyprland's windows asking for attention, until they are focused:
     /// its clients do not say, only an event.
@@ -893,6 +893,13 @@ impl Compositor {
             let current = k.get("current").and_then(Value::as_u64).map(|i| i as usize).filter(|i| *i < layouts.len());
             let name = current.map(|i| layouts[i].clone());
             self.set_keyboard(Keyboard { layouts, current, name });
+        } else if let Some(gap) = event.get("layout").and_then(|l| l.get("gap")).and_then(Value::as_f64) {
+            // Its gap, the same on every side: where its windows start
+            // from a bar's strip, which a shell's panels line up with.
+            let gaps = Some([gap; 4]);
+            if self.gaps.get_untracked() != Some(gaps) {
+                self.gaps.set(gaps);
+            }
         }
     }
 
@@ -1422,6 +1429,10 @@ mod tests {
         // A launcher takes the keyboard: no window holds it.
         c.line(r#"{"focus":null}"#);
         assert_eq!(c.title.get(), None);
+        // Its gap, every side alike.
+        assert_eq!(c.gaps.get_untracked().flatten(), None);
+        c.line(r#"{"layout":{"gap":18.0}}"#);
+        assert_eq!(c.gaps.get_untracked().flatten(), Some([18.0; 4]));
     }
 
     #[test]

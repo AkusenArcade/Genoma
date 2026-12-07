@@ -10,6 +10,10 @@ changes what a shell sees.
 
 ### Added
 
+- `compositor.gaps` on Stroma: its layout's gap, every side alike, from
+  the `layout` line of its event stream (Stroma 1 with that line; before
+  it, none, as on any compositor that does not say).
+
 - BlueZ's pairing agent: `bluetooth:serve_agent()` registers it as the
   default one; each question BlueZ asks (`confirm`, `display`, `pin`,
   `passkey`, `authorize`) is `bluetooth.prompt` until `bluetooth:accept(id,
