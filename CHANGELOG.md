@@ -13,6 +13,12 @@ changes what a shell sees.
 - `tint` in `g.windows_look`: a colour the compositor's own glass takes a
   light hint of (Stroma's scratchpad plate), told over stroma-scene-v1
   version 4 (`glass_tint`).
+- `DrawList::scaled(s)` (genoma-render): a list composed in logical units
+  grown to a surface of `s` physical pixels a unit, every length with it,
+  texts and shader nodes through their scale, pictures on whole pixels, a
+  path through its matrix, distance fields resampled and groups keyed
+  anew. A compositor composes once and draws each monitor at its own
+  scale.
 
 ## 0.1.29 — 2026-12-07
 

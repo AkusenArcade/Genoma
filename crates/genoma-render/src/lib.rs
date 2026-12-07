@@ -411,6 +411,56 @@ fn moved_matrix(m: &mut [[f32; 4]; 4], dx: f32, dy: f32) {
     }
 }
 
+/// A depth matrix for a list grown `s` times about the surface's corner:
+/// S · M · S⁻¹ (S scaling x and y), so what was drawn at q from p is drawn
+/// at s·q from s·p. Rows 0 and 1 gain s, columns 0 and 1 lose it: the
+/// turn itself stays, its move grows and its perspective is spread over
+/// the larger pixels.
+fn scaled_matrix(m: &mut [[f32; 4]; 4], s: f32) {
+    const AXES: [bool; 4] = [true, true, false, false];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            match (AXES[i], AXES[j]) {
+                (true, false) => *v *= s,
+                (false, true) => *v /= s,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A key that names the same picture drawn `s` times larger: a group's
+/// texture is drawn at its list's size, so the same group at two scales
+/// is two textures.
+fn scaled_key(key: u64, s: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (key, s.to_bits()).hash(&mut h);
+    h.finish()
+}
+
+/// A distance field `s` times larger: resampled to its new size, its values
+/// kept, as a distance and its spread grow alike (0.5 is still the edge).
+fn scaled_field(f: &Field, s: f32) -> Field {
+    let (w, h) = (f.width as usize, f.height as usize);
+    let nw = ((f.width as f32 * s).round() as usize).max(1);
+    let nh = ((f.height as f32 * s).round() as usize).max(1);
+    let at = |x: usize, y: usize| f32::from(f.data.get(y.min(h - 1) * w + x.min(w - 1)).copied().unwrap_or(0));
+    let mut data = Vec::with_capacity(nw * nh);
+    for y in 0..nh {
+        let fy = ((y as f32 + 0.5) * h as f32 / nh as f32 - 0.5).max(0.0);
+        let (y0, ty) = (fy.floor() as usize, fy.fract());
+        for x in 0..nw {
+            let fx = ((x as f32 + 0.5) * w as f32 / nw as f32 - 0.5).max(0.0);
+            let (x0, tx) = (fx.floor() as usize, fx.fract());
+            let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
+            let foot = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
+            data.push((top * (1.0 - ty) + foot * ty).round() as u8);
+        }
+    }
+    Field { key: scaled_key(f.key, s), width: nw as u32, height: nh as u32, data: Arc::new(data) }
+}
+
 /// What an item covers, clipped: everything its clip allows when it is
 /// tilted (`anywhere`), as its own corners no longer say where it lands.
 fn bounds(origin: [f32; 2], size: [f32; 2], clip: [f32; 4], anywhere: bool) -> [f32; 4] {
@@ -883,6 +933,175 @@ impl DrawList {
             }
         }
         self
+    }
+
+    /// The same list `s` times larger, about the surface's corner: a list
+    /// composed in logical units drawn on a surface of `s` physical pixels
+    /// a unit. Every length grows (positions, sizes, radii, rims, clips,
+    /// fades, blurs, threads, shadows, particles' speeds and sizes); texts
+    /// through their `scale`, so glyphs are rasterised at the size they are
+    /// seen; shader nodes through theirs, their size staying logical.
+    /// Pictures land on whole pixels, edge to edge, so a buffer drawn at
+    /// the surface's scale is sampled 1:1. A path's mesh is not rebuilt:
+    /// the growth goes in its matrix, its clip and fade staying where they
+    /// were measured, before it. Distance fields are resampled, and groups
+    /// are keyed anew, as their textures are drawn at the new size.
+    pub fn scaled(mut self, s: f32) -> DrawList {
+        if s == 1.0 || !s.is_finite() || s <= 0.0 {
+            return self;
+        }
+        let mut groups = std::collections::HashSet::new();
+        fn keys(list: &DrawList, into: &mut std::collections::HashSet<u64>) {
+            for g in &list.groups {
+                into.insert(g.key);
+                keys(&g.list, into);
+            }
+        }
+        keys(&self, &mut groups);
+        self.grow(s, &groups);
+        self
+    }
+
+    fn grow(&mut self, s: f32, groups: &std::collections::HashSet<u64>) {
+        let key = |k: u64| if groups.contains(&k) { scaled_key(k, s) } else { k };
+        let quad = |c: &mut [f32; 4]| c.iter_mut().for_each(|v| *v *= s);
+        let pair = |c: &mut [f32], from: usize| {
+            c[from] *= s;
+            c[from + 1] *= s;
+        };
+        let fields: Vec<Field> = self.fields.iter().map(|f| scaled_field(f, s)).collect();
+        for r in &mut self.rects {
+            pair(&mut r.origin, 0);
+            pair(&mut r.size, 0);
+            r.radius *= s;
+            r.rim *= s;
+            // A shadow's offset and spread; anything else's wave amplitude
+            // and length, its phase and flags kept.
+            if r.cut > 3.5 {
+                r.wave[0] *= s;
+                r.wave[1] *= s;
+                r.wave[2] *= s;
+            } else {
+                pair(&mut r.wave, 0);
+            }
+            pair(&mut r.arc, 2);
+            quad(&mut r.clip);
+            quad(&mut r.path);
+            r.path_end[0] *= s;
+            r.path_end[1] *= s;
+            r.path_end[2] *= s;
+            pair(&mut r.fade, 0);
+            quad(&mut r.bud);
+            pair(&mut r.bud_shape, 0);
+            for i in 0..4 {
+                let (b, e) = (i * 2, i * 2 + 1);
+                if r.shapes[e][1] > 1.5 {
+                    // A field's box is its texels, one a pixel: its centre
+                    // moves, its half size is the resampled field's.
+                    let f = fields.get(r.shapes[e][2] as usize);
+                    pair(&mut r.shapes[b], 0);
+                    if let Some(f) = f {
+                        r.shapes[b][2] = f.width as f32 * 0.5;
+                        r.shapes[b][3] = f.height as f32 * 0.5;
+                    }
+                    r.shapes[e][0] *= s;
+                } else {
+                    quad(&mut r.shapes[b]);
+                    r.shapes[e][0] *= s;
+                }
+            }
+            if r.transform != Rect::IDENTITY {
+                scaled_matrix(&mut r.transform, s);
+            }
+        }
+        self.fields = fields;
+        for p in &mut self.paths {
+            // Its points stay where its mesh has them; the matrix grows them.
+            for row in &mut p.transform[..2] {
+                row.iter_mut().for_each(|v| *v *= s);
+            }
+        }
+        for i in &mut self.images {
+            let x0 = (i.origin[0] * s).round();
+            let y0 = (i.origin[1] * s).round();
+            let x1 = ((i.origin[0] + i.size[0]) * s).round();
+            let y1 = ((i.origin[1] + i.size[1]) * s).round();
+            i.origin = [x0, y0];
+            i.size = [x1 - x0, y1 - y0];
+            i.radius *= s;
+            quad(&mut i.clip);
+            pair(&mut i.fade, 0);
+            i.key = key(i.key);
+            i.mask = i.mask.map(key);
+            if i.transform != Rect::IDENTITY {
+                scaled_matrix(&mut i.transform, s);
+            }
+        }
+        let shader = |sh: &mut Shader| {
+            pair(&mut sh.origin, 0);
+            sh.scale *= s;
+            quad(&mut sh.clip);
+            pair(&mut sh.fade, 0);
+            if let Some((k, _)) = &mut sh.backdrop {
+                *k = key(*k);
+            }
+            if sh.transform != Rect::IDENTITY {
+                scaled_matrix(&mut sh.transform, s);
+            }
+        };
+        self.shaders.iter_mut().for_each(&shader);
+        for e in &mut self.emitters {
+            let p = &mut e.params;
+            quad(&mut p.points);
+            p.motion[2] *= s;
+            pair(&mut p.shape, 1);
+            quad(&mut p.clip);
+            pair(&mut p.bend, 0);
+            p.life[0] *= s;
+            let [points, motion, shape, bend] = &mut p.parent;
+            quad(points);
+            motion[2] *= s;
+            pair(shape, 1);
+            pair(bend, 0);
+            p.forces.iter_mut().for_each(quad);
+            for (n, w) in p.walls.iter_mut().enumerate() {
+                if n % 2 == 0 {
+                    quad(w);
+                } else {
+                    w[0] *= s;
+                }
+            }
+            if p.transform != Rect::IDENTITY {
+                scaled_matrix(&mut p.transform, s);
+            }
+        }
+        for t in &mut self.texts {
+            pair(&mut t.origin, 0);
+            t.scale *= s;
+            quad(&mut t.clip);
+        }
+        self.paint.iter_mut().flatten().for_each(quad);
+        self.over.iter_mut().for_each(|(_, b)| quad(b));
+        for g in &mut self.groups {
+            let corner = [g.bounds[0], g.bounds[1]];
+            g.bounds = [(g.bounds[0] * s).floor(), (g.bounds[1] * s).floor(), (g.bounds[2] * s).ceil(), (g.bounds[3] * s).ceil()];
+            g.sigma *= s;
+            g.key = key(g.key);
+            g.list.grow(s, groups);
+            // A pass is placed and clipped from the bounds' corner, which
+            // landed on a whole pixel: measured from where that corner went.
+            let (dx, dy) = (corner[0] * s - g.bounds[0], corner[1] * s - g.bounds[1]);
+            for sh in &mut g.passes {
+                shader(sh);
+                sh.origin[0] += dx;
+                sh.origin[1] += dy;
+                sh.clip[0] += dx;
+                sh.clip[1] += dy;
+                sh.clip[2] += dx;
+                sh.clip[3] += dy;
+                sh.fade[0] += dy;
+            }
+        }
     }
 
     /// `other`'s layers after all of these.
@@ -1372,6 +1591,142 @@ mod tests {
         assert_eq!(moved.groups[0].bounds, [70.0, 80.0, 170.0, 130.0]);
         assert_eq!(moved.groups[1].bounds, [10.0, 30.0, 20.0, 40.0]);
         assert_eq!(moved.groups[1].list.images[0].origin, [10.0, 30.0]);
+    }
+
+    /// A turned item in a list grown s times lands s times as far: a turn
+    /// and a perspective both, for a rect's matrix (its points grown) and a
+    /// path's (its points kept, the matrix growing them).
+    #[test]
+    fn a_turned_item_grown_lands_as_far_again() {
+        let apply = |m: &[[f32; 4]; 4], p: [f32; 2]| {
+            let v = [p[0], p[1], 0.0, 1.0];
+            let q: Vec<f32> = m.iter().map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum()).collect();
+            [q[0] / q[3], q[1] / q[3]]
+        };
+        let (sn, c) = 30f32.to_radians().sin_cos();
+        let turn = [[c, -sn, 0.0, 120.0 - (c * 120.0 - sn * 120.0)], [sn, c, 0.0, 120.0 - (sn * 120.0 + c * 120.0)], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let persp = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0001, 0.0002, 0.0, 1.0]];
+        for m in [turn, persp] {
+            let s = 1.25;
+            let mut list = super::DrawList::default();
+            list.rects.push(super::Rect { transform: m, ..rect(0.0) });
+            list.paths.push(super::Path {
+                key: 0,
+                mesh: Default::default(),
+                origin: [0.0, 0.0],
+                color: [1.0; 4],
+                gradient: None,
+                alpha: 1.0,
+                clip: Rect::NO_CLIP,
+                fade: [0.0; 4],
+                transform: m,
+            });
+            let grown = list.scaled(s);
+            for p in [[100.0, 10.0], [190.0, 190.0], [10.0, 190.0]] {
+                let was = apply(&m, p);
+                let rect = apply(&grown.rects[0].transform, [p[0] * s, p[1] * s]);
+                let path = apply(&grown.paths[0].transform, p);
+                for now in [rect, path] {
+                    assert!((now[0] - was[0] * s).abs() < 1e-2 && (now[1] - was[1] * s).abs() < 1e-2, "{was:?} → {now:?}");
+                }
+            }
+        }
+    }
+
+    /// Lengths grow with the list; what is not a length (a level, a
+    /// phase, flags, colours, a sweep) stays.
+    #[test]
+    fn a_grown_rect_keeps_what_is_not_a_length() {
+        let mut list = super::DrawList::default();
+        list.rects.push(super::Rect {
+            origin: [10.0, 20.0],
+            size: [30.0, 40.0],
+            radius: 8.0,
+            rim: 1.0,
+            level: 0.5,
+            wave: [3.0, 40.0, 0.25, 6.0],
+            arc: [0.1, 0.5, 4.0, 2.0],
+            fill: [0.2, 0.3, 0.4, 1.0],
+            clip: [0.0, 0.0, 100.0, 80.0],
+            fade: [80.0, 10.0, 0.0, 1045.0],
+            ..rect(0.0)
+        });
+        list.rects.push(super::Rect { cut: 5.0, wave: [2.0, 4.0, 6.0, 0.0], ..rect(0.0) });
+        let grown = list.scaled(2.0);
+        let r = &grown.rects[0];
+        assert_eq!((r.origin, r.size, r.radius, r.rim, r.level), ([20.0, 40.0], [60.0, 80.0], 16.0, 2.0, 0.5));
+        assert_eq!((r.wave, r.arc, r.fill), ([6.0, 80.0, 0.25, 6.0], [0.1, 0.5, 8.0, 4.0], [0.2, 0.3, 0.4, 1.0]));
+        assert_eq!((r.clip, r.fade), ([0.0, 0.0, 200.0, 160.0], [160.0, 20.0, 0.0, 1045.0]));
+        // A shadow's offset and spread.
+        assert_eq!(grown.rects[1].wave, [4.0, 8.0, 12.0, 0.0]);
+    }
+
+    /// A picture lands on whole pixels edge to edge: two side by side at a
+    /// fractional scale still meet, with neither gap nor overlap.
+    #[test]
+    fn grown_pictures_meet_on_whole_pixels() {
+        let mut list = super::DrawList::default();
+        list.push_image(super::Image { origin: [0.0, 0.0], size: [11.0, 7.0], ..image(0.0) });
+        list.push_image(super::Image { origin: [11.0, 0.0], size: [11.0, 7.0], ..image(0.0) });
+        let grown = list.scaled(1.5);
+        let (a, b) = (&grown.images[0], &grown.images[1]);
+        assert_eq!(a.origin, [0.0, 0.0]);
+        assert_eq!(a.origin[0] + a.size[0], b.origin[0]);
+        for v in [a.size[0], a.size[1], b.origin[0], b.size[0]] {
+            assert_eq!(v, v.round());
+        }
+    }
+
+    /// A group is drawn at the new size, so it is a new texture: its key
+    /// and every picture, mask and backdrop naming it change together;
+    /// other pictures keep theirs (their pixels uploaded once).
+    #[test]
+    fn a_grown_group_is_named_anew_where_it_is_shown() {
+        let mut list = super::DrawList::default();
+        list.groups.push(super::Group { key: 7, list: super::DrawList::default(), bounds: [10.0, 10.0, 31.0, 21.0], sigma: 4.0, passes: Vec::new(), live: true });
+        list.push_image(super::Image { key: 7, mask: Some(7), ..image(10.0) });
+        list.push_image(super::Image { key: 9, ..image(40.0) });
+        let grown = list.scaled(1.5);
+        let g = &grown.groups[0];
+        assert_ne!(g.key, 7);
+        assert_eq!((g.bounds, g.sigma), ([15.0, 15.0, 47.0, 32.0], 6.0));
+        assert_eq!((grown.images[0].key, grown.images[0].mask), (g.key, Some(g.key)));
+        assert_eq!(grown.images[1].key, 9);
+        // At scale 1 nothing changes, keys least of all.
+        assert_eq!(list_key(&super::DrawList::default().scaled(1.0)), list_key(&super::DrawList::default()));
+    }
+
+    fn list_key(list: &super::DrawList) -> u64 {
+        list.groups.iter().map(|g| g.key).sum()
+    }
+
+    /// A distance field grown: its texels one a pixel again, its spread
+    /// grown, its values kept (the edge still 0.5).
+    #[test]
+    fn a_grown_field_is_resampled() {
+        let mut list = super::DrawList::default();
+        let data: Vec<u8> = (0..16).map(|i| if i % 4 < 2 { 255 } else { 0 }).collect();
+        list.fields.push(super::Field { key: 1, width: 4, height: 4, data: Arc::new(data) });
+        let mut shapes = Rect::NO_SHAPES;
+        shapes[0] = [5.0, 6.0, 2.0, 2.0];
+        shapes[1] = [3.0, 2.0, 0.0, 0.0];
+        list.rects.push(super::Rect { shapes, ..rect(0.0) });
+        let grown = list.scaled(2.0);
+        let f = &grown.fields[0];
+        assert_eq!((f.width, f.height, f.data.len()), (8, 8, 64));
+        assert_eq!((f.data[0], f.data[7]), (255, 0));
+        assert_eq!(grown.rects[0].shapes[0], [10.0, 12.0, 4.0, 4.0]);
+        assert_eq!(grown.rects[0].shapes[1][0], 6.0);
+    }
+
+    /// Text is grown through its scale, so glyphs are rasterised at the
+    /// size they are seen; a shader node keeps its logical size.
+    #[test]
+    fn grown_text_and_shaders_take_the_scale() {
+        let mut list = super::DrawList::default();
+        list.texts.push(super::Text { buffer: Arc::new(cosmic_text::Buffer::new_empty(cosmic_text::Metrics::new(12.0, 16.0))), origin: [3.0, 4.0], scale: 1.0, color: [1.0; 4], clip: [0.0, 0.0, 10.0, 10.0] });
+        let grown = list.scaled(1.5);
+        assert_eq!((grown.texts[0].origin, grown.texts[0].scale, grown.texts[0].clip), ([4.5, 6.0], 1.5, [0.0, 0.0, 15.0, 15.0]));
     }
 
     /// The built-in pipelines' WGSL, checked as wgpu would at start: a
