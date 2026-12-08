@@ -958,6 +958,10 @@ export type Compositor = {
     -- where the compositor says (Hyprland's gaps_out, Umbriel's layout.gap
     -- plus its struts); nil elsewhere.
     read gaps: { top: number, right: number, bottom: number, left: number }?,
+    -- Programs waiting to copy the screen (power "capture") or to type and
+    -- move the pointer ("input") until the shell answers, oldest first:
+    -- Stroma's [permissions]; empty elsewhere.
+    read permissions: { { id: number, power: string, program: string, path: string, pid: number } },
     -- compositor:workspaces("DP-1"), every output's without one, in order.
     workspaces: (self: Compositor, output: string?) -> { Workspace },
     -- compositor:active("DP-1") → the workspace shown there.
@@ -970,6 +974,12 @@ export type Compositor = {
     focus_workspace: (self: Compositor, id: string | number) -> (),
     focus_window: (self: Compositor, id: string | number) -> (),
     close_window: (self: Compositor, id: string | number) -> (),
+    -- compositor:answer_permission(id, "once" | "always" | "deny"): a
+    -- program's question answered. Stroma takes it only from the shell.
+    answer_permission: (self: Compositor, id: number, answer: string) -> (),
+    -- compositor:showing_permission(id): the shell shows this question,
+    -- so Stroma does not draw its own.
+    showing_permission: (self: Compositor, id: number) -> (),
     -- The workspace delta places down (negative: up) from the one shown on
     -- output (the focused output when nil), focused; past the first or the
     -- last nothing happens.

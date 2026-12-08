@@ -659,6 +659,23 @@ impl UserData for CompositorRef {
             }
             None => Ok(LuaValue::Nil),
         });
+        // compositor.permissions → { { id, power, program, path, pid }, … }:
+        // programs waiting to copy the screen (power "capture") or to type
+        // and move the pointer ("input") until the shell answers (Stroma;
+        // empty elsewhere).
+        fields.add_field_method_get("permissions", |lua, this| {
+            let list = lua.create_table()?;
+            for (i, a) in this.0.permissions.get().into_iter().enumerate() {
+                let t = lua.create_table()?;
+                t.set("id", a.id)?;
+                t.set("power", a.power)?;
+                t.set("program", a.program)?;
+                t.set("path", a.path)?;
+                t.set("pid", a.pid)?;
+                list.set(i + 1, t)?;
+            }
+            Ok(list)
+        });
         // compositor.windows → { { id, title, app_id, workspace, output,
         // minimized, pid, floating, urgent }, … }
         fields.add_field_method_get("windows", |lua, this| {
@@ -727,6 +744,12 @@ impl UserData for CompositorRef {
         methods.add_method("focus_workspace", |_, this, id: LuaValue| this.0.focus_workspace(&id_arg(id)?).map_err(err));
         methods.add_method("focus_window", |_, this, id: LuaValue| this.0.focus_window(&id_arg(id)?).map_err(err));
         methods.add_method("close_window", |_, this, id: LuaValue| this.0.close_window(&id_arg(id)?).map_err(err));
+        // compositor:answer_permission(id, "once" | "always" | "deny"): a
+        // program's question answered (Stroma: taken only from the shell).
+        methods.add_method("answer_permission", |_, this, (id, answer): (u64, String)| this.0.answer_permission(id, &answer).map_err(err));
+        // compositor:showing_permission(id): the shell shows this question,
+        // so Stroma does not draw its own.
+        methods.add_method("showing_permission", |_, this, id: u64| this.0.showing_permission(id).map_err(err));
         // compositor:switch_layout("next" | "prev" | n): n from 1, as in
         // compositor.keyboard.layouts. niri and Hyprland; elsewhere an error.
         methods.add_method("switch_layout", |_, this, to: LuaValue| {

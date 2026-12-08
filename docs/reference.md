@@ -985,6 +985,14 @@ read gaps: { top: number, right: number, bottom: number, left: number }?
 
 How far windows stay from each edge of the screen, logical units, where the compositor says (Hyprland's gaps_out, Umbriel's layout.gap plus its struts); nil elsewhere.
 
+### `compositor.permissions`
+
+```luau
+read permissions: { { id: number, power: string, program: string, path: string, pid: number } }
+```
+
+Programs waiting to copy the screen (power "capture") or to type and move the pointer ("input") until the shell answers, oldest first: Stroma's [permissions]; empty elsewhere.
+
 ### `compositor:workspaces`
 
 ```luau
@@ -1034,6 +1042,22 @@ focus_window: (self: Compositor, id: string | number) -> ()
 ```luau
 close_window: (self: Compositor, id: string | number) -> ()
 ```
+
+### `compositor:answer_permission`
+
+```luau
+answer_permission: (self: Compositor, id: number, answer: string) -> ()
+```
+
+compositor:answer_permission(id, "once" | "always" | "deny"): a program's question answered. Stroma takes it only from the shell.
+
+### `compositor:showing_permission`
+
+```luau
+showing_permission: (self: Compositor, id: number) -> ()
+```
+
+compositor:showing_permission(id): the shell shows this question, so Stroma does not draw its own.
 
 ### `compositor:step_workspace`
 

@@ -173,6 +173,20 @@ pub struct ProtocolToplevel {
     pub activated: bool,
 }
 
+/// A program's question to the compositor (Stroma's `[permissions]`): it
+/// waits to copy the screen (`capture`) or to type and move the pointer
+/// (`input`) until the shell answers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PermissionAsk {
+    pub id: u64,
+    /// "capture" or "input".
+    pub power: String,
+    /// Its name ("grim") and what it runs ("/usr/bin/grim").
+    pub program: String,
+    pub path: String,
+    pub pid: i64,
+}
+
 pub struct Compositor {
     pub backend: Backend,
     pub workspaces: Signal<Vec<Workspace>>,
@@ -196,6 +210,8 @@ pub struct Compositor {
     /// (Hyprland's `general:gaps_out`, Umbriel's `layout.gap` plus its
     /// struts, Stroma's `layout.gap`); none elsewhere.
     pub gaps: Signal<Option<[f64; 4]>>,
+    /// Programs' questions open now, oldest first: Stroma's; none elsewhere.
+    pub permissions: Signal<Vec<PermissionAsk>>,
     /// Hyprland's windows asking for attention, until they are focused:
     /// its clients do not say, only an event.
     hyprland_urgent: RefCell<Vec<String>>,
@@ -260,6 +276,7 @@ impl Compositor {
             casts: Signal::new(Vec::new()),
             screenshot: Signal::new((0, None)),
             gaps: Signal::new(None),
+            permissions: Signal::new(Vec::new()),
             hyprland_urgent: RefCell::new(Vec::new()),
             umbriel_outputs: RefCell::new(HashMap::new()),
             umbriel_windows: RefCell::new(Value::Null),
@@ -893,6 +910,22 @@ impl Compositor {
             let current = k.get("current").and_then(Value::as_u64).map(|i| i as usize).filter(|i| *i < layouts.len());
             let name = current.map(|i| layouts[i].clone());
             self.set_keyboard(Keyboard { layouts, current, name });
+        } else if let Some(asks) = event.get("permissions").and_then(Value::as_array) {
+            let list: Vec<PermissionAsk> = asks
+                .iter()
+                .filter_map(|a| {
+                    Some(PermissionAsk {
+                        id: a.get("id").and_then(Value::as_u64)?,
+                        power: text(a, "power")?,
+                        program: text(a, "program").unwrap_or_default(),
+                        path: text(a, "path").unwrap_or_default(),
+                        pid: a.get("pid").and_then(Value::as_i64).unwrap_or(0),
+                    })
+                })
+                .collect();
+            if self.permissions.get_untracked().as_ref() != Some(&list) {
+                self.permissions.set(list);
+            }
         } else if let Some(gap) = event.get("layout").and_then(|l| l.get("gap")).and_then(Value::as_f64) {
             // Its gap, the same on every side: where its windows start
             // from a bar's strip, which a shell's panels line up with.
@@ -900,6 +933,29 @@ impl Compositor {
             if self.gaps.get_untracked() != Some(gaps) {
                 self.gaps.set(gaps);
             }
+        }
+    }
+
+    /// A program's question answered: "once", "always" or "deny" (Stroma).
+    pub fn answer_permission(&self, id: u64, answer: &str) -> Result<(), String> {
+        if !matches!(answer, "once" | "always" | "deny") {
+            return Err(format!("`{answer}`: once, always or deny"));
+        }
+        self.stroma_request(serde_json::json!({ "answer-permission": { "id": id, "answer": answer } }))
+    }
+
+    /// The shell shows this question: Stroma does not draw its own.
+    pub fn showing_permission(&self, id: u64) -> Result<(), String> {
+        self.stroma_request(serde_json::json!({ "showing-permission": id }))
+    }
+
+    fn stroma_request(&self, request: Value) -> Result<(), String> {
+        let Backend::Stroma { socket } = &self.backend else { return Err(format!("{} asks no questions", self.name())) };
+        let reply = ask_line(socket, &format!("{request}\n"))?;
+        match serde_json::from_str::<Value>(&reply).ok().and_then(|r| r.get("Err").cloned()) {
+            Some(Value::String(said)) => Err(said),
+            Some(other) => Err(other.to_string()),
+            None => Ok(()),
         }
     }
 
@@ -1433,6 +1489,12 @@ mod tests {
         assert_eq!(c.gaps.get_untracked().flatten(), None);
         c.line(r#"{"layout":{"gap":18.0}}"#);
         assert_eq!(c.gaps.get_untracked().flatten(), Some([18.0; 4]));
+        // A program's question, then none.
+        c.line(r#"{"permissions":[{"id":7,"power":"capture","program":"grim","path":"/usr/bin/grim","pid":99}]}"#);
+        let asks = c.permissions.get_untracked().unwrap();
+        assert_eq!(asks, vec![PermissionAsk { id: 7, power: "capture".into(), program: "grim".into(), path: "/usr/bin/grim".into(), pid: 99 }]);
+        c.line(r#"{"permissions":[]}"#);
+        assert!(c.permissions.get_untracked().unwrap().is_empty());
     }
 
     #[test]
@@ -1440,15 +1502,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("genoma-stroma-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("stroma.sock");
-        let heard = listener(&socket, "{\"Ok\":\"done\"}\n", 3);
+        let heard = listener(&socket, "{\"Ok\":\"done\"}\n", 5);
         let c = Compositor::new(Backend::Stroma { socket });
         assert_eq!(c.focus_workspace("4"), Ok(()));
         assert_eq!(c.close_window("3"), Ok(()));
         assert_eq!(c.quit(), Ok(()));
+        assert_eq!(c.showing_permission(7), Ok(()));
+        assert_eq!(c.answer_permission(7, "always"), Ok(()));
+        assert!(c.answer_permission(7, "maybe").is_err(), "said before it is sent");
         let heard = heard.join().unwrap();
         assert_eq!(heard[0].trim(), r#"{"action":{"action":"show-room","with":4}}"#);
         assert_eq!(heard[1].trim(), r#"{"action":{"action":"close-window","with":3}}"#);
         assert_eq!(heard[2].trim(), r#"{"action":{"action":"quit"}}"#);
+        let said = |i: usize| serde_json::from_str::<Value>(heard[i].trim()).unwrap();
+        assert_eq!(said(3), serde_json::json!({ "showing-permission": 7 }));
+        assert_eq!(said(4), serde_json::json!({ "answer-permission": { "id": 7, "answer": "always" } }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
