@@ -962,6 +962,9 @@ export type Compositor = {
     -- move the pointer ("input") until the shell answers, oldest first:
     -- Stroma's [permissions]; empty elsewhere.
     read permissions: { { id: number, power: string, program: string, path: string, pid: number } },
+    -- A program waiting for a source to share, chosen in Stroma's overview
+    -- (what it takes: monitors, windows); nil when none is.
+    read picking: { app_id: string, monitors: boolean, windows: boolean }?,
     -- compositor:workspaces("DP-1"), every output's without one, in order.
     workspaces: (self: Compositor, output: string?) -> { Workspace },
     -- compositor:active("DP-1") → the workspace shown there.
@@ -980,6 +983,11 @@ export type Compositor = {
     -- compositor:showing_permission(id): the shell shows this question,
     -- so Stroma does not draw its own.
     showing_permission: (self: Compositor, id: number) -> (),
+    -- compositor:showing_pick(): the shell shows what is being chosen to
+    -- share, so Stroma's overview drops its own field.
+    showing_pick: (self: Compositor) -> (),
+    -- compositor:cancel_pick(): nothing is shared, the choice cancelled.
+    cancel_pick: (self: Compositor) -> (),
     -- The workspace delta places down (negative: up) from the one shown on
     -- output (the focused output when nil), focused; past the first or the
     -- last nothing happens.

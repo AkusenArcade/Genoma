@@ -187,6 +187,16 @@ pub struct PermissionAsk {
     pub pid: i64,
 }
 
+/// A program waiting for a source to share, chosen in Stroma's overview.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PickAsk {
+    /// Its app id ("" when the portal gives none).
+    pub app_id: String,
+    /// What it takes: whole monitors (and rooms), windows.
+    pub monitors: bool,
+    pub windows: bool,
+}
+
 pub struct Compositor {
     pub backend: Backend,
     pub workspaces: Signal<Vec<Workspace>>,
@@ -212,6 +222,8 @@ pub struct Compositor {
     pub gaps: Signal<Option<[f64; 4]>>,
     /// Programs' questions open now, oldest first: Stroma's; none elsewhere.
     pub permissions: Signal<Vec<PermissionAsk>>,
+    /// A source being chosen to share in Stroma's overview, or none.
+    pub picking: Signal<Option<PickAsk>>,
     /// Hyprland's windows asking for attention, until they are focused:
     /// its clients do not say, only an event.
     hyprland_urgent: RefCell<Vec<String>>,
@@ -277,6 +289,7 @@ impl Compositor {
             screenshot: Signal::new((0, None)),
             gaps: Signal::new(None),
             permissions: Signal::new(Vec::new()),
+            picking: Signal::new(None),
             hyprland_urgent: RefCell::new(Vec::new()),
             umbriel_outputs: RefCell::new(HashMap::new()),
             umbriel_windows: RefCell::new(Value::Null),
@@ -910,6 +923,12 @@ impl Compositor {
             let current = k.get("current").and_then(Value::as_u64).map(|i| i as usize).filter(|i| *i < layouts.len());
             let name = current.map(|i| layouts[i].clone());
             self.set_keyboard(Keyboard { layouts, current, name });
+        } else if let Some(picking) = event.get("picking") {
+            let flag = |k: &str| picking.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let now = picking.is_object().then(|| PickAsk { app_id: text(picking, "app_id").unwrap_or_default(), monitors: flag("monitors"), windows: flag("windows") });
+            if self.picking.get_untracked().flatten() != now {
+                self.picking.set(now);
+            }
         } else if let Some(asks) = event.get("permissions").and_then(Value::as_array) {
             let list: Vec<PermissionAsk> = asks
                 .iter()
@@ -947,6 +966,17 @@ impl Compositor {
     /// The shell shows this question: Stroma does not draw its own.
     pub fn showing_permission(&self, id: u64) -> Result<(), String> {
         self.stroma_request(serde_json::json!({ "showing-permission": id }))
+    }
+
+    /// The shell shows what is being chosen to share: Stroma's own field
+    /// goes.
+    pub fn showing_pick(&self) -> Result<(), String> {
+        self.stroma_request(Value::from("showing-pick"))
+    }
+
+    /// Nothing is shared: the choice cancelled.
+    pub fn cancel_pick(&self) -> Result<(), String> {
+        self.stroma_request(Value::from("cancel-pick"))
     }
 
     fn stroma_request(&self, request: Value) -> Result<(), String> {
@@ -1495,6 +1525,11 @@ mod tests {
         assert_eq!(asks, vec![PermissionAsk { id: 7, power: "capture".into(), program: "grim".into(), path: "/usr/bin/grim".into(), pid: 99 }]);
         c.line(r#"{"permissions":[]}"#);
         assert!(c.permissions.get_untracked().unwrap().is_empty());
+        // A source being chosen to share, then none.
+        c.line(r#"{"picking":{"app_id":"com.obsproject.Studio","monitors":true,"windows":false}}"#);
+        assert_eq!(c.picking.get_untracked().flatten(), Some(PickAsk { app_id: "com.obsproject.Studio".into(), monitors: true, windows: false }));
+        c.line(r#"{"picking":null}"#);
+        assert_eq!(c.picking.get_untracked().flatten(), None);
     }
 
     #[test]

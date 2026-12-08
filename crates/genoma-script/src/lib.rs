@@ -676,6 +676,19 @@ impl UserData for CompositorRef {
             }
             Ok(list)
         });
+        // compositor.picking → { app_id, monitors, windows } or nil: a
+        // program waiting for a source to share, chosen in Stroma's
+        // overview.
+        fields.add_field_method_get("picking", |lua, this| match this.0.picking.get() {
+            Some(p) => {
+                let t = lua.create_table()?;
+                t.set("app_id", p.app_id)?;
+                t.set("monitors", p.monitors)?;
+                t.set("windows", p.windows)?;
+                Ok(LuaValue::Table(t))
+            }
+            None => Ok(LuaValue::Nil),
+        });
         // compositor.windows → { { id, title, app_id, workspace, output,
         // minimized, pid, floating, urgent }, … }
         fields.add_field_method_get("windows", |lua, this| {
@@ -750,6 +763,11 @@ impl UserData for CompositorRef {
         // compositor:showing_permission(id): the shell shows this question,
         // so Stroma does not draw its own.
         methods.add_method("showing_permission", |_, this, id: u64| this.0.showing_permission(id).map_err(err));
+        // compositor:showing_pick(): the shell shows what is being chosen
+        // to share, so Stroma's overview drops its own field.
+        methods.add_method("showing_pick", |_, this, ()| this.0.showing_pick().map_err(err));
+        // compositor:cancel_pick(): nothing is shared, the choice cancelled.
+        methods.add_method("cancel_pick", |_, this, ()| this.0.cancel_pick().map_err(err));
         // compositor:switch_layout("next" | "prev" | n): n from 1, as in
         // compositor.keyboard.layouts. niri and Hyprland; elsewhere an error.
         methods.add_method("switch_layout", |_, this, to: LuaValue| {

@@ -993,6 +993,14 @@ read permissions: { { id: number, power: string, program: string, path: string, 
 
 Programs waiting to copy the screen (power "capture") or to type and move the pointer ("input") until the shell answers, oldest first: Stroma's [permissions]; empty elsewhere.
 
+### `compositor.picking`
+
+```luau
+read picking: { app_id: string, monitors: boolean, windows: boolean }?
+```
+
+A program waiting for a source to share, chosen in Stroma's overview (what it takes: monitors, windows); nil when none is.
+
 ### `compositor:workspaces`
 
 ```luau
@@ -1058,6 +1066,22 @@ showing_permission: (self: Compositor, id: number) -> ()
 ```
 
 compositor:showing_permission(id): the shell shows this question, so Stroma does not draw its own.
+
+### `compositor:showing_pick`
+
+```luau
+showing_pick: (self: Compositor) -> ()
+```
+
+compositor:showing_pick(): the shell shows what is being chosen to share, so Stroma's overview drops its own field.
+
+### `compositor:cancel_pick`
+
+```luau
+cancel_pick: (self: Compositor) -> ()
+```
+
+compositor:cancel_pick(): nothing is shared, the choice cancelled.
 
 ### `compositor:step_workspace`
 

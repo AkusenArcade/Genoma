@@ -14,6 +14,9 @@ changes what a shell sees.
   `compositor:showing_permission(id)`: Stroma's programs waiting to copy the
   screen or to type and move the pointer, and the shell's answer (once,
   always, deny), read from its event stream.
+- `compositor.picking`, `compositor:showing_pick()` and
+  `compositor:cancel_pick()`: a program waiting for a source to share,
+  chosen in Stroma's overview, for the shell to show and cancel.
 - `tint` in `g.windows_look`: a colour the compositor's own glass takes a
   light hint of (Stroma's scratchpad plate), told over stroma-scene-v1
   version 4 (`glass_tint`).
