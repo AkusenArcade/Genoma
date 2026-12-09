@@ -172,3 +172,58 @@ fn a_turned_list_is_the_upright_picture_turned() {
         assert!(worst <= 1, "turn {turn}: a channel differs by {worst}");
     }
 }
+
+/// A mask read at its own part of another picture, reaching whole at its
+/// `full_at`: a window's frost cut to where its picture is there
+/// (Stroma, a see-through X11 window whose client empties it as it
+/// closes). The mask's four columns hold alphas 0, 32, 64 and 255.
+#[test]
+fn a_mask_is_read_at_its_own_part_and_ramp() {
+    use genoma_render::{Image, Mask, Rect};
+    let fonts = Arc::new(Mutex::new(glyphon::cosmic_text::FontSystem::new_with_locale_and_db("en".into(), Default::default())));
+    let renderer = match Renderer::spawn(None, fonts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("no Vulkan device, skipped: {e}");
+            return;
+        }
+    };
+    let image = |key: u64, pixels: Vec<u8>, width: u32, origin: [f32; 2], mask: Option<Mask>| Image {
+        key,
+        pixels: Arc::new(pixels),
+        width,
+        height: 1,
+        origin,
+        size: [40.0, 10.0],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        radius: 0.0,
+        alpha: 1.0,
+        clip: Rect::NO_CLIP,
+        fade: [0.0; 4],
+        transform: Rect::IDENTITY,
+        filter: Image::NO_FILTER,
+        mask,
+        blend: 0,
+    };
+    let alphas = [0u8, 32, 64, 255];
+    let mask: Vec<u8> = alphas.iter().flat_map(|a| [*a, *a, *a, *a]).collect();
+    let (w, h) = (40u32, 30u32);
+    let mut list = DrawList::default();
+    // The mask's picture, on the GPU once drawn: here, off the target.
+    list.push_image(image(31, mask, 4, [-100.0, -100.0], None));
+    // Its alpha multiplying, over its whole picture.
+    list.push_image(image(32, vec![255; 4], 1, [0.0, 0.0], Some(Mask::of(31))));
+    // Its right half, whole from 0.5.
+    list.push_image(image(33, vec![255; 4], 1, [0.0, 15.0], Some(Mask { key: 31, uv: Some([0.5, 0.0, 1.0, 1.0]), full_at: 0.5 })));
+    let got = renderer.snapshot(w, h, list).expect("drawn");
+    // A texel's centre falls between two pixels (sampled linearly): the
+    // two read together, their unequal neighbours leaning on them a little.
+    let alpha = |x: u32, y: u32| (u32::from(got[((y * w + x - 1) * 4 + 3) as usize]) + u32::from(got[((y * w + x) * 4 + 3) as usize])) / 2;
+    for (k, a) in alphas.iter().enumerate() {
+        let x = 5 + 10 * k as u32;
+        assert!(alpha(x, 5).abs_diff(u32::from(*a)) <= 6, "column {k}: {} for {a}", alpha(x, 5));
+    }
+    // 64 of 255 at a ramp to 0.5: about half; 255: whole.
+    assert!(alpha(10, 20).abs_diff(128) <= 6, "ramped: {}", alpha(10, 20));
+    assert!(alpha(30, 20) >= 253, "whole: {}", alpha(30, 20));
+}

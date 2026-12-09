@@ -24,6 +24,10 @@ struct Quad {
     tint: [f32; 4],
     /// How a client's buffer is decoded (`Colour::rows`): zero for SDR.
     decode: [[f32; 4]; 3],
+    /// The part of the mask's texture over the rectangle (`Mask::uv`).
+    mask_uv: [f32; 4],
+    /// The mask's alpha at which the picture is whole (`Mask::full_at`).
+    mask_full: f32,
 }
 
 pub(crate) const SHADER: &str = r#"
@@ -33,7 +37,8 @@ struct Globals { viewport: vec2<f32>, headroom: f32, srgb: f32 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var smp: sampler;
-// A mask over the same rectangle: its alpha multiplies the picture's. One
+// A mask over the same rectangle: its alpha multiplies the picture's, read
+// at its own part of its texture and reaching whole at its `full_at`. One
 // white texel where there is none.
 @group(2) @binding(0) var mask_image: texture_2d<f32>;
 @group(2) @binding(1) var mask_smp: sampler;
@@ -54,13 +59,16 @@ struct Varyings {
     @location(9) d0: vec4<f32>,
     @location(10) d1: vec4<f32>,
     @location(11) d2: vec4<f32>,
+    // The mask's place on its texture, then its full_at.
+    @location(12) mask: vec3<f32>,
 };
 
 @vertex
 fn vs(@builtin(vertex_index) vertex: u32, @location(0) origin: vec2<f32>, @location(1) size: vec2<f32>, @location(2) alpha: vec4<f32>, @location(3) clip: vec4<f32>,
       @location(4) m0: vec4<f32>, @location(5) m1: vec4<f32>, @location(6) m2: vec4<f32>, @location(7) m3: vec4<f32>,
       @location(8) uv: vec4<f32>, @location(9) grade: vec4<f32>, @location(10) tint: vec4<f32>,
-      @location(11) d0: vec4<f32>, @location(12) d1: vec4<f32>, @location(13) d2: vec4<f32>) -> Varyings {
+      @location(11) d0: vec4<f32>, @location(12) d1: vec4<f32>, @location(13) d2: vec4<f32>,
+      @location(14) mask_uv: vec4<f32>, @location(15) mask_full: f32) -> Varyings {
     let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u));
     let pixel = origin + corner * size;
     // Depth, as the rects have it: w carries the perspective.
@@ -80,6 +88,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @location(0) origin: vec2<f32>, @locat
     out.d0 = d0;
     out.d1 = d1;
     out.d2 = d2;
+    out.mask = vec3<f32>(mix(mask_uv.xy, mask_uv.zw, corner), mask_full);
     return out;
 }
 
@@ -169,7 +178,7 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
     if (in.fade.y > 0.0) {
         cover *= clamp((in.fade.x - p.y) / in.fade.y, 0.0, 1.0);
     }
-    let second = textureSample(mask_image, mask_smp, in.uv);
+    let second = textureSample(mask_image, mask_smp, in.mask.xy);
     var sampled = textureSample(image, smp, in.uv);
     if in.grade.w > 1.5 {
         sampled.a = 1.0;
@@ -188,7 +197,7 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
         let a = c.a * in.alpha * cover;
         return vec4<f32>(rgb * a, a);
     }
-    return c * in.alpha * cover * second.a;
+    return c * in.alpha * cover * clamp(second.a / max(in.mask.z, 1e-4), 0.0, 1.0);
 }
 "#;
 
@@ -357,7 +366,7 @@ impl Pipeline {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4,
                         8 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4, 10 => Float32x4,
-                        11 => Float32x4, 12 => Float32x4, 13 => Float32x4],
+                        11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4, 15 => Float32],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -543,7 +552,7 @@ impl Pipeline {
             let mut resident = RESIDENT.lock().unwrap();
             resident.retain(|key| self.textures.contains_key(key));
         }
-        self.shown.insert(id, images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask)).collect());
+        self.shown.insert(id, images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask.map(|m| m.key))).collect());
         if images.is_empty() {
             return;
         }
@@ -561,7 +570,7 @@ impl Pipeline {
                 log::debug!("image {:#x} not held and sent without pixels: not drawn", image.key);
                 continue;
             }
-            for key in std::iter::once(image.key).chain(image.mask) {
+            for key in std::iter::once(image.key).chain(image.mask.map(|m| m.key)) {
                 if let Some((_, used)) = self.textures.get_mut(&key) {
                     *used = self.uploads;
                 }
@@ -578,8 +587,10 @@ impl Pipeline {
                 filter: [image.filter[0], image.filter[1], image.filter[2], if image.blend == crate::Image::OVERLAY { 1.0 } else if image.blend == crate::Image::OPAQUE { 2.0 } else { 0.0 }],
                 tint: [image.filter[4], image.filter[5], image.filter[6], image.filter[7]],
                 decode: decoding(image.key),
+                mask_uv: image.mask.and_then(|m| m.uv).unwrap_or(image.uv),
+                mask_full: image.mask.map_or(1.0, |m| m.full_at),
             });
-            self.draws.push((image.key, image.mask, image.blend));
+            self.draws.push((image.key, image.mask.map(|m| m.key), image.blend));
         }
         let globals = [viewport[0], viewport[1], canvas[0], canvas[1]];
         if globals != self.last_globals {

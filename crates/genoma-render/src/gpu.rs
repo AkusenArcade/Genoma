@@ -1484,7 +1484,7 @@ fn owned(owner: u32) -> SurfaceId {
 }
 
 fn shown_keys(list: &DrawList) -> std::collections::HashSet<u64> {
-    list.images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask)).chain(list.groups.iter().map(|g| g.key)).collect()
+    list.images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask.map(|m| m.key))).chain(list.groups.iter().map(|g| g.key)).collect()
 }
 
 fn frosts_of(list: &DrawList) -> Vec<FrostAt> {

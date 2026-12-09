@@ -352,10 +352,18 @@ impl Enc<'_> {
         self.out.f4(i.fade);
         self.out.m4(i.transform);
         i.filter.iter().for_each(|x| self.out.f32(*x));
+        // 1: a mask as before 0.1.31 (its texture over the image as the
+        // image's own); 2: with its own part and ramp.
         match i.mask {
-            Some(m) => {
+            Some(m) if m.uv.is_none() && m.full_at == 1.0 => {
                 self.out.u8(1);
-                self.out.u64(m);
+                self.out.u64(m.key);
+            }
+            Some(m) => {
+                self.out.u8(2);
+                self.out.u64(m.key);
+                self.out.f4(m.uv.unwrap_or(i.uv));
+                self.out.f32(m.full_at);
             }
             None => self.out.u8(0),
         }
@@ -764,7 +772,15 @@ impl Dec<'_, '_> {
         for x in &mut filter {
             *x = self.r.f32()?;
         }
-        let mask = if self.r.u8()? == 1 { Some(self.r.u64()?) } else { None };
+        let mask = match self.r.u8()? {
+            1 => Some(crate::Mask::of(self.r.u64()?)),
+            2 => {
+                let key = self.r.u64()?;
+                let (uv, full_at) = (self.r.f4()?, self.r.f32()?);
+                Some(crate::Mask { key, uv: Some(uv), full_at })
+            }
+            _ => None,
+        };
         let blend = self.r.u8()?;
         Ok(Image { key, pixels, width, height, origin, size, uv, radius, alpha, clip, fade, transform, filter, mask, blend })
     }

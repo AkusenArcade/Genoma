@@ -25,6 +25,17 @@ changes what a shell sees.
   common space, and compressed under SDR white (a shoulder from 0.8, as
   Umbriel's) on a screen with no room above it. Client buffers may now be
   `AR30`, `XR30` (red and blue swapped back), `AB4H` and `XB4H`.
+- An image's mask may be another picture read at a part of its own
+  (`Mask::uv`) and reach whole below full alpha (`Mask::full_at`): a
+  compositor cuts a window's frost to where the window's picture is.
+
+### Changed
+
+- **Breaking** (genoma-render): `Image::mask` is an `Option<Mask>`, no
+  longer an `Option<u64>`. `mask: None` stays as it is; write
+  `Some(Mask::of(key))` for `Some(key)` and read `.map(|m| m.key)`. A list
+  on the wire keeps its old form for such a mask, so lists from an older
+  Genoma still decode.
 
 ## 0.1.30 — 2026-12-09
 

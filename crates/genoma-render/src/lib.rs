@@ -116,13 +116,42 @@ pub struct Image {
     /// Saturation, contrast, brightness (1 each changes nothing), then a
     /// tint's red, green, blue and strength (0 none): see [`Image::NO_FILTER`].
     pub filter: [f32; 8],
-    /// Another texture (a group's) laid over the same rectangle whose alpha
-    /// this one's is multiplied by: a mask. `None` draws it whole. With
-    /// [`Image::OVERLAY`], what is under instead.
-    pub mask: Option<u64>,
+    /// Another texture (a group's, or a picture's) laid over the same
+    /// rectangle whose alpha this one's is multiplied by: a mask. `None`
+    /// draws it whole. With [`Image::OVERLAY`], what is under instead.
+    pub mask: Option<Mask>,
     /// How it meets what is under: 0 normal, 1 multiply, 2 screen, 3 add,
     /// 4 overlay (against `mask`, which then holds what is under).
     pub blend: u8,
+}
+
+/// A mask over an image (see [`Image::mask`]): the texture of `key`, the
+/// part of it `uv` says laid over the image's rectangle (`None`: the same
+/// part as the image's own `uv`, for a texture of the image's size), and
+/// the mask's alpha at which the image is whole (`full_at`, 1: the alpha
+/// multiplies; less: a ramp reaching whole there, so a mask only faintly
+/// there still lets the image through all).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mask {
+    pub key: u64,
+    pub uv: Option<[f32; 4]>,
+    pub full_at: f32,
+}
+
+impl Mask {
+    /// The texture of `key`, over the image as its own picture is: its
+    /// alpha multiplying.
+    pub fn of(key: u64) -> Mask {
+        Mask { key, uv: None, full_at: 1.0 }
+    }
+}
+
+impl std::hash::Hash for Mask {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.key.hash(h);
+        self.uv.map(|u| u.map(f32::to_bits)).hash(h);
+        self.full_at.to_bits().hash(h);
+    }
 }
 
 impl Image {
@@ -1089,7 +1118,9 @@ impl DrawList {
             quad(&mut i.clip);
             pair(&mut i.fade, 0);
             i.key = key(i.key);
-            i.mask = i.mask.map(key);
+            if let Some(m) = &mut i.mask {
+                m.key = key(m.key);
+            }
             if i.transform != Rect::IDENTITY {
                 scaled_matrix(&mut i.transform, s);
             }
@@ -1805,13 +1836,13 @@ mod tests {
     fn a_grown_group_is_named_anew_where_it_is_shown() {
         let mut list = super::DrawList::default();
         list.groups.push(super::Group { key: 7, list: super::DrawList::default(), bounds: [10.0, 10.0, 31.0, 21.0], sigma: 4.0, passes: Vec::new(), live: true });
-        list.push_image(super::Image { key: 7, mask: Some(7), ..image(10.0) });
+        list.push_image(super::Image { key: 7, mask: Some(super::Mask::of(7)), ..image(10.0) });
         list.push_image(super::Image { key: 9, ..image(40.0) });
         let grown = list.scaled(1.5);
         let g = &grown.groups[0];
         assert_ne!(g.key, 7);
         assert_eq!((g.bounds, g.sigma), ([15.0, 15.0, 47.0, 32.0], 6.0));
-        assert_eq!((grown.images[0].key, grown.images[0].mask), (g.key, Some(g.key)));
+        assert_eq!((grown.images[0].key, grown.images[0].mask.map(|m| m.key)), (g.key, Some(g.key)));
         assert_eq!(grown.images[1].key, 9);
         // At scale 1 nothing changes, keys least of all.
         assert_eq!(list_key(&super::DrawList::default().scaled(1.0)), list_key(&super::DrawList::default()));

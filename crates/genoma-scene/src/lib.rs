@@ -4064,7 +4064,7 @@ fn blended(mut own: DrawList, blend: u8, alpha: f32, out: &mut Out) {
         fade: out.fade_of(),
         transform: Rect::IDENTITY,
         filter: genoma_render::Image::NO_FILTER,
-        mask: under,
+        mask: under.map(genoma_render::Mask::of),
         blend,
     });
 }
@@ -4369,7 +4369,7 @@ fn masked(mut own: DrawList, mut mask: DrawList, out: &mut Out) {
         fade: out.fade_of(),
         transform: Rect::IDENTITY,
         filter: genoma_render::Image::NO_FILTER,
-        mask: Some(mask_key),
+        mask: Some(genoma_render::Mask::of(mask_key)),
         blend: 0,
     });
 }
@@ -6307,7 +6307,7 @@ mod tests {
         assert_eq!((list.groups[0].list.rects.len(), list.groups[1].list.rects.len()), (1, 1));
         assert_eq!(list.groups[0].bounds, list.groups[1].bounds, "one rectangle for both");
         assert_eq!(list.images.len(), 1);
-        assert_eq!((list.images[0].key, list.images[0].mask), (list.groups[0].key, Some(list.groups[1].key)));
+        assert_eq!((list.images[0].key, list.images[0].mask.map(|m| m.key)), (list.groups[0].key, Some(list.groups[1].key)));
         // Its mask gone, the card is drawn as before.
         scene.set(hole, Prop::Mask, Value::Bool(false), None).unwrap();
         let plain = scene.draw_list(1.0);
@@ -6339,7 +6339,7 @@ mod tests {
         assert_eq!(list.rects.len(), 1, "the card drawn as it is, its child in a group");
         assert_eq!(list.groups.len(), 2);
         assert_eq!(list.groups[1].list.rects[0].radius, 6.0, "the mask is the card's shape");
-        assert_eq!(list.images[0].mask, Some(list.groups[1].key));
+        assert_eq!(list.images[0].mask.map(|m| m.key), Some(list.groups[1].key));
         // Kept off the corners, it is drawn as it is.
         scene.set(card, Prop::Padding, Value::Number(8.0), None).unwrap();
         scene.set(inside, Prop::Width, Value::Number(24.0), None).unwrap();
@@ -6641,7 +6641,7 @@ mod tests {
         assert_eq!(list.groups.len(), 2, "what is under, and the node");
         let image = &list.images[0];
         assert_eq!(image.blend, genoma_render::Image::OVERLAY);
-        assert_eq!(image.mask, Some(list.groups[0].key));
+        assert_eq!(image.mask.map(|m| m.key), Some(list.groups[0].key));
         scene.set(top, Prop::Blend, Value::Text("normal".into()), None).unwrap();
         assert!(scene.draw_list(1.0).groups.is_empty());
     }

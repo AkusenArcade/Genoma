@@ -64,6 +64,25 @@ fn list(fonts: &Fonts) -> DrawList {
         mask: None,
         blend: 0,
     });
+    // Again, masked by itself at a part of it and a ramp (its pixels sent
+    // once still).
+    l.push_image(Image {
+        key: 77,
+        pixels: Arc::new(vec![255; 4 * 4 * 4]),
+        width: 4,
+        height: 4,
+        origin: [70.0, 50.0],
+        size: [16.0, 16.0],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        radius: 0.0,
+        alpha: 1.0,
+        clip: Rect::NO_CLIP,
+        fade: [0.0; 4],
+        transform: Rect::IDENTITY,
+        filter: Image::NO_FILTER,
+        mask: Some(genoma_render::Mask { key: 77, uv: Some([0.25, 0.0, 0.75, 1.0]), full_at: 0.5 }),
+        blend: 0,
+    });
     l.push_shader(Shader {
         source: Arc::new("@fragment fn main() {}".into()),
         key: 5,
@@ -97,6 +116,7 @@ fn a_list_comes_back_the_same() {
     let back = d.decode(&bytes).unwrap();
     let (again, _) = Encoder::default().encode(&back);
     assert_eq!(bytes, again);
+    assert_eq!(back.images[1].mask, original.images[1].mask);
     assert_eq!(back.layers().count(), original.layers().count());
     // The text was shaped again into the same lines.
     let lines = |l: &DrawList| l.texts[0].buffer.layout_runs().map(|r| (r.glyphs.len(), r.line_w.round() as i32)).collect::<Vec<_>>();
