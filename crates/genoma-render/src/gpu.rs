@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ffi::c_void, ptr::NonNull};
 
-use crate::{external, Damage, DrawList, Error, Fonts, Layer, SurfaceId, blur, image, particles, path, raw_handles, rect, shader};
+use crate::{external, Damage, DrawList, Encoding, Error, Fonts, Layer, SurfaceId, blur, encode, image, particles, path, raw_handles, rect, shader};
 
 pub(crate) struct Gpu {
     instance: wgpu::Instance,
@@ -15,7 +15,7 @@ pub(crate) struct Gpu {
     images: Option<image::Pipeline>,
     particles: Option<particles::Pipeline>,
     shaders: Option<shader::Pipeline>,
-    clear: Option<Clear>,
+    clear: HashMap<wgpu::TextureFormat, Clear>,
     blur: Option<blur::Pipeline>,
     text: Option<Text>,
     targets: HashMap<SurfaceId, Target>,
@@ -65,18 +65,24 @@ pub(crate) struct Gpu {
     /// Buffers of somebody else's drawn into again and again (`keep_target`),
     /// and whose they are: a screen's few buffers are one owner's.
     kept_targets: HashMap<u64, (wgpu::Texture, SurfaceId)>,
+    /// How each owner's buffers are encoded (`Renderer::encode`): absent,
+    /// as drawn.
+    encodings: HashMap<SurfaceId, Encoding>,
+    encode: Option<encode::Encode>,
+    /// An HDR screen on its side: its frame turned in half floats before
+    /// it is encoded.
+    turned_canvas: HashMap<SurfaceId, (wgpu::Texture, wgpu::TextureView)>,
     /// VK_KHR_external_semaphore_fd's functions, where the device has it.
     sync_fd: Option<(ash::Device, ash::khr::external_semaphore_fd::Device)>,
     /// Semaphores whose frame the GPU has finished: destroyed at the next.
     spent: std::sync::Arc<std::sync::Mutex<Vec<ash::vk::Semaphore>>>,
 }
 
-/// Glyphon's pieces, made once the surface format is known.
+/// Glyphon's pieces: an atlas for each format drawn in.
 struct Text {
-    atlas: glyphon::TextAtlas,
-    /// One per layer that has text, kept between frames: each draws only
-    /// its own layer's.
-    renderers: Vec<glyphon::TextRenderer>,
+    /// Each format's atlas, and its renderers: one per layer that has
+    /// text, kept between frames, each drawing only its own layer's.
+    atlases: HashMap<wgpu::TextureFormat, (glyphon::TextAtlas, Vec<glyphon::TextRenderer>)>,
     swash: glyphon::SwashCache,
     cache: glyphon::Cache,
 }
@@ -244,7 +250,7 @@ impl Gpu {
             images: None,
             particles: None,
             shaders: None,
-            clear: None,
+            clear: HashMap::new(),
             blur: None,
             text: None,
             targets: HashMap::new(),
@@ -267,6 +273,9 @@ impl Gpu {
             externals: Default::default(),
             into_canvas: HashMap::new(),
             kept_targets: HashMap::new(),
+            encodings: HashMap::new(),
+            encode: None,
+            turned_canvas: HashMap::new(),
             sync_fd,
             spent: Default::default(),
         })
@@ -324,9 +333,27 @@ impl Gpu {
         let Some((_, id)) = self.kept_targets.remove(&key) else { return };
         if !self.kept_targets.values().any(|(_, o)| *o == id) {
             self.into_canvas.remove(&id);
+            self.turned_canvas.remove(&id);
             self.chains.remove(&id);
             self.let_go(id, std::collections::HashSet::new());
         }
+    }
+
+    /// `owner`'s buffers encoded as `encoding` from its next frame.
+    pub(crate) fn set_encoding(&mut self, owner: u32, encoding: Encoding) {
+        let id = owned(owner);
+        match encoding {
+            Encoding::Sdr => {
+                self.encodings.remove(&id);
+                if let Some(e) = &mut self.encode {
+                    e.forget(id);
+                }
+            }
+            e => {
+                self.encodings.insert(id, e);
+            }
+        }
+        self.turned_canvas.remove(&id);
     }
 
     /// `list` drawn into the target kept under `key`, and waited for here,
@@ -365,10 +392,12 @@ impl Gpu {
         let target = [texture.width(), texture.height()];
         // Composed upright: drawn so in the canvas, turned onto the buffer.
         let [width, height] = crate::upright(list.turn, target);
-        let format = texture.format();
+        // An HDR screen's frame is drawn in half floats, then encoded.
+        let encoding = self.encodings.get(&id).copied().unwrap_or(Encoding::Sdr);
+        let format = encoding.canvas().unwrap_or(texture.format());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.draw_groups(id, format, list, &mut encoder);
-        let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
+        let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         // Drawn in a canvas, as a surface with glass is: its frosts are made
@@ -391,7 +420,32 @@ impl Gpu {
         let (_, _, canvas, view) = self.into_canvas.get(&id).cloned().expect("made");
         let frosts = frosts_of(list);
         self.render(&mut encoder, &view, format, id, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
-        if list.turn == 0 {
+        if encoding.canvas().is_some() {
+            let from = if list.turn == 0 {
+                view
+            } else {
+                if self.turned_canvas.get(&id).is_none_or(|(t, _)| [t.width(), t.height()] != target) {
+                    let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("turned canvas"),
+                        size: wgpu::Extent3d { width: target[0], height: target[1], depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    });
+                    let v = t.create_view(&Default::default());
+                    self.turned_canvas.insert(id, (t, v));
+                }
+                let turned = self.turned_canvas[&id].1.clone();
+                self.draw_turned(&mut encoder, &view, [width, height], id, list.turn, &turned, target, format, &mut viewport);
+                turned
+            };
+            let out = texture.create_view(&Default::default());
+            let encode = self.encode.get_or_insert_with(|| encode::Encode::new(&self.device));
+            encode.pass(&self.device, &self.queue, &mut encoder, id, encoding, &from, &out, texture.format());
+        } else if list.turn == 0 {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         } else {
             let out = texture.create_view(&Default::default());
@@ -741,7 +795,7 @@ impl Gpu {
             .viewport
             .take()
             .unwrap_or_else(|| {
-                let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
+                let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
                 glyphon::Viewport::new(&self.device, cache)
             });
         viewport.update(&self.queue, glyphon::Resolution { width, height });
@@ -790,7 +844,9 @@ impl Gpu {
             self.queue.present(frame);
         }
         if let Some(text) = &mut self.text {
-            text.atlas.trim();
+            for (atlas, _) in text.atlases.values_mut() {
+                atlas.trim();
+            }
         }
         let target = self.targets.get_mut(&id).expect("target");
         target.viewport = Some(viewport);
@@ -833,7 +889,7 @@ impl Gpu {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.draw_groups(SNAPSHOT, format, list, &mut encoder);
-        let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
+        let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         let frosts = frosts_of(list);
@@ -897,6 +953,62 @@ impl Gpu {
         Ok(out)
     }
 
+    /// `list` drawn as a screen in `encoding` would be, into a 10-bit
+    /// texture (RGB10A2, red in the lowest bits), and its words read back.
+    pub(crate) fn snapshot_encoded(&mut self, width: u32, height: u32, list: &DrawList, encoding: Encoding) -> Result<Vec<u32>, String> {
+        // An owner of its own, let go of afterwards.
+        const OWNER: u32 = 0x00ff_fffe;
+        let id = owned(OWNER);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("encoded snapshot"),
+            size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgb10a2Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.set_encoding(OWNER, encoding);
+        let drawn = self.record_into_texture(&texture, id, list, false);
+        self.set_encoding(OWNER, Encoding::Sdr);
+        self.into_canvas.remove(&id);
+        self.chains.remove(&id);
+        self.let_go(id, std::collections::HashSet::new());
+        drawn?;
+        let (width, height) = (texture.width(), texture.height());
+        let row = width * 4;
+        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("encoded snapshot"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) } },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.submit(encoder);
+        let (done, waited) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = done.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        waited.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let mapped = buffer.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            let start = (y * padded) as usize;
+            out.extend(mapped[start..start + row as usize].chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
+        }
+        drop(mapped);
+        buffer.unmap();
+        Ok(out)
+    }
+
     /// An upright picture (`from`, `upright` large) drawn turned by `turn`
     /// onto `to`, `size` large: a screen on its side. Pixel for pixel, as a
     /// quarter turn takes texel centres to pixel centres.
@@ -939,7 +1051,6 @@ impl Gpu {
     }
 
     fn draw_groups(&mut self, id: SurfaceId, format: wgpu::TextureFormat, list: &DrawList, encoder: &mut wgpu::CommandEncoder) {
-        self.pipeline_format.get_or_insert(format);
         // Frosted glass is read from the surface as it is drawn (`render`).
         for group in list.groups.iter().filter(|g| !g.live) {
             if self.images.as_ref().is_some_and(|i| i.has(group.key)) || self.shaders.as_ref().is_some_and(|s| s.has_backdrop(group.key)) {
@@ -957,7 +1068,7 @@ impl Gpu {
                 self.group_viewports.push(None);
             }
             let mut viewport = self.group_viewports[slot].take().unwrap_or_else(|| {
-                let cache = &self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format)).cache;
+                let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
                 glyphon::Viewport::new(&self.device, cache)
             });
             viewport.update(&self.queue, glyphon::Resolution { width: size[0], height: size[1] });
@@ -969,6 +1080,7 @@ impl Gpu {
             // Unblurred, what is under a node for a shader to read.
             let done = if group.sigma > 0.0 {
                 let blur = self.blur.get_or_insert_with(|| blur::Pipeline::new(&self.device, format));
+                blur.choose(&self.device, format);
                 blur.blur(&self.device, encoder, &mut self.pool, sheet, group.sigma)
             } else {
                 sheet
@@ -1001,7 +1113,8 @@ impl Gpu {
         }
         let size = stage.size;
         let shaders = self.shaders.get_or_insert_with(|| shader::Pipeline::new(&self.device, format));
-        let clear = self.clear.get_or_insert_with(|| Clear::new(&self.device, format));
+        shaders.choose(&self.device, format);
+        let clear = self.clear.entry(format).or_insert_with(|| Clear::new(&self.device, format));
         for (i, pass) in group.passes.iter().enumerate() {
             // The picture this pass reads, named only while it draws, with
             // what it drew last time beside it when it reads that.
@@ -1068,9 +1181,11 @@ impl Gpu {
         glass: Option<(&wgpu::Texture, &[FrostAt])>,
     ) {
         let [width, height] = size;
-        // The pipelines are made for the first format drawn in: what a
-        // snapshot or a new target must take.
-        self.pipeline_format.get_or_insert(format);
+        // The first 8-bit format drawn in: what a snapshot or a new target
+        // takes (an HDR screen's half floats are never one).
+        if format != wgpu::TextureFormat::Rgba16Float {
+            self.pipeline_format.get_or_insert(format);
+        }
         // Frosted glass to make in this frame: each read from `view`'s
         // texture once the layers under its image are drawn. One outside the
         // redrawn area keeps its frost.
@@ -1081,8 +1196,9 @@ impl Gpu {
         if let Some((_, frosts)) = glass {
             let layers: Vec<(Layer, Layer)> = list.layers().collect();
             let blur = self.blur.get_or_insert_with(|| blur::Pipeline::new(&self.device, format));
+            blur.choose(&self.device, format);
             let chain = self.chains.entry(id).or_insert_with(|| blur::Chain::new(blur, &self.device, [width, height]));
-            if chain.size != [width, height] {
+            if chain.size != [width, height] || chain.format != format {
                 *chain = blur::Chain::new(blur, &self.device, [width, height]);
             }
             let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
@@ -1120,10 +1236,13 @@ impl Gpu {
         }
         let shown: &[crate::Image] = patched.as_deref().unwrap_or(&list.images);
         let shapes = self.rects.get_or_insert_with(|| rect::Pipeline::new(&self.device, format));
+        shapes.choose(&self.device, format);
         shapes.upload(&self.device, &self.queue, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.rects, &list.fields);
         let paths = self.paths.get_or_insert_with(|| path::Pipeline::new(&self.device, format));
+        paths.choose(&self.device, format);
         paths.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.paths);
         let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
+        images.choose(&self.device, format);
         for i in &list.images {
             if !images.has(i.key)
                 && let Some(view) = self.externals.view(i.key)
@@ -1133,6 +1252,7 @@ impl Gpu {
         }
         images.upload(id, &self.device, &self.queue, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], shown);
         let shaders = self.shaders.get_or_insert_with(|| shader::Pipeline::new(&self.device, format));
+        shaders.choose(&self.device, format);
         shaders.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.shaders);
         // Shader nodes' simulations step before anything is drawn.
         shaders.simulate(encoder);
@@ -1143,13 +1263,14 @@ impl Gpu {
             }
         }
         let particles = self.particles.get_or_insert_with(|| particles::Pipeline::new(&self.device, format, images.texture_layout()));
+        particles.choose(&self.device, format);
         particles.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.emitters);
         // Simulated particles stepped to this frame's time before they are
         // drawn.
         particles.simulate(encoder);
-        let clear = self.clear.get_or_insert_with(|| Clear::new(&self.device, format));
+        let clear = self.clear.entry(format).or_insert_with(|| Clear::new(&self.device, format));
 
-        let text = self.text.get_or_insert_with(|| Text::new(&self.device, &self.queue, format));
+        let (atlas, renderers, swash) = self.text.get_or_insert_with(|| Text::new(&self.device)).of(&self.device, &self.queue, format);
         let layers: Vec<(Layer, Layer)> = list.layers().collect();
         let mut fonts = self.fonts.lock().unwrap();
         // Renderers of their own in this frame, after the ones its other
@@ -1163,15 +1284,17 @@ impl Gpu {
                 continue;
             }
             text_at[l] = Some(used);
-            if text.renderers.len() <= used {
-                text.renderers.push(glyphon::TextRenderer::new(
-                    &mut text.atlas,
+            // Another format's drawings may have taken more renderers this
+            // frame than this format has made.
+            while renderers.len() <= used {
+                renderers.push(glyphon::TextRenderer::new(
+                    atlas,
                     &self.device,
                     wgpu::MultisampleState::default(),
                     None,
                 ));
             }
-            let renderer = &mut text.renderers[used];
+            let renderer = &mut renderers[used];
             used += 1;
             let areas = texts.iter().map(|t| glyphon::TextArea {
                 buffer: &t.buffer,
@@ -1196,10 +1319,10 @@ impl Gpu {
                 &self.device,
                 &self.queue,
                 &mut fonts,
-                &mut text.atlas,
+                atlas,
                 viewport,
                 areas,
-                &mut text.swash,
+                swash,
             ) {
                 log::warn!("text: {e}");
             }
@@ -1298,7 +1421,7 @@ impl Gpu {
                     shaders.draw(&mut pass, from.shaders..to.shaders);
                     particles.draw(&mut pass, from.emitters..to.emitters, images);
                     if let Some(t) = text_at[l]
-                        && let Err(e) = text.renderers[t].render(&text.atlas, viewport, &mut pass)
+                        && let Err(e) = renderers[t].render(atlas, viewport, &mut pass)
                     {
                         log::warn!("text: {e}");
                     }
@@ -1399,11 +1522,16 @@ const CANVAS_STREAK: u32 = 20;
 const CANVAS_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Text {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Text {
-        let cache = glyphon::Cache::new(device);
+    fn new(device: &wgpu::Device) -> Text {
+        Text { atlases: HashMap::new(), swash: glyphon::SwashCache::new(), cache: glyphon::Cache::new(device) }
+    }
+
+    /// `format`'s atlas and renderers, made the first time.
+    fn of(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> (&mut glyphon::TextAtlas, &mut Vec<glyphon::TextRenderer>, &mut glyphon::SwashCache) {
+        let cache = &self.cache;
         // Web: sRGB-encoded colours in a linear target, as the rects.
-        let atlas = glyphon::TextAtlas::with_color_mode(device, queue, &cache, format, glyphon::ColorMode::Web);
-        Text { atlas, renderers: Vec::new(), swash: glyphon::SwashCache::new(), cache }
+        let (atlas, renderers) = self.atlases.entry(format).or_insert_with(|| (glyphon::TextAtlas::with_color_mode(device, queue, cache, format, glyphon::ColorMode::Web), Vec::new()));
+        (atlas, renderers, &mut self.swash)
     }
 }
 

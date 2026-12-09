@@ -6,6 +6,19 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `Renderer::encode(owner, Encoding)` (genoma-render): a compositor's
+  screen in HDR. Its frame is drawn in half floats as an SDR screen's is,
+  then written into its 10-bit buffers (`AB30`, `XB30`) as PQ over
+  BT.2020, SDR white at the luminance asked, SDR content decoded with
+  gamma 2.2 or the piecewise sRGB curve. `Renderer::snapshot_encoded` reads
+  such a frame back, one 10-bit word a pixel; `pq` is the curve.
+- Every drawing's pipelines are made for each format drawn in, so one
+  renderer draws an HDR screen beside an SDR one.
+
 ## 0.1.30 — 2026-12-09
 
 ### Added

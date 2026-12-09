@@ -2,6 +2,7 @@
 //! lit border, both from one distance field, every instance in one draw call.
 
 use bytemuck::{Pod, Zeroable};
+use crate::formats::ByFormat;
 
 /// One rounded rectangle, in physical pixels of its target.
 ///
@@ -145,8 +146,10 @@ struct Globals {
 }
 
 pub(crate) struct Pipeline {
-    pipeline: wgpu::RenderPipeline,
-    cutter: wgpu::RenderPipeline,
+    /// Plain and cutting, by format.
+    pipelines: ByFormat<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     runs: Vec<(bool, std::ops::Range<u32>)>,
     layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
@@ -731,56 +734,13 @@ impl Pipeline {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let make = |blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rect"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<GpuRect>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
-                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                        6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
-                        10 => Float32x4, 11 => Float32x4, 14 => Float32x4, 12 => Float32x4, 13 => Float32x4,
-                    ],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(blend),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let pipeline = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        // Destination-out: what is drawn is the shape's coverage taken away.
-        let erase = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let cutter = make(wgpu::BlendState { color: erase, alpha: erase });
+        let pipelines = ByFormat::new(format, Self::make(device, &module, &pipeline_layout, format));
         let capacity = 16;
         let instances = Self::instance_buffer(device, capacity);
         Pipeline {
-            pipeline,
-            cutter,
+            pipelines,
+            module,
+            pipeline_layout,
             runs: Vec::new(),
             layout,
             globals,
@@ -806,6 +766,62 @@ impl Pipeline {
             matrices: Vec::new(),
             gpu_rects: Vec::new(),
         }
+    }
+
+    /// The plain and the cutting pipeline, for `format`.
+    fn make(device: &wgpu::Device, module: &wgpu::ShaderModule, pipeline_layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        let make = |blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rect"),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<GpuRect>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
+                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                        6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
+                        10 => Float32x4, 11 => Float32x4, 14 => Float32x4, 12 => Float32x4, 13 => Float32x4,
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let pipeline = make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        // Destination-out: what is drawn is the shape's coverage taken away.
+        let erase = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let cutter = make(wgpu::BlendState { color: erase, alpha: erase });
+        (pipeline, cutter)
+    }
+
+    /// Drawn in `format` from now on.
+    pub(crate) fn choose(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let (module, layout) = (&self.module, &self.pipeline_layout);
+        self.pipelines.choose(format, |f| Self::make(device, module, layout, f));
     }
 
     fn transform_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -1041,7 +1057,8 @@ impl Pipeline {
             if range.is_empty() {
                 continue;
             }
-            pass.set_pipeline(if *cut { &self.cutter } else { &self.pipeline });
+            let (plain, cutter) = self.pipelines.get();
+            pass.set_pipeline(if *cut { cutter } else { plain });
             pass.draw(0..4, range);
         }
     }

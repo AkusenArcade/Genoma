@@ -13,6 +13,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
+use crate::formats::ByFormat;
 use lyon_tessellation::{BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers, path::Path as Outline};
 
 pub use lyon_tessellation::path;
@@ -567,7 +568,9 @@ struct GpuMesh {
 }
 
 pub(crate) struct Pipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: ByFormat<wgpu::RenderPipeline>,
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
     globals: wgpu::Buffer,
     globals_layout: wgpu::BindGroupLayout,
     globals_group: wgpu::BindGroup,
@@ -619,11 +622,31 @@ impl Pipeline {
             bind_group_layouts: &[Some(&globals_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = ByFormat::new(format, Self::make(device, &module, &layout, format));
+        Pipeline {
+            pipeline,
+            module,
+            layout,
+            globals,
+            globals_layout,
+            globals_group,
+            paints,
+            paint_capacity: 4,
+            last_viewport: [0.0; 2],
+            instances: Self::instance_buffer(device, 16),
+            capacity: 16,
+            meshes: HashMap::new(),
+            keys: Vec::new(),
+            uploads: 0,
+        }
+    }
+
+    fn make(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("path"),
-            layout: Some(&layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &module,
+                module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[
@@ -641,7 +664,7 @@ impl Pipeline {
                 ],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &module,
+                module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -655,21 +678,13 @@ impl Pipeline {
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
-        });
-        Pipeline {
-            pipeline,
-            globals,
-            globals_layout,
-            globals_group,
-            paints,
-            paint_capacity: 4,
-            last_viewport: [0.0; 2],
-            instances: Self::instance_buffer(device, 16),
-            capacity: 16,
-            meshes: HashMap::new(),
-            keys: Vec::new(),
-            uploads: 0,
-        }
+        })
+    }
+
+    /// Drawn in `format` from now on.
+    pub(crate) fn choose(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let (module, layout) = (&self.module, &self.layout);
+        self.pipeline.choose(format, |f| Self::make(device, module, layout, f));
     }
 
     fn paint_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -774,7 +789,7 @@ impl Pipeline {
         if only.is_empty() || self.keys.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get());
         pass.set_bind_group(0, &self.globals_group, &[]);
         pass.set_vertex_buffer(1, self.instances.slice(..));
         for i in only {

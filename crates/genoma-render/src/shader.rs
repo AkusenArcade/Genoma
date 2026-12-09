@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
+use crate::formats::ByFormat;
 
 /// One shader node, as the main thread describes it.
 #[derive(Clone)]
@@ -322,8 +323,9 @@ pub(crate) struct Pipeline {
     format: wgpu::TextureFormat,
     layout: wgpu::PipelineLayout,
     group_layout: wgpu::BindGroupLayout,
-    /// Each source's pipeline, or none when it would not compile.
-    pipelines: HashMap<u64, (Option<wgpu::RenderPipeline>, u64)>,
+    /// Each source's pipeline in each format drawn in, or none when it
+    /// would not compile; and the upload that last drew it.
+    pipelines: HashMap<u64, (HashMap<wgpu::TextureFormat, Option<wgpu::RenderPipeline>>, u64)>,
     uploads: u64,
     uniforms: wgpu::Buffer,
     group: wgpu::BindGroup,
@@ -348,7 +350,8 @@ pub(crate) struct Pipeline {
     sims: crate::sim::Sims,
     draw_sims: Vec<Option<(u64, u32)>>,
     /// Agents drawn as dots stretched along their velocity.
-    agents: wgpu::RenderPipeline,
+    agents: ByFormat<wgpu::RenderPipeline>,
+    agents_module: wgpu::ShaderModule,
 }
 
 /// The agents' module, as compiled.
@@ -499,26 +502,7 @@ impl Pipeline {
             label: Some("shader agents"),
             source: wgpu::ShaderSource::Wgsl(agents_source().into()),
         });
-        let agents = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shader agents"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &agents_module, entry_point: Some("genoma_agent_vs"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState {
-                module: &agents_module,
-                entry_point: Some("genoma_agent_fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let agents = ByFormat::new(format, Self::make_agents(device, &agents_module, &layout, format));
         let capacity = 4;
         let (uniforms, group) = Self::buffer(device, &group_layout, capacity);
         Pipeline {
@@ -541,6 +525,7 @@ impl Pipeline {
             sims,
             draw_sims: Vec::new(),
             agents,
+            agents_module,
         }
     }
 
@@ -620,6 +605,37 @@ impl Pipeline {
         (buffer, group)
     }
 
+    fn make_agents(device: &wgpu::Device, agents_module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shader agents"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState { module: agents_module, entry_point: Some("genoma_agent_vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: agents_module,
+                entry_point: Some("genoma_agent_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Drawn in `format` from now on: each shader is compiled for it when
+    /// it is next uploaded.
+    pub(crate) fn choose(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let (module, layout) = (&self.agents_module, &self.layout);
+        self.agents.choose(format, |f| Self::make_agents(device, module, layout, f));
+        self.format = format;
+    }
+
     /// The source's pipeline, compiled under an error scope: a mistake in the
     /// interface's WGSL is reported, never a panic of the device.
     fn compile(&self, device: &wgpu::Device, source: &str) -> Option<wgpu::RenderPipeline> {
@@ -696,11 +712,11 @@ impl Pipeline {
         }
         let mut bytes = vec![0u8; shaders.len() * STRIDE as usize];
         for (i, s) in shaders.iter().enumerate() {
-            if !self.pipelines.contains_key(&s.key) {
+            if !self.pipelines.get(&s.key).is_some_and(|(made, _)| made.contains_key(&self.format)) {
                 let compiling = std::time::Instant::now();
                 let pipeline = self.compile(device, &s.source);
                 log::debug!("shader {:x}: compiled in {} ms (upload {})", s.key, compiling.elapsed().as_millis(), self.uploads);
-                self.pipelines.insert(s.key, (pipeline, 0));
+                self.pipelines.entry(s.key).or_insert_with(|| (HashMap::new(), 0)).0.insert(self.format, pipeline);
             }
             let entry = self.pipelines.get_mut(&s.key).expect("inserted above");
             entry.1 = self.uploads;
@@ -765,7 +781,7 @@ impl Pipeline {
             if !only.contains(&i) {
                 continue;
             }
-            let Some((Some(pipeline), _)) = self.pipelines.get(key) else { continue };
+            let Some(Some(pipeline)) = self.pipelines.get(key).and_then(|(made, _)| made.get(&self.format)) else { continue };
             let sim = self.draw_sims.get(i).copied().flatten();
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.group, &[(i as u64 * STRIDE) as u32]);
@@ -777,7 +793,7 @@ impl Pipeline {
             if let Some((_, agents)) = sim
                 && agents > 0
             {
-                pass.set_pipeline(&self.agents);
+                pass.set_pipeline(self.agents.get());
                 pass.draw(0..4, 0..agents);
             }
         }

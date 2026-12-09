@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use crate::SurfaceId;
 
 use bytemuck::{Pod, Zeroable};
+use crate::formats::ByFormat;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -133,8 +134,11 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
 "#;
 
 pub(crate) struct Pipeline {
-    /// Normal, multiply, screen, add (see [`crate::Image::blend`]).
-    pipelines: [wgpu::RenderPipeline; 4],
+    /// Normal, multiply, screen, add (see [`crate::Image::blend`]), by
+    /// format.
+    pipelines: ByFormat<[wgpu::RenderPipeline; 4]>,
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
@@ -222,53 +226,7 @@ impl Pipeline {
             bind_group_layouts: &[Some(&globals_layout), Some(&texture_layout), Some(&texture_layout)],
             ..Default::default()
         });
-        let make = |blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("image"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Quad>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4,
-                        8 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4, 10 => Float32x4],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(blend),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        // What a node's `blend` asks, premultiplied: normal (and overlay,
-        // which the shader works out against what is under), multiply,
-        // screen, add.
-        let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-        let colour = |src_factor, dst_factor| wgpu::BlendState {
-            color: wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add },
-            alpha: over,
-        };
-        let pipelines = [
-            make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            make(colour(wgpu::BlendFactor::Dst, wgpu::BlendFactor::OneMinusSrcAlpha)),
-            make(colour(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrc)),
-            make(colour(wgpu::BlendFactor::One, wgpu::BlendFactor::One)),
-        ];
+        let pipelines = ByFormat::new(format, Self::make(device, &module, &layout, format));
         // Linear: an icon placed on whole physical pixels samples its own
         // texels exactly; linear only matters for the half-pixel case.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -306,6 +264,8 @@ impl Pipeline {
         });
         Pipeline {
             pipelines,
+            module,
+            layout,
             globals,
             globals_group,
             texture_layout,
@@ -322,6 +282,63 @@ impl Pipeline {
             last_viewport: [0.0; 2],
             last_quads: Vec::new(),
         }
+    }
+
+    /// The four blends' pipelines, for `format`.
+    fn make(device: &wgpu::Device, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> [wgpu::RenderPipeline; 4] {
+        let make = |blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("image"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Quad>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4,
+                        8 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4, 10 => Float32x4],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // What a node's `blend` asks, premultiplied: normal (and overlay,
+        // which the shader works out against what is under), multiply,
+        // screen, add.
+        let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+        let colour = |src_factor, dst_factor| wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add },
+            alpha: over,
+        };
+        [
+            make(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            make(colour(wgpu::BlendFactor::Dst, wgpu::BlendFactor::OneMinusSrcAlpha)),
+            make(colour(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrc)),
+            make(colour(wgpu::BlendFactor::One, wgpu::BlendFactor::One)),
+        ]
+    }
+
+    /// Drawn in `format` from now on.
+    pub(crate) fn choose(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let (module, layout) = (&self.module, &self.layout);
+        self.pipelines.choose(format, |f| Self::make(device, module, layout, f));
     }
 
     fn quad_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -528,7 +545,7 @@ impl Pipeline {
                 _ => 0,
             };
             if wanted != current {
-                pass.set_pipeline(&self.pipelines[wanted as usize]);
+                pass.set_pipeline(&self.pipelines.get()[wanted as usize]);
                 current = wanted;
             }
             // A mask (or what an overlay meets) not on the GPU this frame:

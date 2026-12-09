@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
+use crate::formats::ByFormat;
 
 /// One emitter, as the main thread describes it.
 #[derive(Clone)]
@@ -485,7 +486,9 @@ struct Slot {
 }
 
 pub(crate) struct Pipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: ByFormat<wgpu::RenderPipeline>,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     stepper: wgpu::ComputePipeline,
     draw_layout: wgpu::BindGroupLayout,
     step_layout: wgpu::BindGroupLayout,
@@ -541,31 +544,7 @@ impl Pipeline {
             bind_group_layouts: &[Some(&draw_layout), Some(textures)],
             ..Default::default()
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("particles"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = ByFormat::new(format, Self::make(device, &module, &pipeline_layout, format));
         let step_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("particles step"),
             bind_group_layouts: &[Some(&step_layout)],
@@ -585,7 +564,41 @@ impl Pipeline {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        Pipeline { pipeline, stepper, draw_layout, step_layout, nothing, slots: HashMap::new(), draws: Vec::new(), sprites: Vec::new(), made: 0 }
+        Pipeline { pipeline, module, pipeline_layout, stepper, draw_layout, step_layout, nothing, slots: HashMap::new(), draws: Vec::new(), sprites: Vec::new(), made: 0 }
+    }
+
+    fn make(device: &wgpu::Device, module: &wgpu::ShaderModule, pipeline_layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("particles"),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Drawn in `format` from now on.
+    pub(crate) fn choose(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let (module, layout) = (&self.module, &self.pipeline_layout);
+        self.pipeline.choose(format, |f| Self::make(device, module, layout, f));
     }
 
     pub(crate) fn upload(&mut self, device: &wgpu::Device, w: &mut crate::write::Write<'_>, viewport: [f32; 2], emitters: &[Emitter]) {
@@ -709,7 +722,7 @@ impl Pipeline {
         if self.draws.is_empty() || only.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get());
         for i in only.start.min(self.draws.len())..only.end.min(self.draws.len()) {
             let slot = &self.slots[&self.draws[i]];
             if slot.count > 0 {

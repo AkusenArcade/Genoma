@@ -25,6 +25,8 @@ use raw_window_handle::{
 mod blur;
 pub mod external;
 mod gpu;
+mod encode;
+mod formats;
 mod image;
 pub mod path;
 pub mod wire;
@@ -37,6 +39,7 @@ pub mod sim;
 pub use particles::{Emitter, EmitterParams};
 pub use path::{Gradient, GradientKind, Path, PathVertex, Spread};
 pub use rect::Rect;
+pub use encode::{Encoding, pq};
 pub use shader::Shader;
 pub use image::resident;
 
@@ -1305,12 +1308,14 @@ enum Message {
     WhenDone(Box<dyn FnOnce() + Send>),
     DrawInto { buffer: external::Dmabuf, list: Box<DrawList>, reply: mpsc::Sender<Result<std::time::Duration, String>> },
     KeepTarget { key: u64, buffer: external::Dmabuf, owner: u32, reply: mpsc::Sender<Result<(), String>> },
+    Encode { owner: u32, encoding: Encoding },
     ForgetTarget(u64),
     DrawKept { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<std::time::Duration, String>) + Send> },
     DrawKeptFenced { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send> },
     Formats(mpsc::Sender<Vec<(u32, u64)>>),
     /// Drawn into a texture of its own and read back: straight RGBA.
     Snapshot { width: u32, height: u32, list: Box<DrawList>, reply: mpsc::Sender<Result<Vec<u8>, String>> },
+    SnapshotEncoded { width: u32, height: u32, list: Box<DrawList>, encoding: Encoding, reply: mpsc::Sender<Result<Vec<u32>, String>> },
 }
 
 /// One surface's last frames as the render thread measured them, for the
@@ -1427,6 +1432,7 @@ impl Renderer {
                             let _ = reply.send(gpu.keep_target(key, buffer, owner));
                         }
                         Message::ForgetTarget(key) => gpu.forget_target(key),
+                        Message::Encode { owner, encoding } => gpu.set_encoding(owner, encoding),
                         Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
                         Message::DrawKeptFenced { key, list, done } => done(gpu.draw_kept_fenced(key, &list)),
                         Message::Formats(reply) => {
@@ -1434,6 +1440,9 @@ impl Renderer {
                         }
                         Message::Snapshot { width, height, list, reply } => {
                             let _ = reply.send(gpu.snapshot(width, height, &list));
+                        }
+                        Message::SnapshotEncoded { width, height, list, encoding, reply } => {
+                            let _ = reply.send(gpu.snapshot_encoded(width, height, &list, encoding));
                         }
                         Message::Destroy { id, done } => {
                             gpu.destroy_target(id);
@@ -1491,6 +1500,15 @@ impl Renderer {
         answer.recv().map_err(|_| "the render thread is gone".to_owned())?
     }
 
+    /// `list` drawn as a screen in `encoding` is, into a 10-bit picture,
+    /// and read back: one word a pixel, red in the lowest ten bits, then
+    /// green, blue, and two of alpha.
+    pub fn snapshot_encoded(&self, width: u32, height: u32, list: DrawList, encoding: Encoding) -> Result<Vec<u32>, String> {
+        let (reply, answer) = mpsc::channel();
+        self.tx.send(Message::SnapshotEncoded { width, height, list: Box::new(list), encoding, reply }).map_err(|_| "the render thread is gone".to_owned())?;
+        answer.recv().map_err(|_| "the render thread is gone".to_owned())?
+    }
+
     /// The (DRM format, modifier) pairs [`Renderer::bring`] takes.
     pub fn formats(&self) -> Vec<(u32, u64)> {
         let (reply, answer) = mpsc::channel();
@@ -1537,6 +1555,13 @@ impl Renderer {
         let (reply, answer) = mpsc::channel();
         let _ = self.tx.send(Message::KeepTarget { key, buffer, owner, reply });
         answer.recv().unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// `owner`'s buffers (a screen's) encoded as `encoding` from its next
+    /// frame: [`Encoding::Pq`] for a screen in HDR, whose buffers are then
+    /// 10-bit (`AB30`, `XB30`).
+    pub fn encode(&self, owner: u32, encoding: Encoding) {
+        let _ = self.tx.send(Message::Encode { owner, encoding });
     }
 
     /// The target kept under `key` let go of.

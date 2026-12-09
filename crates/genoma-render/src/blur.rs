@@ -3,6 +3,7 @@
 //! halved first, as many times as it takes, which the eye cannot tell from
 //! the whole and costs a fraction.
 
+use crate::formats::ByFormat;
 pub(crate) const SOURCE: &str = r#"
 struct Params {
     // One texel of the source, 0…1 units.
@@ -99,6 +100,8 @@ pub(crate) struct Glass {
 /// What a glass shows is `out[level]` where its area is.
 pub(crate) struct Chain {
     pub size: [u32; 2],
+    /// The format its sheets are in: the surface's.
+    pub format: wgpu::TextureFormat,
     halves: Vec<Sheet>,
     across: Vec<Option<Sheet>>,
     pub out: Vec<Option<Sheet>>,
@@ -125,11 +128,12 @@ impl Chain {
         let mut at = size;
         for _ in 0..LEVELS {
             at = [at[0].div_ceil(2).max(1), at[1].div_ceil(2).max(1)];
-            halves.push(Sheet::new(device, pipeline.format, at, "frost half"));
+            halves.push(Sheet::new(device, pipeline.format(), at, "frost half"));
         }
         let from_half = halves.iter().map(|h| pipeline.bind_view(device, &h.view, &params)).collect();
         Chain {
             size,
+            format: pipeline.format(),
             halves,
             across: (0..=LEVELS).map(|_| None).collect(),
             out: (0..=LEVELS).map(|_| None).collect(),
@@ -153,10 +157,10 @@ impl Chain {
             return false;
         }
         let size = self.level_size(level);
-        let across = Sheet::new(device, pipeline.format, size, "frost across");
+        let across = Sheet::new(device, pipeline.format(), size, "frost across");
         self.from_across[level] = Some(pipeline.bind_view(device, &across.view, &self.params));
         self.across[level] = Some(across);
-        self.out[level] = Some(Sheet::new(device, pipeline.format, size, "frost"));
+        self.out[level] = Some(Sheet::new(device, pipeline.format(), size, "frost"));
         true
     }
 
@@ -237,10 +241,11 @@ impl Chain {
 }
 
 pub(crate) struct Pipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: ByFormat<wgpu::RenderPipeline>,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    format: wgpu::TextureFormat,
 }
 
 /// A texture the blur reads or writes.
@@ -254,9 +259,12 @@ pub(crate) struct Sheet {
 /// (a card whose dots move, organisms blurred behind an open cell) takes the
 /// same textures back instead of making new ones. One unused for a while
 /// is dropped.
+/// Sheets of one format and size, each with the frame it was let go.
+type Waiting = Vec<(Sheet, u64)>;
+
 #[derive(Default)]
 pub(crate) struct Pool {
-    free: std::collections::HashMap<[u32; 2], Vec<(Sheet, u64)>>,
+    free: std::collections::HashMap<(wgpu::TextureFormat, [u32; 2]), Waiting>,
     frame: u64,
 }
 
@@ -266,7 +274,7 @@ impl Pool {
 
     pub(crate) fn take(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], label: &str) -> Sheet {
         let size = [size[0].max(1), size[1].max(1)];
-        match self.free.get_mut(&size).and_then(Vec::pop) {
+        match self.free.get_mut(&(format, size)).and_then(Vec::pop) {
             Some((sheet, _)) => sheet,
             None => Sheet::new(device, format, size, label),
         }
@@ -274,7 +282,7 @@ impl Pool {
 
     pub(crate) fn give(&mut self, sheet: Sheet) {
         let frame = self.frame;
-        self.free.entry(sheet.size).or_default().push((sheet, frame));
+        self.free.entry((sheet.texture.format(), sheet.size)).or_default().push((sheet, frame));
     }
 
     /// A frame drawn: what has waited too long goes.
@@ -344,12 +352,25 @@ impl Pipeline {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = ByFormat::new(format, Self::make(device, &module, &pipeline_layout, format));
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("blur"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Pipeline { pipeline, module, pipeline_layout, layout, sampler }
+    }
+
+    fn make(device: &wgpu::Device, module: &wgpu::ShaderModule, pipeline_layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blur"),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
             fragment: Some(wgpu::FragmentState {
-                module: &module,
+                module,
                 entry_point: Some("fs"),
                 targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 compilation_options: Default::default(),
@@ -359,16 +380,17 @@ impl Pipeline {
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("blur"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        Pipeline { pipeline, layout, sampler, format }
+        })
+    }
+
+    /// Blurs in `format` from now on.
+    pub(crate) fn choose(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let (module, layout) = (&self.module, &self.pipeline_layout);
+        self.pipeline.choose(format, |f| Self::make(device, module, layout, f));
+    }
+
+    pub(crate) fn format(&self) -> wgpu::TextureFormat {
+        self.pipeline.format()
     }
 
     /// A binding that reads `view`, with the shared parameters.
@@ -404,7 +426,7 @@ impl Pipeline {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get());
         for &([x0, y0, x1, y1], offset) in draws {
             let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
             if w == 0 || h == 0 {
@@ -444,7 +466,7 @@ impl Pipeline {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get());
         pass.set_bind_group(0, &group, &[0]);
         pass.draw(0..3, 0..1);
     }
@@ -459,14 +481,14 @@ impl Pipeline {
         let mut sheet = source;
         let mut sigma = sigma;
         while sigma > MOST && sheet.size[0] > 8 && sheet.size[1] > 8 {
-            let half = pool.take(device, self.format, [sheet.size[0].div_ceil(2), sheet.size[1].div_ceil(2)], "blur half");
+            let half = pool.take(device, self.format(), [sheet.size[0].div_ceil(2), sheet.size[1].div_ceil(2)], "blur half");
             self.pass(device, encoder, &sheet, &half, [0.0, 0.0], 0.0);
             pool.give(std::mem::replace(&mut sheet, half));
             sigma /= 2.0;
         }
-        let across = pool.take(device, self.format, sheet.size, "blur across");
+        let across = pool.take(device, self.format(), sheet.size, "blur across");
         self.pass(device, encoder, &sheet, &across, [1.0, 0.0], sigma);
-        let down = pool.take(device, self.format, sheet.size, "blur down");
+        let down = pool.take(device, self.format(), sheet.size, "blur down");
         self.pass(device, encoder, &across, &down, [0.0, 1.0], sigma);
         pool.give(sheet);
         pool.give(across);
