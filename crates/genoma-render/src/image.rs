@@ -26,8 +26,9 @@ struct Quad {
     decode: [[f32; 4]; 3],
     /// The part of the mask's texture over the rectangle (`Mask::uv`).
     mask_uv: [f32; 4],
-    /// The mask's alpha at which the picture is whole (`Mask::full_at`).
-    mask_full: f32,
+    /// The mask's alpha at which the picture is whole (`Mask::full_at`),
+    /// then the grain laid on it (`Image::filter`'s fourth).
+    mask_full: [f32; 2],
 }
 
 pub(crate) const SHADER: &str = r#"
@@ -59,8 +60,8 @@ struct Varyings {
     @location(9) d0: vec4<f32>,
     @location(10) d1: vec4<f32>,
     @location(11) d2: vec4<f32>,
-    // The mask's place on its texture, then its full_at.
-    @location(12) mask: vec3<f32>,
+    // The mask's place on its texture, its full_at, then the grain.
+    @location(12) mask: vec4<f32>,
 };
 
 @vertex
@@ -68,7 +69,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @location(0) origin: vec2<f32>, @locat
       @location(4) m0: vec4<f32>, @location(5) m1: vec4<f32>, @location(6) m2: vec4<f32>, @location(7) m3: vec4<f32>,
       @location(8) uv: vec4<f32>, @location(9) grade: vec4<f32>, @location(10) tint: vec4<f32>,
       @location(11) d0: vec4<f32>, @location(12) d1: vec4<f32>, @location(13) d2: vec4<f32>,
-      @location(14) mask_uv: vec4<f32>, @location(15) mask_full: f32) -> Varyings {
+      @location(14) mask_uv: vec4<f32>, @location(15) mask_full: vec2<f32>) -> Varyings {
     let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u));
     let pixel = origin + corner * size;
     // Depth, as the rects have it: w carries the perspective.
@@ -88,7 +89,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @location(0) origin: vec2<f32>, @locat
     out.d0 = d0;
     out.d1 = d1;
     out.d2 = d2;
-    out.mask = vec3<f32>(mix(mask_uv.xy, mask_uv.zw, corner), mask_full);
+    out.mask = vec4<f32>(mix(mask_uv.xy, mask_uv.zw, corner), mask_full.x, mask_full.y);
     return out;
 }
 
@@ -159,6 +160,24 @@ fn filtered(c: vec4<f32>, grade: vec4<f32>, tint: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * c.a, c.a);
 }
 
+// Grain against banding: each screen pixel lightened or darkened by up to
+// half of `amount`, the same at every frame (a hash of the pixel, not of
+// time), so a still frost stays still. A wide soft gradient on an 8-bit
+// screen shows its steps without it; niri and Umbriel add it for that.
+fn grained(c: vec4<f32>, at: vec2<f32>, amount: f32) -> vec4<f32> {
+    if amount <= 0.0 || c.a <= 0.0 {
+        return c;
+    }
+    var h = u32(at.x) * 1973u + u32(at.y) * 9277u + 26699u;
+    h = (h ^ 61u) ^ (h >> 16u);
+    h = h * 9u;
+    h = h ^ (h >> 4u);
+    h = h * 0x27d4eb2du;
+    h = h ^ (h >> 15u);
+    let n = f32(h) / 4294967295.0 - 0.5;
+    return vec4<f32>(clamp(c.rgb + n * amount * c.a, vec3<f32>(0.0), vec3<f32>(c.a)), c.a);
+}
+
 @fragment
 fn fs(in: Varyings) -> @location(0) vec4<f32> {
     let p = in.unturned;
@@ -184,7 +203,7 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
         sampled.a = 1.0;
     }
     sampled = decoded(sampled, in.d0, in.d1, in.d2);
-    let c = filtered(sampled, in.grade, in.tint);
+    let c = grained(filtered(sampled, in.grade, in.tint), in.position.xy, in.mask.w);
     if in.grade.w > 0.5 && in.grade.w < 1.5 {
         // Overlaid on what is under (the second texture): multiplied where
         // that is dark, screened where it is light, as much as it is there.
@@ -366,7 +385,7 @@ impl Pipeline {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4,
                         8 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4, 10 => Float32x4,
-                        11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4, 15 => Float32],
+                        11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4, 15 => Float32x2],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -588,7 +607,7 @@ impl Pipeline {
                 tint: [image.filter[4], image.filter[5], image.filter[6], image.filter[7]],
                 decode: decoding(image.key),
                 mask_uv: image.mask.and_then(|m| m.uv).unwrap_or(image.uv),
-                mask_full: image.mask.map_or(1.0, |m| m.full_at),
+                mask_full: [image.mask.map_or(1.0, |m| m.full_at), image.filter[3]],
             });
             self.draws.push((image.key, image.mask.map(|m| m.key), image.blend));
         }

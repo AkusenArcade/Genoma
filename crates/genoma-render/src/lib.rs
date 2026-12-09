@@ -113,8 +113,10 @@ pub struct Image {
     pub fade: [f32; 4],
     /// Depth, as a rect's (see [`Rect::transform`]).
     pub transform: [[f32; 4]; 4],
-    /// Saturation, contrast, brightness (1 each changes nothing), then a
-    /// tint's red, green, blue and strength (0 none): see [`Image::NO_FILTER`].
+    /// Saturation, contrast, brightness (1 each changes nothing), grain
+    /// (0 none: each pixel lightened or darkened by up to half of it, a
+    /// frost's defence against banding), then a tint's red, green, blue and
+    /// strength (0 none): see [`Image::NO_FILTER`].
     pub filter: [f32; 8],
     /// Another texture (a group's, or a picture's) laid over the same
     /// rectangle whose alpha this one's is multiplied by: a mask. `None`

@@ -143,3 +143,30 @@ fn two_glasses_share_the_frost_each_its_own_area() {
     }
     assert_eq!(at(2, 2), [255, 0, 0, 255]);
 }
+
+/// Grain (`Image::filter`'s fourth) lightens and darkens a flat picture
+/// pixel by pixel, by up to half of it, around its colour, and the same at
+/// every frame; none leaves it flat.
+#[test]
+fn grain_speckles_a_flat_picture_and_holds_still() {
+    let Some(r) = renderer() else { return };
+    // Mid grey, in BGRA.
+    r.bring(1, pixels([128, 128, 128, 255])).expect("bring");
+    r.name(7, 1, None);
+    let shot = |grain: f32| {
+        let mut list = DrawList::default();
+        let mut filter = Image::NO_FILTER;
+        filter[3] = grain;
+        list.push_image(Image { size: [64.0, 64.0], filter, ..picture(7, 0) });
+        r.snapshot(64, 64, list).expect("snapshot")
+    };
+    let flat = shot(0.0);
+    assert!(flat.chunks_exact(4).all(|p| p[0] == 128), "no grain, no speckle");
+    let grained = shot(0.08);
+    let reds: Vec<i32> = grained.chunks_exact(4).map(|p| i32::from(p[0])).collect();
+    let (lo, hi) = (*reds.iter().min().unwrap(), *reds.iter().max().unwrap());
+    let mean = reds.iter().sum::<i32>() as f64 / reds.len() as f64;
+    assert!(hi - lo >= 12 && hi - lo <= 22, "spread {lo}…{hi}: about 0.08 of the range");
+    assert!((mean - 128.0).abs() < 1.5, "around its colour: mean {mean}");
+    assert_eq!(grained, shot(0.08), "the same at every frame");
+}

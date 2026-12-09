@@ -25,6 +25,10 @@ changes what a shell sees.
   common space, and compressed under SDR white (a shoulder from 0.8, as
   Umbriel's) on a screen with no room above it. Client buffers may now be
   `AR30`, `XR30` (red and blue swapped back), `AB4H` and `XB4H`.
+- Grain (genoma-render): `Image::filter`'s fourth value, unused until now,
+  lightens or darkens each pixel by up to half of it, the same at every
+  frame. A compositor lays it on its frost, where a wide soft gradient
+  shows its steps on an 8-bit screen; 0, as `NO_FILTER` has it, is none.
 - An image's mask may be another picture read at a part of its own
   (`Mask::uv`) and reach whole below full alpha (`Mask::full_at`): a
   compositor cuts a window's frost to where the window's picture is.
