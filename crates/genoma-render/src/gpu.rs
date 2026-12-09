@@ -450,13 +450,14 @@ impl Gpu {
             let out = texture.create_view(&Default::default());
             let encode = self.encode.get_or_insert_with(|| encode::Encode::new(&self.device));
             encode.pass(&self.device, &self.queue, &mut encoder, id, encoding, &from, &out, texture.format());
-            self.canvas_now = Encoding::Sdr.canvas_params();
         } else if list.turn == 0 {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         } else {
             let out = texture.create_view(&Default::default());
             self.draw_turned(&mut encoder, &view, [width, height], id, list.turn, &out, target, format, &mut viewport);
         }
+        // Every other drawing is an SDR one's.
+        self.canvas_now = Encoding::Sdr.canvas_params();
         let semaphore = if fenced { self.signal_semaphore() } else { None };
         self.submit(encoder);
         let fence = match semaphore {
