@@ -1066,10 +1066,22 @@ impl DrawList {
         for i in &mut self.images {
             let x0 = (i.origin[0] * s).round();
             let y0 = (i.origin[1] * s).round();
-            let x1 = ((i.origin[0] + i.size[0]) * s).round();
-            let y1 = ((i.origin[1] + i.size[1]) * s).round();
-            i.origin = [x0, y0];
-            i.size = [x1 - x0, y1 - y0];
+            if i.uv == [0.0, 0.0, 1.0, 1.0] {
+                // A whole picture, as a window's (a client's buffer drawn
+                // at round(size × scale), as fractional-scale-v1 has it):
+                // its size grown and rounded on its own, so its pixels
+                // land one to one on the screen's. Rounded at both edges,
+                // 750 at 1.25 came out 937 for a buffer of 938, and the
+                // whole window was resampled soft (Obsidian, 2026-12-09).
+                i.origin = [x0, y0];
+                i.size = [(i.size[0] * s).round(), (i.size[1] * s).round()];
+            } else {
+                // Parts of one picture (a nine-slice) meet edge to edge.
+                let x1 = ((i.origin[0] + i.size[0]) * s).round();
+                let y1 = ((i.origin[1] + i.size[1]) * s).round();
+                i.origin = [x0, y0];
+                i.size = [x1 - x0, y1 - y0];
+            }
             i.radius *= s;
             quad(&mut i.clip);
             pair(&mut i.fade, 0);
@@ -1738,6 +1750,18 @@ mod tests {
         for v in [a.size[0], a.size[1], b.origin[0], b.size[0]] {
             assert_eq!(v, v.round());
         }
+    }
+
+    /// A whole picture (a window's buffer, drawn at round(size × scale) by
+    /// its client) keeps that size wherever it stands, so its pixels land
+    /// one to one: 750 at 1.25 from 10 is 938 wide, not 937 (950 − 13).
+    #[test]
+    fn a_grown_whole_picture_keeps_its_buffers_size() {
+        let mut list = super::DrawList::default();
+        list.push_image(super::Image { origin: [10.0, 0.0], size: [750.0, 840.0], ..image(0.0) });
+        let grown = list.scaled(1.25);
+        let i = &grown.images[0];
+        assert_eq!((i.origin, i.size), ([13.0, 0.0], [938.0, 1050.0]));
     }
 
     /// A group is drawn at the new size, so it is a new texture: its key

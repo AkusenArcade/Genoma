@@ -22,8 +22,9 @@ changes what a shell sees.
   version 4 (`glass_tint`).
 - `DrawList::scaled(s)` (genoma-render): a list composed in logical units
   grown to a surface of `s` physical pixels a unit, every length with it,
-  texts and shader nodes through their scale, pictures on whole pixels, a
-  path through its matrix, distance fields resampled and groups keyed
+  texts and shader nodes through their scale, pictures on whole pixels (a
+  whole picture at its size times `s`, rounded, so a client's buffer lands
+  one to one), a path through its matrix, distance fields resampled and groups keyed
   anew. A compositor composes once and draws each monitor at its own
   scale.
 - `DrawList::turn` (genoma-render): a list composed upright drawn onto a
