@@ -39,7 +39,7 @@ pub mod sim;
 pub use particles::{Emitter, EmitterParams};
 pub use path::{Gradient, GradientKind, Path, PathVertex, Spread};
 pub use rect::Rect;
-pub use encode::{Encoding, pq};
+pub use encode::{Colour, Encoding, Transfer, pq};
 pub use shader::Shader;
 pub use image::resident;
 
@@ -1309,6 +1309,7 @@ enum Message {
     DrawInto { buffer: external::Dmabuf, list: Box<DrawList>, reply: mpsc::Sender<Result<std::time::Duration, String>> },
     KeepTarget { key: u64, buffer: external::Dmabuf, owner: u32, reply: mpsc::Sender<Result<(), String>> },
     Encode { owner: u32, encoding: Encoding },
+    Describe { key: u64, colour: Option<Colour> },
     ForgetTarget(u64),
     DrawKept { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<std::time::Duration, String>) + Send> },
     DrawKeptFenced { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send> },
@@ -1433,6 +1434,7 @@ impl Renderer {
                         }
                         Message::ForgetTarget(key) => gpu.forget_target(key),
                         Message::Encode { owner, encoding } => gpu.set_encoding(owner, encoding),
+                        Message::Describe { key, colour } => gpu.externals().describe(key, colour),
                         Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
                         Message::DrawKeptFenced { key, list, done } => done(gpu.draw_kept_fenced(key, &list)),
                         Message::Formats(reply) => {
@@ -1555,6 +1557,13 @@ impl Renderer {
         let (reply, answer) = mpsc::channel();
         let _ = self.tx.send(Message::KeepTarget { key, buffer, owner, reply });
         answer.recv().unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// What the picture named `key` (`name`) is, when it is not SDR in
+    /// sRGB primaries: an HDR client's buffer, decoded as it is drawn. It
+    /// goes with the key (`name` with it as `before`, or None, forgets it).
+    pub fn describe(&self, key: u64, colour: Option<Colour>) {
+        let _ = self.tx.send(Message::Describe { key, colour });
     }
 
     /// `owner`'s buffers (a screen's) encoded as `encoding` from its next

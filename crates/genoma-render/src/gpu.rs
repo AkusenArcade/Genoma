@@ -72,6 +72,9 @@ pub(crate) struct Gpu {
     /// An HDR screen on its side: its frame turned in half floats before
     /// it is encoded.
     turned_canvas: HashMap<SurfaceId, (wgpu::Texture, wgpu::TextureView)>,
+    /// What the image shader is told of the screen being drawn
+    /// (`Encoding::canvas_params`): SDR but while an HDR screen draws.
+    canvas_now: [f32; 2],
     /// VK_KHR_external_semaphore_fd's functions, where the device has it.
     sync_fd: Option<(ash::Device, ash::khr::external_semaphore_fd::Device)>,
     /// Semaphores whose frame the GPU has finished: destroyed at the next.
@@ -276,6 +279,7 @@ impl Gpu {
             encodings: HashMap::new(),
             encode: None,
             turned_canvas: HashMap::new(),
+            canvas_now: Encoding::Sdr.canvas_params(),
             sync_fd,
             spent: Default::default(),
         })
@@ -395,6 +399,7 @@ impl Gpu {
         // An HDR screen's frame is drawn in half floats, then encoded.
         let encoding = self.encodings.get(&id).copied().unwrap_or(Encoding::Sdr);
         let format = encoding.canvas().unwrap_or(texture.format());
+        self.canvas_now = encoding.canvas_params();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.draw_groups(id, format, list, &mut encoder);
         let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
@@ -445,6 +450,7 @@ impl Gpu {
             let out = texture.create_view(&Default::default());
             let encode = self.encode.get_or_insert_with(|| encode::Encode::new(&self.device));
             encode.pass(&self.device, &self.queue, &mut encoder, id, encoding, &from, &out, texture.format());
+            self.canvas_now = Encoding::Sdr.canvas_params();
         } else if list.turn == 0 {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         } else {
@@ -1250,7 +1256,17 @@ impl Gpu {
                 images.adopt(id, &self.device, i.key, view, 0);
             }
         }
-        images.upload(id, &self.device, &self.queue, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], shown);
+        let externals = &self.externals;
+        images.upload(
+            id,
+            &self.device,
+            &self.queue,
+            &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt },
+            [width as f32, height as f32],
+            shown,
+            &|key| externals.decoding(key),
+            self.canvas_now,
+        );
         let shaders = self.shaders.get_or_insert_with(|| shader::Pipeline::new(&self.device, format));
         shaders.choose(&self.device, format);
         shaders.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.shaders);

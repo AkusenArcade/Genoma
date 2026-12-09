@@ -22,14 +22,26 @@ pub enum External {
 }
 
 /// The DRM formats this draws, and the texture format that reads each.
-pub const FORMATS: [(u32, wgpu::TextureFormat, ash::vk::Format); 6] = [
+/// ARGB2101010 is read as ABGR's texture, red and blue swapped back as
+/// it is drawn (`swapped`).
+pub const FORMATS: [(u32, wgpu::TextureFormat, ash::vk::Format); 10] = [
     (u32::from_le_bytes(*b"AR24"), wgpu::TextureFormat::Bgra8Unorm, ash::vk::Format::B8G8R8A8_UNORM),
     (u32::from_le_bytes(*b"XR24"), wgpu::TextureFormat::Bgra8Unorm, ash::vk::Format::B8G8R8A8_UNORM),
     (u32::from_le_bytes(*b"AB24"), wgpu::TextureFormat::Rgba8Unorm, ash::vk::Format::R8G8B8A8_UNORM),
     (u32::from_le_bytes(*b"XB24"), wgpu::TextureFormat::Rgba8Unorm, ash::vk::Format::R8G8B8A8_UNORM),
     (u32::from_le_bytes(*b"AB30"), wgpu::TextureFormat::Rgb10a2Unorm, ash::vk::Format::A2B10G10R10_UNORM_PACK32),
     (u32::from_le_bytes(*b"XB30"), wgpu::TextureFormat::Rgb10a2Unorm, ash::vk::Format::A2B10G10R10_UNORM_PACK32),
+    (u32::from_le_bytes(*b"AR30"), wgpu::TextureFormat::Rgb10a2Unorm, ash::vk::Format::A2B10G10R10_UNORM_PACK32),
+    (u32::from_le_bytes(*b"XR30"), wgpu::TextureFormat::Rgb10a2Unorm, ash::vk::Format::A2B10G10R10_UNORM_PACK32),
+    (u32::from_le_bytes(*b"AB4H"), wgpu::TextureFormat::Rgba16Float, ash::vk::Format::R16G16B16A16_SFLOAT),
+    (u32::from_le_bytes(*b"XB4H"), wgpu::TextureFormat::Rgba16Float, ash::vk::Format::R16G16B16A16_SFLOAT),
 ];
+
+/// Formats whose red and blue lie where the texture reading them has
+/// blue and red.
+fn swapped(fourcc: u32) -> bool {
+    matches!(&fourcc.to_le_bytes(), b"AR30" | b"XR30")
+}
 
 /// Whether a format's alpha byte means nothing.
 pub fn opaque(fourcc: u32) -> bool {
@@ -117,12 +129,22 @@ pub(crate) fn import(device: &wgpu::Device, b: Dmabuf, target: bool) -> Result<w
 pub(crate) struct Externals {
     buffers: HashMap<u64, wgpu::TextureView>,
     keys: HashMap<u64, u64>,
+    /// Buffers whose red and blue are swapped in their texture.
+    swapped: std::collections::HashSet<u64>,
+    /// What the pictures named so are, where not SDR (`Renderer::describe`).
+    colours: HashMap<u64, crate::Colour>,
 }
 
 impl Externals {
     pub(crate) fn bring(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, buffer: u64, what: External) -> Result<(), String> {
+        self.swapped.remove(&buffer);
         let texture = match what {
-            External::Dmabuf(b) => import(device, b, false)?,
+            External::Dmabuf(b) => {
+                if swapped(b.fourcc) {
+                    self.swapped.insert(buffer);
+                }
+                import(device, b, false)?
+            }
             External::Pixels { width, height, data } => {
                 let desc = describe(width, height, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
                 let t = device.create_texture(&desc);
@@ -145,11 +167,32 @@ impl Externals {
 
     pub(crate) fn unname(&mut self, key: u64) {
         self.keys.remove(&key);
+        self.colours.remove(&key);
     }
 
     pub(crate) fn drop_buffer(&mut self, buffer: u64) {
         self.buffers.remove(&buffer);
-        self.keys.retain(|_, b| *b != buffer);
+        self.swapped.remove(&buffer);
+        let colours = &mut self.colours;
+        self.keys.retain(|k, b| {
+            if *b == buffer {
+                colours.remove(k);
+            }
+            *b != buffer
+        });
+    }
+
+    pub(crate) fn describe(&mut self, key: u64, colour: Option<crate::Colour>) {
+        match colour {
+            Some(c) => self.colours.insert(key, c),
+            None => self.colours.remove(&key),
+        };
+    }
+
+    /// How the picture named `key` is decoded, for the image shader.
+    pub(crate) fn decoding(&self, key: u64) -> [[f32; 4]; 3] {
+        let swapped = self.keys.get(&key).is_some_and(|b| self.swapped.contains(b));
+        crate::Colour::rows(self.colours.get(&key), swapped)
     }
 
     pub(crate) fn view(&self, key: u64) -> Option<&wgpu::TextureView> {

@@ -22,10 +22,14 @@ struct Quad {
     /// Saturation, contrast, brightness; then the tint and its strength.
     filter: [f32; 4],
     tint: [f32; 4],
+    /// How a client's buffer is decoded (`Colour::rows`): zero for SDR.
+    decode: [[f32; 4]; 3],
 }
 
 pub(crate) const SHADER: &str = r#"
-struct Globals { viewport: vec2<f32>, _pad: vec2<f32> };
+// The screen drawn: its room above SDR white (1: none, HDR content is
+// compressed into it; 0: unbounded) and whether its SDR curve is sRGB's.
+struct Globals { viewport: vec2<f32>, headroom: f32, srgb: f32 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var smp: sampler;
@@ -47,12 +51,16 @@ struct Varyings {
     @location(6) unturned: vec2<f32>,
     @location(7) grade: vec4<f32>,
     @location(8) tint: vec4<f32>,
+    @location(9) d0: vec4<f32>,
+    @location(10) d1: vec4<f32>,
+    @location(11) d2: vec4<f32>,
 };
 
 @vertex
 fn vs(@builtin(vertex_index) vertex: u32, @location(0) origin: vec2<f32>, @location(1) size: vec2<f32>, @location(2) alpha: vec4<f32>, @location(3) clip: vec4<f32>,
       @location(4) m0: vec4<f32>, @location(5) m1: vec4<f32>, @location(6) m2: vec4<f32>, @location(7) m3: vec4<f32>,
-      @location(8) uv: vec4<f32>, @location(9) grade: vec4<f32>, @location(10) tint: vec4<f32>) -> Varyings {
+      @location(8) uv: vec4<f32>, @location(9) grade: vec4<f32>, @location(10) tint: vec4<f32>,
+      @location(11) d0: vec4<f32>, @location(12) d1: vec4<f32>, @location(13) d2: vec4<f32>) -> Varyings {
     let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u));
     let pixel = origin + corner * size;
     // Depth, as the rects have it: w carries the perspective.
@@ -69,7 +77,57 @@ fn vs(@builtin(vertex_index) vertex: u32, @location(0) origin: vec2<f32>, @locat
     out.unturned = pixel;
     out.grade = grade;
     out.tint = tint;
+    out.d0 = d0;
+    out.d1 = d1;
+    out.d2 = d2;
     return out;
+}
+
+// A client's buffer, premultiplied, decoded into the screens' space:
+// its curve undone, its primaries taken to BT.709, its reference white put
+// on SDR white; compressed where the screen has no room above it (a
+// shoulder from 0.8, as Umbriel's, all channels scaled together); then
+// encoded as SDR is, sign and all. The curve's kind is d0.w (0 none,
+// 1 sRGB, 2 gamma 2.2, 3 PQ, 4 linear, 5 only swapped), the scale d1.w,
+// red and blue swapped when d2.w is 1.
+fn decoded(c: vec4<f32>, d0: vec4<f32>, d1: vec4<f32>, d2: vec4<f32>) -> vec4<f32> {
+    let kind = d0.w;
+    if kind < 0.5 || c.a <= 0.0 {
+        return c;
+    }
+    var e = c.rgb / c.a;
+    if d2.w > 0.5 {
+        e = e.bgr;
+    }
+    if kind > 4.5 {
+        return vec4<f32>(e * c.a, c.a);
+    }
+    let a = abs(e);
+    var l = e;
+    if kind < 1.5 {
+        l = sign(e) * select(pow((a + 0.055) / 1.055, vec3<f32>(2.4)), a / 12.92, a <= vec3<f32>(0.04045));
+    } else if kind < 2.5 {
+        l = sign(e) * pow(a, vec3<f32>(2.2));
+    } else if kind < 3.5 {
+        let p = pow(clamp(e, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 78.84375));
+        l = pow(max(p - 0.8359375, vec3<f32>(0.0)) / (18.8515625 - 18.6875 * p), vec3<f32>(1.0 / 0.1593017578125));
+    }
+    var rel = vec3<f32>(dot(d0.xyz, l), dot(d1.xyz, l), dot(d2.xyz, l)) * d1.w;
+    if globals.headroom > 0.0 {
+        let top = max(max(rel.r, rel.g), rel.b);
+        let knee = 0.8 * globals.headroom;
+        if top > knee {
+            let room = globals.headroom - knee;
+            let over = top - knee;
+            rel = rel * ((knee + over / (1.0 + over / room)) / top);
+        }
+    }
+    let r = abs(rel);
+    var out = sign(rel) * pow(r, vec3<f32>(1.0 / 2.2));
+    if globals.srgb > 0.5 {
+        out = sign(rel) * select(1.055 * pow(r, vec3<f32>(1.0 / 2.4)) - 0.055, r * 12.92, r <= vec3<f32>(0.0031308));
+    }
+    return vec4<f32>(out * c.a, c.a);
 }
 
 // The picture's colours changed as the node asks, on the straight (not
@@ -116,6 +174,7 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
     if in.grade.w > 1.5 {
         sampled.a = 1.0;
     }
+    sampled = decoded(sampled, in.d0, in.d1, in.d2);
     let c = filtered(sampled, in.grade, in.tint);
     if in.grade.w > 0.5 && in.grade.w < 1.5 {
         // Overlaid on what is under (the second texture): multiplied where
@@ -166,7 +225,7 @@ pub(crate) struct Pipeline {
     capacity: usize,
     /// Each quad's texture, its mask's, and its blend.
     draws: Vec<(u64, Option<u64>, u8)>,
-    last_viewport: [f32; 2],
+    last_globals: [f32; 4],
     last_quads: Vec<u8>,
 }
 
@@ -180,7 +239,7 @@ impl Pipeline {
             label: Some("image globals"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -279,7 +338,7 @@ impl Pipeline {
             quads,
             capacity,
             draws: Vec::new(),
-            last_viewport: [0.0; 2],
+            last_globals: [0.0; 4],
             last_quads: Vec::new(),
         }
     }
@@ -297,7 +356,8 @@ impl Pipeline {
                     array_stride: std::mem::size_of::<Quad>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4,
-                        8 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4, 10 => Float32x4],
+                        8 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4, 10 => Float32x4,
+                        11 => Float32x4, 12 => Float32x4, 13 => Float32x4],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -451,6 +511,7 @@ impl Pipeline {
         &self.texture_layout
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn upload(
         &mut self,
         id: SurfaceId,
@@ -459,6 +520,8 @@ impl Pipeline {
         w: &mut crate::write::Write<'_>,
         viewport: [f32; 2],
         images: &[crate::Image],
+        decoding: &dyn Fn(u64) -> [[f32; 4]; 3],
+        canvas: [f32; 2],
     ) {
         self.draws.clear();
         // A texture no surface has drawn for a while is dropped: a text
@@ -514,12 +577,14 @@ impl Pipeline {
                 // be overlaid, rather than a mask.
                 filter: [image.filter[0], image.filter[1], image.filter[2], if image.blend == crate::Image::OVERLAY { 1.0 } else if image.blend == crate::Image::OPAQUE { 2.0 } else { 0.0 }],
                 tint: [image.filter[4], image.filter[5], image.filter[6], image.filter[7]],
+                decode: decoding(image.key),
             });
             self.draws.push((image.key, image.mask, image.blend));
         }
-        if viewport != self.last_viewport {
-            w.put(&self.globals, 0, bytemuck::cast_slice(&[viewport[0], viewport[1], 0.0, 0.0]));
-            self.last_viewport = viewport;
+        let globals = [viewport[0], viewport[1], canvas[0], canvas[1]];
+        if globals != self.last_globals {
+            w.put(&self.globals, 0, bytemuck::cast_slice(&globals));
+            self.last_globals = globals;
         }
         let bytes: &[u8] = bytemuck::cast_slice(&quads);
         if bytes != self.last_quads.as_slice() {

@@ -18,6 +18,13 @@ changes what a shell sees.
   such a frame back, one 10-bit word a pixel; `pq` is the curve.
 - Every drawing's pipelines are made for each format drawn in, so one
   renderer draws an HDR screen beside an SDR one.
+- `Renderer::describe(key, Option<Colour>)` (genoma-render): what a
+  client's buffer is when it is not SDR in sRGB primaries (`Transfer`: sRGB,
+  gamma 2.2, PQ, extended linear; a matrix to BT.709; its reference white
+  as a share of SDR white). It is decoded as it is drawn into the screens'
+  common space, and compressed under SDR white (a shoulder from 0.8, as
+  Umbriel's) on a screen with no room above it. Client buffers may now be
+  `AR30`, `XR30` (red and blue swapped back), `AB4H` and `XB4H`.
 
 ## 0.1.30 — 2026-12-09
 

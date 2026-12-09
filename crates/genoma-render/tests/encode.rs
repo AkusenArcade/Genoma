@@ -71,3 +71,68 @@ fn an_sdr_screen_is_written_as_drawn() {
     assert_eq!(channels(words[4 * 16 + 4]), [1023, 1023, 1023, 3]);
     assert!(channels(words[4 * 16 + 12])[0].abs_diff(512) <= 1);
 }
+
+/// A 2 × 2 picture of one grey, given as a client's buffer (BGRA bytes)
+/// encoded in PQ over BT.2020 with reference white at 203 cd/m², drawn
+/// over the whole 8 × 8 frame.
+fn pq_picture(r: &Renderer, key: u64, signal: f64) -> DrawList {
+    let v = (signal * 255.0).round() as u8;
+    r.bring(key, genoma_render::external::External::Pixels { width: 2, height: 2, data: [v, v, v, 255].repeat(4) }).expect("bring");
+    r.name(key, key, None);
+    let bt2020_to_709 = [[1.6605, -0.5876, -0.0728], [-0.1246, 1.1329, -0.0083], [-0.0182, -0.1006, 1.1187]];
+    r.describe(key, Some(genoma_render::Colour { transfer: genoma_render::Transfer::Pq, to_bt709: bt2020_to_709, scale: 10_000.0 / 203.0 }));
+    let mut list = DrawList::default();
+    list.push_image(genoma_render::Image {
+        key,
+        pixels: Arc::default(),
+        width: 2,
+        height: 2,
+        origin: [0.0, 0.0],
+        size: [8.0, 8.0],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        radius: 0.0,
+        alpha: 1.0,
+        clip: Rect::NO_CLIP,
+        fade: [0.0; 4],
+        transform: Rect::IDENTITY,
+        filter: genoma_render::Image::NO_FILTER,
+        mask: None,
+        blend: 0,
+    });
+    list
+}
+
+/// PQ's luminance, cd/m², of a signal.
+fn nits(signal: f64) -> f64 {
+    let (m1, m2) = (0.159_301_757_812_5, 78.843_75);
+    let p = signal.powf(1.0 / m2);
+    ((p - 0.835_937_5).max(0.0) / (18.851_562_5 - 18.6875 * p)).powf(1.0 / m1) * 10_000.0
+}
+
+#[test]
+fn an_hdr_buffer_keeps_its_light_on_an_hdr_screen() {
+    let Some(r) = renderer() else { return };
+    // Its reference white (203 cd/m²) shown as SDR white (345 here); 1000
+    // cd/m² that much brighter, past what SDR holds.
+    for (signal, key) in [(pq(0.0203), 41u64), (pq(0.1), 42)] {
+        let sent = (signal * 255.0).round() / 255.0;
+        let words = r.snapshot_encoded(8, 8, pq_picture(&r, key, signal), Encoding::Pq { sdr_white: 345.0, srgb: false }).expect("drawn");
+        let got = nits(f64::from(channels(words[4 * 8 + 4])[1]) / 1023.0);
+        let want = nits(sent) / 203.0 * 345.0;
+        assert!((got / want - 1.0).abs() < 0.03, "signal {sent:.3}: {got:.0} cd/m² for {want:.0}");
+    }
+}
+
+#[test]
+fn an_hdr_buffer_is_compressed_on_an_sdr_screen() {
+    let Some(r) = renderer() else { return };
+    // Umbriel's shoulder from 0.8 of SDR white: reference white lands at
+    // 0.9 (243 of 255), leaving room for what is brighter, which climbs
+    // toward white without reaching it: 400 cd/m² under 1000, both under
+    // full white, nothing clipped flat.
+    let at = (4 * 8 + 4) * 4 + 1;
+    let shown = |key, l: f64| r.snapshot(8, 8, pq_picture(&r, key, pq(l / 10_000.0))).expect("drawn")[at];
+    let (white, mid, bright) = (shown(51, 203.0), shown(52, 400.0), shown(53, 1000.0));
+    assert!((240..=246).contains(&white), "reference white {white}");
+    assert!(white < mid && mid < bright && bright < 255, "{white} < {mid} < {bright} < 255");
+}

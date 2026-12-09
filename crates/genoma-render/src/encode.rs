@@ -23,6 +23,16 @@ pub enum Encoding {
 }
 
 impl Encoding {
+    /// What the image shader is told of the screen drawn: how much room it
+    /// has above SDR white (1: none, HDR content is compressed into it; 0:
+    /// as much as PQ holds), and whether its SDR is the sRGB curve.
+    pub(crate) fn canvas_params(self) -> [f32; 2] {
+        match self {
+            Encoding::Sdr => [1.0, 0.0],
+            Encoding::Pq { srgb, .. } => [0.0, if srgb { 1.0 } else { 0.0 }],
+        }
+    }
+
     /// The format a frame is drawn in before it is encoded: none for SDR,
     /// drawn straight into the buffer's own.
     pub(crate) fn canvas(self) -> Option<wgpu::TextureFormat> {
@@ -30,6 +40,51 @@ impl Encoding {
             Encoding::Sdr => None,
             Encoding::Pq { .. } => Some(wgpu::TextureFormat::Rgba16Float),
         }
+    }
+}
+
+/// The curve a client's buffer is encoded with (its `color-management-v1`
+/// description).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Transfer {
+    /// The piecewise sRGB curve.
+    Srgb,
+    Gamma22,
+    /// SMPTE ST 2084: a signal of 1 is 10 000 cd/m².
+    Pq,
+    /// Extended linear (scRGB): negative and above 1 allowed.
+    Linear,
+}
+
+/// What a client's buffer is, when it is not SDR in sRGB primaries: drawn
+/// decoded into the screens' common space (gamma-encoded BT.709, SDR white
+/// at 1), compressed into SDR where a screen has no room above it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colour {
+    pub transfer: Transfer,
+    /// Linear RGB in its primaries to linear BT.709, by rows.
+    pub to_bt709: [[f32; 3]; 3],
+    /// A decoded signal of 1 as a share of SDR white: 10 000 / 203 for PQ
+    /// whose reference white is 203 cd/m², 1 for SDR.
+    pub scale: f32,
+}
+
+impl Colour {
+    /// The image shader's three rows: the matrix, then the curve, the
+    /// scale and whether red and blue come swapped in the fourth column.
+    pub(crate) fn rows(c: Option<&Colour>, swapped: bool) -> [[f32; 4]; 3] {
+        let Some(c) = c else {
+            // Nothing to decode, unless the channels come swapped.
+            return if swapped { [[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]] } else { [[0.0; 4]; 3] };
+        };
+        let kind = match c.transfer {
+            Transfer::Srgb => 1.0,
+            Transfer::Gamma22 => 2.0,
+            Transfer::Pq => 3.0,
+            Transfer::Linear => 4.0,
+        };
+        let m = c.to_bt709;
+        [[m[0][0], m[0][1], m[0][2], kind], [m[1][0], m[1][1], m[1][2], c.scale], [m[2][0], m[2][1], m[2][2], if swapped { 1.0 } else { 0.0 }]]
     }
 }
 
