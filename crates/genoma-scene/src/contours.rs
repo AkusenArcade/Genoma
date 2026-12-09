@@ -6,8 +6,6 @@
 //! picture, off the frame: a wallpaper's lines for something to travel
 //! along.
 
-use std::path::Path;
-
 /// What a picture's outlines come to: its own size in pixels, and each
 /// line as points from 0 to 1 of that size, longest first.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +34,8 @@ impl Default for Ask {
 
 /// A picture's outlines, or `None` for one that cannot be read.
 pub fn contours(source: &str, ask: Ask) -> Option<Contours> {
-    let image = image::ImageReader::open(Path::new(source)).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    // Shared with the same picture's other readers (a wallpaper's).
+    let image = crate::images::picture(source)?;
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return None;

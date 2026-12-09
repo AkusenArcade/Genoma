@@ -36,6 +36,10 @@ changes what a shell sees.
   `Some(Mask::of(key))` for `Some(key)` and read `.map(|m| m.key)`. A list
   on the wire keeps its old form for such a mask, so lists from an older
   Genoma still decode.
+- `g.image` and `g.contours` reading the same file at the same time decode
+  it once between them: a wallpaper's screens, its blurred copy and its
+  outlines each decoded it whole, and a 12096 × 8048 photograph took a
+  shell past a gigabyte for a moment (1.2 GB → 0.57 GB at its peak).
 
 ## 0.1.30 — 2026-12-09
 

@@ -346,8 +346,36 @@ fn decode(source: &str, width: u32, height: u32, fit: Fit, radius: f32, soften: 
     }
     // As decoded: a photograph's three channels are not widened to four at
     // its full size, only once it is resized.
-    let image = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let image = picture(source)?;
     Some(Decoded::Still(finish(&image, width, height, fit, radius, soften, crop)))
+}
+
+/// A picture being decoded or used now, shared by whoever asks for it
+/// meanwhile.
+type Shared = Arc<std::sync::OnceLock<Option<Arc<image::DynamicImage>>>>;
+
+/// The pictures being decoded or used now, by file (and how many times it
+/// was written again).
+static PICTURES: Mutex<Option<HashMap<(String, u64), Shared>>> = Mutex::new(None);
+
+/// The file `source` decoded whole, once for all who ask for it at the same
+/// time: a wallpaper's screens, its blurred copy and its outlines want it
+/// together, and each decoded it for itself. A 12096 × 8048 photograph is
+/// 290 MB decoded: three threads at it took the shell past a gigabyte for a
+/// moment (Akusen, 2026-12-09). Not a cache: let go when the last of them
+/// is done with it.
+pub(crate) fn picture(source: &str) -> Option<Arc<image::DynamicImage>> {
+    let key = (source.to_owned(), times_changed(source));
+    let shared = PICTURES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().entry(key.clone()).or_default().clone();
+    let image = shared.get_or_init(|| image::ImageReader::open(source).ok()?.with_guessed_format().ok()?.decode().ok().map(Arc::new)).clone();
+    let mut all = PICTURES.lock().unwrap_or_else(|e| e.into_inner());
+    // The table's and this one's: nobody else waits on it.
+    if Arc::strong_count(&shared) == 2
+        && let Some(all) = all.as_mut()
+    {
+        all.remove(&key);
+    }
+    image
 }
 
 /// An SVG drawn at the size it is shown, so it stays sharp.
@@ -485,6 +513,32 @@ mod tests {
         assert!(near(frame_at(&frames, 0.35), (2, 0.05)));
         assert!(near(frame_at(&frames, 0.45), (0, 0.05)), "loops");
         assert_eq!(frame_at(&frames[..1], 3.0).0, 0);
+    }
+
+    /// Readers of one file at the same time share one decode, and none is
+    /// kept once they are done.
+    #[test]
+    fn a_picture_read_by_several_at_once_is_decoded_once() {
+        let dir = std::env::temp_dir().join(format!("genoma-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.png");
+        image::RgbImage::from_fn(3000, 2000, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8])).save(&file).unwrap();
+        let source = file.to_string_lossy().into_owned();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let readers: Vec<_> = (0..3)
+            .map(|_| {
+                let (source, start) = (source.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    picture(&source).unwrap()
+                })
+            })
+            .collect();
+        let got: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
+        assert!(got.iter().all(|p| Arc::ptr_eq(p, &got[0])), "one decode for the three");
+        let left = PICTURES.lock().unwrap().as_ref().map_or(0, |all| all.keys().filter(|k| k.0 == source).count());
+        assert_eq!(left, 0, "let go once read");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
