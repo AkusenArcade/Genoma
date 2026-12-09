@@ -40,6 +40,11 @@ changes what a shell sees.
   `Some(Mask::of(key))` for `Some(key)` and read `.map(|m| m.key)`. A list
   on the wire keeps its old form for such a mask, so lists from an older
   Genoma still decode.
+- A picture used as another's mask is brought in from its client's buffer
+  whether or not the list also draws it: a frost cut to a window's picture
+  was left out of the frames that did not draw the window itself. A
+  picture left out for want of its mask is now a warning in the log (the
+  first, then every 600th).
 - `g.image` and `g.contours` reading the same file at the same time decode
   it once between them: a wallpaper's screens, its blurred copy and its
   outlines each decoded it whole, and a 12096 × 8048 photograph took a

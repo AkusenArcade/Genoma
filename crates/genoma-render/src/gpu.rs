@@ -1250,11 +1250,16 @@ impl Gpu {
         paths.upload(&self.device, &mut crate::write::Write { encoder: &mut *encoder, belt: &mut self.belt }, [width as f32, height as f32], &list.paths);
         let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
         images.choose(&self.device, format);
-        for i in &list.images {
-            if !images.has(i.key)
-                && let Some(view) = self.externals.view(i.key)
+        // A client's picture read as another's mask too (a compositor cuts
+        // a see-through window's frost to its picture): brought in for the
+        // mask whether or not this list draws it, else the frost was left
+        // out of every frame that did not draw the window itself, and
+        // flickered (Akusen, 2026-12-09: Floema).
+        for key in list.images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask.map(|m| m.key))) {
+            if !images.has(key)
+                && let Some(view) = self.externals.view(key)
             {
-                images.adopt(id, &self.device, i.key, view, 0);
+                images.adopt(id, &self.device, key, view, 0);
             }
         }
         let externals = &self.externals;

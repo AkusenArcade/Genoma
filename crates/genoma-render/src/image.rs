@@ -31,6 +31,9 @@ struct Quad {
     mask_full: [f32; 2],
 }
 
+/// Pictures left out of a frame for want of their mask.
+static LEFT_OUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) const SHADER: &str = r#"
 // The screen drawn: its room above SDR white (1: none, HDR content is
 // compressed into it; 0: unbounded) and whether its SDR curve is sRGB's.
@@ -650,7 +653,13 @@ impl Pipeline {
                 Some(m) => match self.textures.get(m) {
                     Some(t) => &t.0,
                     None => {
-                        log::debug!("image {key:x}: its mask {m:x} is not ready, left out this frame");
+                        // Said in the log the first time and every 600th
+                        // after: a frost cut to a window's picture coming
+                        // and going is this (Akusen, 2026-12-09: Floema).
+                        let n = LEFT_OUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if n % 600 == 0 {
+                            log::warn!("image {key:x}: its mask {m:x} is not ready, left out this frame ({} so far)", n + 1);
+                        }
                         continue;
                     }
                 },

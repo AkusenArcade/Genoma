@@ -170,3 +170,34 @@ fn grain_speckles_a_flat_picture_and_holds_still() {
     assert!((mean - 128.0).abs() < 1.5, "around its colour: mean {mean}");
     assert_eq!(grained, shot(0.08), "the same at every frame");
 }
+
+/// A frost masked by a client's picture that the list itself does not draw
+/// (the window is drawn elsewhere, or not this frame) is still masked by
+/// it, not left out: Floema's frost came and went with its commits.
+#[test]
+fn a_frost_masked_by_a_picture_not_drawn_is_shown() {
+    let Some(r) = renderer() else { return };
+    // Opaque white: the mask lets all of the frost through.
+    r.bring(1, pixels([255, 255, 255, 255])).expect("bring");
+    r.name(9, 1, None);
+    let mut list = DrawList::default();
+    // Red left, blue right, under the glass.
+    list.push_image(Image { key: 31, origin: [0.0, 0.0], size: [64.0, 128.0], ..picture(0, 0) });
+    list.push_image(Image { key: 32, origin: [64.0, 0.0], size: [64.0, 128.0], ..picture(0, 0) });
+    r.bring(2, pixels([0, 0, 255, 255])).expect("bring");
+    r.bring(3, pixels([255, 0, 0, 255])).expect("bring");
+    r.name(31, 2, None);
+    r.name(32, 3, None);
+    list.groups.push(genoma_render::Group { key: 1 << 63 | 5, list: DrawList::default(), bounds: [32.0, 32.0, 96.0, 96.0], sigma: 8.0, passes: Vec::new(), live: true });
+    list.split();
+    list.push_image(Image {
+        key: 1 << 63 | 5,
+        origin: [32.0, 32.0],
+        size: [64.0, 64.0],
+        mask: Some(genoma_render::Mask::of(9)),
+        ..picture(0, 0)
+    });
+    let rgba = r.snapshot(128, 128, list).expect("snapshot");
+    let m = &rgba[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 4];
+    assert!(m[0] > 60 && m[2] > 60, "the frost, both colours blurred together at the seam: {m:?}");
+}
