@@ -1001,6 +1001,14 @@ read picking: { app_id: string, monitors: boolean, windows: boolean }?
 
 A program waiting for a source to share, chosen in Stroma's overview (what it takes: monitors, windows); nil when none is.
 
+### `compositor.zoom`
+
+```luau
+read zoom: { [string]: number }?
+```
+
+The outputs whose picture is shown larger, and how many times ({ ["DP-1"] = 2.5 }); empty when none is, nil where the compositor has no zoom it tells of (only Stroma has).
+
 ### `compositor:workspaces`
 
 ```luau
@@ -1074,6 +1082,14 @@ showing_pick: (self: Compositor) -> ()
 ```
 
 compositor:showing_pick(): the shell shows what is being chosen to share, so Stroma's overview drops its own field.
+
+### `compositor:zoom_to`
+
+```luau
+zoom_to: (self: Compositor, times: number, output: string?) -> ()
+```
+
+compositor:zoom_to(2.5, "DP-1"): the output's picture that many times larger, around the pointer (the pointer's output without one); 1 is out. Stroma's: an error elsewhere.
 
 ### `compositor:cancel_pick`
 

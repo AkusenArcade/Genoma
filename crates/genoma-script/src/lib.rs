@@ -689,6 +689,13 @@ impl UserData for CompositorRef {
             }
             None => Ok(LuaValue::Nil),
         });
+        // compositor.zoom → { ["DP-1"] = 2.5 } or nil: the outputs shown
+        // larger and how many times, nil where the compositor has no zoom
+        // it tells of (Stroma has).
+        fields.add_field_method_get("zoom", |lua, this| match this.0.zoom.get() {
+            Some(outputs) => Ok(LuaValue::Table(lua.create_table_from(outputs)?)),
+            None => Ok(LuaValue::Nil),
+        });
         // compositor.windows → { { id, title, app_id, workspace, output,
         // minimized, pid, floating, urgent }, … }
         fields.add_field_method_get("windows", |lua, this| {
@@ -744,6 +751,9 @@ impl UserData for CompositorRef {
             this.0.refresh();
             Ok(())
         });
+        // compositor:zoom_to(times, output): the output's picture that many
+        // times larger, around the pointer; 1 is out (Stroma).
+        methods.add_method("zoom_to", |_, this, (times, output): (f64, Option<String>)| this.0.zoom_to(times, output.as_deref()).map_err(err));
         // compositor:quit(): the session ends, without the compositor asking.
         methods.add_method("quit", |_, this, ()| this.0.quit().map_err(err));
         // compositor:focused_on("DP-1") → the focused window if it is there.

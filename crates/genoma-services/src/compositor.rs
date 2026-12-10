@@ -224,6 +224,10 @@ pub struct Compositor {
     pub permissions: Signal<Vec<PermissionAsk>>,
     /// A source being chosen to share in Stroma's overview, or none.
     pub picking: Signal<Option<PickAsk>>,
+    /// The outputs whose picture the compositor shows larger, and how many
+    /// times: Stroma's zoom, none of them an empty list. None where the
+    /// compositor has no zoom it tells of.
+    pub zoom: Signal<Option<Vec<(String, f64)>>>,
     /// Hyprland's windows asking for attention, until they are focused:
     /// its clients do not say, only an event.
     hyprland_urgent: RefCell<Vec<String>>,
@@ -290,6 +294,7 @@ impl Compositor {
             gaps: Signal::new(None),
             permissions: Signal::new(Vec::new()),
             picking: Signal::new(None),
+            zoom: Signal::new(None),
             hyprland_urgent: RefCell::new(Vec::new()),
             umbriel_outputs: RefCell::new(HashMap::new()),
             umbriel_windows: RefCell::new(Value::Null),
@@ -929,6 +934,11 @@ impl Compositor {
             if self.picking.get_untracked().flatten() != now {
                 self.picking.set(now);
             }
+        } else if let Some(zoomed) = event.get("zoom").and_then(Value::as_array) {
+            let now = Some(zoomed.iter().filter_map(|z| Some((text(z, "monitor")?, z.get("percent")?.as_f64()? / 100.0))).collect());
+            if self.zoom.get_untracked().flatten() != now {
+                self.zoom.set(now);
+            }
         } else if let Some(asks) = event.get("permissions").and_then(Value::as_array) {
             let list: Vec<PermissionAsk> = asks
                 .iter()
@@ -972,6 +982,13 @@ impl Compositor {
     /// goes.
     pub fn showing_pick(&self) -> Result<(), String> {
         self.stroma_request(Value::from("showing-pick"))
+    }
+
+    /// An output's picture shown so many times larger (the pointer's, with
+    /// none), around the pointer; 1 is out. Stroma's.
+    pub fn zoom_to(&self, times: f64, output: Option<&str>) -> Result<(), String> {
+        let percent = (times.max(1.0) * 100.0).round() as u32;
+        self.stroma_action("zoom-to", serde_json::json!([percent, output]))
     }
 
     /// Nothing is shared: the choice cancelled.
@@ -1530,6 +1547,12 @@ mod tests {
         assert_eq!(c.picking.get_untracked().flatten(), Some(PickAsk { app_id: "com.obsproject.Studio".into(), monitors: true, windows: false }));
         c.line(r#"{"picking":null}"#);
         assert_eq!(c.picking.get_untracked().flatten(), None);
+        // Its zoom: not told yet, one monitor's, none's.
+        assert_eq!(c.zoom.get_untracked().flatten(), None);
+        c.line(r#"{"zoom":[{"monitor":"DP-1","percent":250}]}"#);
+        assert_eq!(c.zoom.get_untracked().flatten(), Some(vec![("DP-1".to_owned(), 2.5)]));
+        c.line(r#"{"zoom":[]}"#);
+        assert_eq!(c.zoom.get_untracked().flatten(), Some(Vec::new()));
     }
 
     #[test]
@@ -1537,13 +1560,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("genoma-stroma-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("stroma.sock");
-        let heard = listener(&socket, "{\"Ok\":\"done\"}\n", 5);
+        let heard = listener(&socket, "{\"Ok\":\"done\"}\n", 6);
         let c = Compositor::new(Backend::Stroma { socket });
         assert_eq!(c.focus_workspace("4"), Ok(()));
         assert_eq!(c.close_window("3"), Ok(()));
         assert_eq!(c.quit(), Ok(()));
         assert_eq!(c.showing_permission(7), Ok(()));
         assert_eq!(c.answer_permission(7, "always"), Ok(()));
+        assert_eq!(c.zoom_to(2.5, Some("DP-1")), Ok(()));
         assert!(c.answer_permission(7, "maybe").is_err(), "said before it is sent");
         let heard = heard.join().unwrap();
         assert_eq!(heard[0].trim(), r#"{"action":{"action":"show-room","with":4}}"#);
@@ -1552,6 +1576,7 @@ mod tests {
         let said = |i: usize| serde_json::from_str::<Value>(heard[i].trim()).unwrap();
         assert_eq!(said(3), serde_json::json!({ "showing-permission": 7 }));
         assert_eq!(said(4), serde_json::json!({ "answer-permission": { "id": 7, "answer": "always" } }));
+        assert_eq!(said(5), serde_json::json!({ "action": { "action": "zoom-to", "with": [250, "DP-1"] } }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

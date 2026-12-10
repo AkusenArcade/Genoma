@@ -215,6 +215,11 @@ pub struct DrawList {
     /// [`upright`] of the target's size, and drawn onto it turned so. A
     /// screen standing on its side.
     pub turn: u8,
+    /// The part of it shown, over the whole target: x0, y0, x1, y1, as
+    /// fractions of its size. None, the usual: all of it. A screen zoomed
+    /// in: the list is drawn as ever, at its own size, and this much of it
+    /// grown to fill the target.
+    pub part: Option<[f32; 4]>,
 }
 
 /// The size a list is composed at for a target of `size` pixels turned by
@@ -840,6 +845,12 @@ impl DrawList {
         out
     }
 
+    /// Whether it lands on its target as it is drawn: neither turned nor
+    /// shown in part.
+    pub(crate) fn is_straight(&self) -> bool {
+        self.turn == 0 && self.part.is_none()
+    }
+
     /// Whether anything drawn so far may leave paint in `area` (x0, y0,
     /// x1, y1, physical pixels): a frosted glass over nothing is none.
     pub fn paints_within(&self, area: [f32; 4]) -> bool {
@@ -852,6 +863,7 @@ impl DrawList {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.turn.hash(&mut h);
+        self.part.map(|p| p.map(f32::to_bits)).hash(&mut h);
         for b in &self.breaks {
             (b.rects, b.paths, b.images, b.shaders, b.emitters, b.texts).hash(&mut h);
         }

@@ -32,6 +32,11 @@ changes what a shell sees.
 - An image's mask may be another picture read at a part of its own
   (`Mask::uv`) and reach whole below full alpha (`Mask::full_at`): a
   compositor cuts a window's frost to where the window's picture is.
+- `DrawList::part` (genoma-render): only a part of a frame shown, grown to
+  fill its target, upright or turned, SDR or HDR. A compositor's zoom.
+- `compositor.zoom` and `compositor:zoom_to(times, output)`: Stroma's zoom,
+  each output's apart; `zoom` is nil where the compositor has none it tells
+  of.
 
 ### Changed
 

@@ -965,6 +965,10 @@ export type Compositor = {
     -- A program waiting for a source to share, chosen in Stroma's overview
     -- (what it takes: monitors, windows); nil when none is.
     read picking: { app_id: string, monitors: boolean, windows: boolean }?,
+    -- The outputs whose picture is shown larger, and how many times
+    -- ({ ["DP-1"] = 2.5 }); empty when none is, nil where the compositor
+    -- has no zoom it tells of (only Stroma has).
+    read zoom: { [string]: number }?,
     -- compositor:workspaces("DP-1"), every output's without one, in order.
     workspaces: (self: Compositor, output: string?) -> { Workspace },
     -- compositor:active("DP-1") → the workspace shown there.
@@ -986,6 +990,10 @@ export type Compositor = {
     -- compositor:showing_pick(): the shell shows what is being chosen to
     -- share, so Stroma's overview drops its own field.
     showing_pick: (self: Compositor) -> (),
+    -- compositor:zoom_to(2.5, "DP-1"): the output's picture that many times
+    -- larger, around the pointer (the pointer's output without one); 1 is
+    -- out. Stroma's: an error elsewhere.
+    zoom_to: (self: Compositor, times: number, output: string?) -> (),
     -- compositor:cancel_pick(): nothing is shared, the choice cancelled.
     cancel_pick: (self: Compositor) -> (),
     -- The workspace delta places down (negative: up) from the one shown on

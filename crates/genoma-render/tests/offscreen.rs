@@ -173,6 +173,46 @@ fn a_turned_list_is_the_upright_picture_turned() {
     }
 }
 
+/// A list shown in part (`DrawList::part`): that much of it fills the
+/// target, upright or turned; drawn whole again once the part is none.
+#[test]
+fn a_part_of_a_list_fills_the_target() {
+    use genoma_render::Rect;
+    let fonts = Arc::new(Mutex::new(glyphon::cosmic_text::FontSystem::new_with_locale_and_db("en".into(), Default::default())));
+    let renderer = match Renderer::spawn(None, fonts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("no Vulkan device, skipped: {e}");
+            return;
+        }
+    };
+    // Four quarters, each its own colour.
+    let base = Rect { clip: Rect::NO_CLIP, transform: Rect::IDENTITY, ..bytemuck::Zeroable::zeroed() };
+    let mut list = DrawList::default();
+    for (x, y, fill) in [(0.0, 0.0, [1.0, 0.0, 0.0, 1.0]), (32.0, 0.0, [0.0, 1.0, 0.0, 1.0]), (0.0, 32.0, [0.0, 0.0, 1.0, 1.0]), (32.0, 32.0, [1.0, 1.0, 1.0, 1.0])] {
+        list.push_rect(Rect { origin: [x, y], size: [32.0, 32.0], level: 1.0, fill, arc: Rect::WHOLE, ..base });
+    }
+    let colour = |got: &[u8], x: usize, y: usize| [got[(y * 64 + x) * 4], got[(y * 64 + x) * 4 + 1], got[(y * 64 + x) * 4 + 2]];
+    // The bottom right quarter alone, twice as large: white everywhere.
+    list.part = Some([0.5, 0.5, 1.0, 1.0]);
+    let got = renderer.snapshot(64, 64, list.clone()).expect("in part");
+    for (x, y) in [(2, 2), (61, 2), (2, 61), (61, 61), (32, 32)] {
+        assert_eq!(colour(&got, x, y), [255, 255, 255], "{x},{y}");
+    }
+    // The middle: the four quarters meet there still, upside down on a
+    // screen turned by a half.
+    list.part = Some([0.25, 0.25, 0.75, 0.75]);
+    let got = renderer.snapshot(64, 64, list.clone()).expect("the middle");
+    assert_eq!([colour(&got, 8, 8), colour(&got, 56, 8), colour(&got, 8, 56), colour(&got, 56, 56)], [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]]);
+    list.turn = 2;
+    let got = renderer.snapshot(64, 64, list.clone()).expect("the middle, turned");
+    assert_eq!([colour(&got, 8, 8), colour(&got, 56, 8), colour(&got, 8, 56), colour(&got, 56, 56)], [[255, 255, 255], [0, 0, 255], [0, 255, 0], [255, 0, 0]]);
+    list.turn = 0;
+    list.part = None;
+    let got = renderer.snapshot(64, 64, list).expect("whole");
+    assert_eq!(colour(&got, 2, 2), [255, 0, 0]);
+}
+
 /// A mask read at its own part of another picture, reaching whole at its
 /// `full_at`: a window's frost cut to where its picture is there
 /// (Stroma, a see-through X11 window whose client empties it as it

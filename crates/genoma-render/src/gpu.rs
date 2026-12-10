@@ -426,7 +426,7 @@ impl Gpu {
         let frosts = frosts_of(list);
         self.render(&mut encoder, &view, format, id, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
         if encoding.canvas().is_some() {
-            let from = if list.turn == 0 {
+            let from = if list.is_straight() {
                 view
             } else {
                 if self.turned_canvas.get(&id).is_none_or(|(t, _)| [t.width(), t.height()] != target) {
@@ -444,17 +444,17 @@ impl Gpu {
                     self.turned_canvas.insert(id, (t, v));
                 }
                 let turned = self.turned_canvas[&id].1.clone();
-                self.draw_turned(&mut encoder, &view, [width, height], id, list.turn, &turned, target, format, &mut viewport);
+                self.draw_turned(&mut encoder, &view, [width, height], id, (list.turn, list.part), &turned, target, format, &mut viewport);
                 turned
             };
             let out = texture.create_view(&Default::default());
             let encode = self.encode.get_or_insert_with(|| encode::Encode::new(&self.device));
             encode.pass(&self.device, &self.queue, &mut encoder, id, encoding, &from, &out, texture.format());
-        } else if list.turn == 0 {
+        } else if list.is_straight() {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         } else {
             let out = texture.create_view(&Default::default());
-            self.draw_turned(&mut encoder, &view, [width, height], id, list.turn, &out, target, format, &mut viewport);
+            self.draw_turned(&mut encoder, &view, [width, height], id, (list.turn, list.part), &out, target, format, &mut viewport);
         }
         // Every other drawing is an SDR one's.
         self.canvas_now = Encoding::Sdr.canvas_params();
@@ -729,8 +729,9 @@ impl Gpu {
         let frosts = frosts_of(&list);
         let damage = with_frosts(damage, &frosts, [width, height]);
         self.damaged = damage;
-        // A turned frame is always drawn in a canvas: it is turned from it.
-        let use_canvas = turn != 0 || (target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK || !frosts.is_empty()));
+        // A turned frame, or one shown in part, is always drawn in a canvas:
+        // it is turned, or grown, from it.
+        let use_canvas = !list.is_straight() || (target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK || !frosts.is_empty()));
         if !use_canvas {
             target.canvas = None;
         } else if target.canvas.is_none() {
@@ -832,7 +833,7 @@ impl Gpu {
                 let target = self.targets.get_mut(&id).expect("target");
                 let canvas = target.canvas.as_mut().expect("canvas");
                 canvas.valid = true;
-                if turn == 0 {
+                if list.is_straight() {
                     encoder.copy_texture_to_texture(
                         canvas.texture.as_image_copy(),
                         frame.texture().as_image_copy(),
@@ -840,7 +841,7 @@ impl Gpu {
                     );
                 } else {
                     let from = canvas.view.clone();
-                    self.draw_turned(&mut encoder, &from, [width, height], id, turn, &frame_view, target_size, format, &mut viewport);
+                    self.draw_turned(&mut encoder, &from, [width, height], id, (turn, list.part), &frame_view, target_size, format, &mut viewport);
                 }
             }
             None => self.render(&mut encoder, &frame_view, format, id, [width, height], &list, &mut viewport, None, None),
@@ -901,7 +902,7 @@ impl Gpu {
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         let frosts = frosts_of(list);
         self.render(&mut encoder, &view, format, SNAPSHOT, [width, height], list, &mut viewport, None, Some((&texture, &frosts[..])));
-        let texture = if list.turn == 0 {
+        let texture = if list.is_straight() {
             texture
         } else {
             let out = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -915,7 +916,7 @@ impl Gpu {
                 view_formats: &[],
             });
             let out_view = out.create_view(&Default::default());
-            self.draw_turned(&mut encoder, &view, [width, height], SNAPSHOT, list.turn, &out_view, target, format, &mut viewport);
+            self.draw_turned(&mut encoder, &view, [width, height], SNAPSHOT, (list.turn, list.part), &out_view, target, format, &mut viewport);
             out
         };
         let [width, height] = target;
@@ -1018,7 +1019,8 @@ impl Gpu {
 
     /// An upright picture (`from`, `upright` large) drawn turned by `turn`
     /// onto `to`, `size` large: a screen on its side. Pixel for pixel, as a
-    /// quarter turn takes texel centres to pixel centres.
+    /// quarter turn takes texel centres to pixel centres; with `part`, that
+    /// much of it alone, grown to fill it (`DrawList::part`).
     #[allow(clippy::too_many_arguments)]
     fn draw_turned(
         &mut self,
@@ -1026,7 +1028,7 @@ impl Gpu {
         from: &wgpu::TextureView,
         upright: [u32; 2],
         id: SurfaceId,
-        turn: u8,
+        (turn, part): (u8, Option<[f32; 4]>),
         to: &wgpu::TextureView,
         size: [u32; 2],
         format: wgpu::TextureFormat,
@@ -1044,7 +1046,7 @@ impl Gpu {
             height: upright[1],
             origin: [0.0, 0.0],
             size: up,
-            uv: [0.0, 0.0, 1.0, 1.0],
+            uv: part.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             radius: 0.0,
             alpha: 1.0,
             clip: crate::Rect::NO_CLIP,
