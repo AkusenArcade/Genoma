@@ -584,6 +584,7 @@ fn workspace_table(lua: &Lua, w: genoma_services::compositor::Workspace) -> mlua
     t.set("vacant", w.vacant)?;
     t.set("urgent", w.urgent)?;
     t.set("active_window", w.active_window)?;
+    t.set("preset", w.preset)?;
     Ok(t)
 }
 

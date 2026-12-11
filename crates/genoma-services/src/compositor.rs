@@ -50,6 +50,8 @@ pub struct Workspace {
     pub urgent: bool,
     /// The window that has, or last had, the focus on it.
     pub active_window: Option<String>,
+    /// The preset that divides it into zones, where one does: Stroma's.
+    pub preset: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -415,6 +417,7 @@ impl Compositor {
                 vacant: w.vacant,
                 urgent: w.is_urgent,
                 active_window: w.active_window_id.map(|i| i.to_string()),
+                preset: None,
             })
             .collect();
         let windows: Vec<Window> = model
@@ -573,6 +576,7 @@ impl Compositor {
                     vacant: w.get("windows").and_then(Value::as_u64).unwrap_or(0) == 0,
                     urgent: false,
                     active_window: text(w, "lastwindow").filter(|a| a.trim_start_matches("0x").bytes().any(|b| b != b'0')),
+                    preset: None,
                 })
             })
             .collect();
@@ -722,6 +726,7 @@ impl Compositor {
                             vacant: w.get("occupied").and_then(Value::as_bool) == Some(false),
                             urgent: w.get("urgent").and_then(Value::as_bool).unwrap_or(false),
                             active_window: w.get("focused_window").and_then(id_of),
+                            preset: None,
                         })
                     })
                     .collect();
@@ -894,6 +899,7 @@ impl Compositor {
                         vacant: flag(r, "vacant"),
                         urgent: flag(r, "urgent"),
                         active_window: id(r.get("focused_window")),
+                        preset: text(r, "preset"),
                     })
                 })
                 .collect();
@@ -1075,6 +1081,7 @@ impl Compositor {
                     vacant: false,
                     urgent: w.state & 2 != 0,
                     active_window: None,
+                    preset: None,
                 }
             })
             .collect();
@@ -1518,7 +1525,7 @@ mod tests {
     fn stroma_snapshots_reach_the_common_model() {
         let c = Compositor::new(Backend::Stroma { socket: PathBuf::from("/nonexistent") });
         c.line(r#"{"Ok":"done"}"#);
-        c.line(r#"{"rooms":[{"id":1,"index":1,"name":null,"monitor":"STROMA-1","shown":true,"focused":true,"vacant":false,"urgent":false,"focused_window":3},{"id":4,"index":2,"name":"web","monitor":"STROMA-1","shown":false,"focused":false,"vacant":true,"urgent":false,"focused_window":null}]}"#);
+        c.line(r#"{"rooms":[{"id":1,"index":1,"name":null,"monitor":"STROMA-1","shown":true,"focused":true,"vacant":false,"urgent":false,"focused_window":3,"preset":"stage"},{"id":4,"index":2,"name":"web","monitor":"STROMA-1","shown":false,"focused":false,"vacant":true,"urgent":false,"focused_window":null}]}"#);
         c.line(r#"{"windows":[{"id":3,"app_id":"foot","title":"~","room":1,"focused":true,"selected":false,"rect":[12,12,942,1056],"place":[12,12,942,1056],"column":1,"row":1,"pid":4242,"floating":false,"urgent":false}]}"#);
         c.line(r#"{"focus":3}"#);
         c.line(r#"{"keyboard":{"layouts":["English (US)","Italian"],"current":1}}"#);
@@ -1527,6 +1534,7 @@ mod tests {
         assert_eq!((spaces[0].name.as_deref(), spaces[1].name.as_deref()), (None, Some("web")));
         assert!(spaces[0].active && spaces[0].focused && spaces[1].vacant);
         assert_eq!(spaces[0].active_window.as_deref(), Some("3"));
+        assert_eq!((spaces[0].preset.as_deref(), spaces[1].preset.as_deref()), (Some("stage"), None));
         assert_eq!(c.title.get().as_deref(), Some("~"));
         let w = c.focused_window().unwrap();
         assert_eq!((w.app_id.as_deref(), w.pid, w.workspace.as_deref()), (Some("foot"), Some(4242), Some("1")));

@@ -10,6 +10,7 @@ changes what a shell sees.
 
 ### Added
 
+- A workspace's `preset`: what divides a Stroma room into zones.
 - `compositor.keyboard.latched` and `.locked`: the modifiers Stroma's
   sticky keys keep, for the next key and until they are pressed again.
 - `DrawList::recolour` (genoma-render): a whole frame's colours taken

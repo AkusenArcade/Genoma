@@ -3328,6 +3328,7 @@ A screen being captured. Hyprland says only that one is.
 | `vacant` | `boolean` | Always false through the standard protocols, which do not say. |
 | `urgent` | `boolean` |  |
 | `active_window` | `string?` | The window that has, or last had, the focus on it. |
+| `preset` | `string?` | The preset that divides it into zones: Stroma's. |
 
 ### DisplayMode
 

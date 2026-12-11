@@ -923,6 +923,8 @@ export type Workspace = {
     urgent: boolean,
     -- The window that has, or last had, the focus on it.
     active_window: string?,
+    -- The preset that divides it into zones: Stroma's.
+    preset: string?,
 }
 
 -- @genoma/compositor: niri, Hyprland or Umbriel, whichever runs; any other
