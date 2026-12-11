@@ -943,8 +943,10 @@ export type Compositor = {
     -- The keyboard layouts, niri's, Hyprland's and Umbriel's; empty
     -- elsewhere. niri and Umbriel name them as xkb describes them
     -- ("English (US)"), Hyprland by code ("us"); `name` is the one in use,
-    -- in full, on all three.
-    read keyboard: { layouts: { string }, current: number?, name: string? },
+    -- in full, on all three. `latched` and `locked`: sticky keys' modifiers
+    -- ("shift", "ctrl", "alt", "super", "altgr", "level5") kept for the next
+    -- key, and until they are pressed again: Stroma's, empty elsewhere.
+    read keyboard: { layouts: { string }, current: number?, name: string?, latched: { string }, locked: { string } },
     -- The compositor's overview is open: niri and Umbriel.
     read overview: boolean,
     -- The screen being captured now: niri and Hyprland. Umbriel's IPC

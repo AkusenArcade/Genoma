@@ -615,6 +615,8 @@ impl UserData for CompositorRef {
             t.set("layouts", lua.create_sequence_from(k.layouts)?)?;
             t.set("current", k.current.map(|i| i + 1))?;
             t.set("name", k.name)?;
+            t.set("latched", lua.create_sequence_from(k.latched)?)?;
+            t.set("locked", lua.create_sequence_from(k.locked)?)?;
             Ok(t)
         });
         // compositor.overview → whether the compositor's overview is open

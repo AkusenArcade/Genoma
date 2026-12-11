@@ -10,6 +10,8 @@ changes what a shell sees.
 
 ### Added
 
+- `compositor.keyboard.latched` and `.locked`: the modifiers Stroma's
+  sticky keys keep, for the next key and until they are pressed again.
 - `DrawList::recolour` (genoma-render): a whole frame's colours taken
   through a matrix, and inverted, last of all: a compositor's colour
   filters.

@@ -110,6 +110,10 @@ pub struct Keyboard {
     pub current: Option<usize>,
     /// The one in use, by its full name ("Italian"): what to show.
     pub name: Option<String>,
+    /// Sticky keys' modifiers (shift, ctrl, alt, super, altgr, level5):
+    /// kept for the next key, and until they are pressed again. Stroma's.
+    pub latched: Vec<String>,
+    pub locked: Vec<String>,
 }
 
 /// Where [`Compositor::switch_layout`] goes.
@@ -780,7 +784,7 @@ impl Compositor {
                     .collect();
                 let current = data.and_then(|d| d.get("current_index")).and_then(Value::as_u64).map(|i| i as usize).filter(|i| *i < layouts.len());
                 let name = current.map(|i| layouts[i].clone());
-                self.set_keyboard(Keyboard { layouts, current, name });
+                self.set_keyboard(Keyboard { layouts, current, name, ..Keyboard::default() });
             }
             _ => {}
         }
@@ -924,10 +928,11 @@ impl Compositor {
         } else if let Some(focus) = event.get("focus") {
             self.set_focused(id(Some(focus)));
         } else if let Some(k) = event.get("keyboard") {
-            let layouts: Vec<String> = k.get("layouts").and_then(Value::as_array).into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+            let words = |key: &str| -> Vec<String> { k.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect() };
+            let layouts = words("layouts");
             let current = k.get("current").and_then(Value::as_u64).map(|i| i as usize).filter(|i| *i < layouts.len());
             let name = current.map(|i| layouts[i].clone());
-            self.set_keyboard(Keyboard { layouts, current, name });
+            self.set_keyboard(Keyboard { layouts, current, name, latched: words("latched"), locked: words("locked") });
         } else if let Some(picking) = event.get("picking") {
             let flag = |k: &str| picking.get(k).and_then(Value::as_bool).unwrap_or(false);
             let now = picking.is_object().then(|| PickAsk { app_id: text(picking, "app_id").unwrap_or_default(), monitors: flag("monitors"), windows: flag("windows") });
@@ -1435,7 +1440,7 @@ fn hyprland_keyboard_of(devices: &Value) -> Keyboard {
     let layouts: Vec<String> =
         main.get("layout").and_then(Value::as_str).unwrap_or("").split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
     let current = main.get("active_layout_index").and_then(Value::as_u64).map(|i| i as usize).filter(|i| *i < layouts.len());
-    Keyboard { layouts, current, name: text(main, "active_keymap") }
+    Keyboard { layouts, current, name: text(main, "active_keymap"), ..Keyboard::default() }
 }
 
 /// A window address, checked to be one: it goes into a Lua string.
@@ -1547,6 +1552,13 @@ mod tests {
         assert_eq!(c.picking.get_untracked().flatten(), Some(PickAsk { app_id: "com.obsproject.Studio".into(), monitors: true, windows: false }));
         c.line(r#"{"picking":null}"#);
         assert_eq!(c.picking.get_untracked().flatten(), None);
+        // Sticky keys' modifiers, while any is kept.
+        c.line(r#"{"keyboard":{"layouts":["English (US)","Italian"],"current":1,"latched":["ctrl"],"locked":["shift"]}}"#);
+        let k = c.keyboard.get_untracked().unwrap();
+        assert_eq!((k.current, k.latched, k.locked), (Some(1), vec!["ctrl".to_owned()], vec!["shift".to_owned()]));
+        c.line(r#"{"keyboard":{"layouts":["English (US)","Italian"],"current":1}}"#);
+        let k = c.keyboard.get_untracked().unwrap();
+        assert!(k.latched.is_empty() && k.locked.is_empty());
         // Its zoom: not told yet, one monitor's, none's.
         assert_eq!(c.zoom.get_untracked().flatten(), None);
         c.line(r#"{"zoom":[{"monitor":"DP-1","percent":250}]}"#);
@@ -1653,7 +1665,7 @@ mod tests {
         ] });
         assert_eq!(
             hyprland_keyboard_of(&devices),
-            Keyboard { layouts: vec!["us".into(), "it".into()], current: Some(1), name: Some("Italian".into()) }
+            Keyboard { layouts: vec!["us".into(), "it".into()], current: Some(1), name: Some("Italian".into()), ..Keyboard::default() }
         );
         assert_eq!(hyprland_keyboard_of(&Value::Null), Keyboard::default());
     }
