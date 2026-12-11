@@ -32,6 +32,7 @@ pub mod path;
 pub mod wire;
 mod write;
 pub mod particles;
+mod recolour;
 mod rect;
 pub mod shader;
 pub mod sim;
@@ -224,6 +225,19 @@ pub struct DrawList {
     /// own size, in the upright target's pixels: what is not grown with the
     /// rest, a compositor's pointer drawn sharp. Nothing without a part.
     pub above: Vec<Image>,
+    /// The whole frame's colours changed, everything on it (and `above`
+    /// it) alike. None, the usual: as drawn. A compositor's colour filter.
+    pub recolour: Option<Recolour>,
+}
+
+/// How a whole frame's colours are changed ([`DrawList::recolour`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recolour {
+    /// Linear RGB to linear RGB, by rows, applied to a column.
+    pub matrix: [[f32; 3]; 3],
+    /// What the matrix leaves then inverted, as it is encoded: white is
+    /// black, and the greys between look as far apart as they did.
+    pub inverted: bool,
 }
 
 /// The size a list is composed at for a target of `size` pixels turned by
@@ -692,7 +706,7 @@ impl DrawList {
     /// count of anything, is the whole surface; so is a change over more
     /// than half of it, which a whole frame draws as cheaply.
     pub fn damage(&self, before: &DrawList, viewport: [u32; 2]) -> Damage {
-        if self.turn != before.turn {
+        if self.turn != before.turn || self.part != before.part || self.recolour != before.recolour {
             return Damage::Whole;
         }
         let counts = |l: &DrawList| [l.rects.len(), l.paths.len(), l.images.len(), l.shaders.len(), l.emitters.len(), l.texts.len()];
@@ -850,9 +864,9 @@ impl DrawList {
     }
 
     /// Whether it lands on its target as it is drawn: neither turned nor
-    /// shown in part.
+    /// shown in part, its colours its own.
     pub(crate) fn is_straight(&self) -> bool {
-        self.turn == 0 && self.part.is_none()
+        self.turn == 0 && self.part.is_none() && self.recolour.is_none()
     }
 
     /// Whether anything drawn so far may leave paint in `area` (x0, y0,
@@ -868,6 +882,7 @@ impl DrawList {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.turn.hash(&mut h);
         self.part.map(|p| p.map(f32::to_bits)).hash(&mut h);
+        self.recolour.map(|r| (r.matrix.map(|row| row.map(f32::to_bits)), r.inverted)).hash(&mut h);
         for i in &self.above {
             (i.key, i.origin.map(f32::to_bits), i.size.map(f32::to_bits), i.alpha.to_bits()).hash(&mut h);
         }

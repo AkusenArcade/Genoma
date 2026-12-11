@@ -72,6 +72,10 @@ pub(crate) struct Gpu {
     /// An HDR screen on its side: its frame turned in half floats before
     /// it is encoded.
     turned_canvas: HashMap<SurfaceId, (wgpu::Texture, wgpu::TextureView)>,
+    /// What a turned surface's frame, or a part of one, is drawn into
+    /// before its colours are changed (`DrawList::recolour`).
+    between: HashMap<SurfaceId, (wgpu::Texture, wgpu::TextureView)>,
+    recolour: Option<crate::recolour::Pass>,
     /// What the image shader is told of the screen being drawn
     /// (`Encoding::canvas_params`): SDR but while an HDR screen draws.
     canvas_now: [f32; 2],
@@ -279,6 +283,8 @@ impl Gpu {
             encodings: HashMap::new(),
             encode: None,
             turned_canvas: HashMap::new(),
+            between: HashMap::new(),
+            recolour: None,
             canvas_now: Encoding::Sdr.canvas_params(),
             sync_fd,
             spent: Default::default(),
@@ -338,6 +344,7 @@ impl Gpu {
         if !self.kept_targets.values().any(|(_, o)| *o == id) {
             self.into_canvas.remove(&id);
             self.turned_canvas.remove(&id);
+            self.between.remove(&id);
             self.chains.remove(&id);
             self.let_go(id, std::collections::HashSet::new());
         }
@@ -358,6 +365,7 @@ impl Gpu {
             }
         }
         self.turned_canvas.remove(&id);
+        self.between.remove(&id);
     }
 
     /// `list` drawn into the target kept under `key`, and waited for here,
@@ -1017,11 +1025,31 @@ impl Gpu {
         Ok(out)
     }
 
+    /// The picture a surface's frame is turned into before its colours are
+    /// changed, `size` large.
+    fn between(&mut self, id: SurfaceId, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::TextureView {
+        if self.between.get(&id).is_none_or(|(t, _)| [t.width(), t.height()] != size || t.format() != format) {
+            let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("turned, to recolour"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let v = t.create_view(&Default::default());
+            self.between.insert(id, (t, v));
+        }
+        self.between[&id].1.clone()
+    }
+
     /// An upright picture (`from`, `upright` large) drawn turned by `turn`
     /// onto `to`, `size` large: a screen on its side. Pixel for pixel, as a
     /// quarter turn takes texel centres to pixel centres; with `part`, that
     /// much of it alone, grown to fill it (`DrawList::part`), and what is
-    /// `above` it.
+    /// `above` it. Its colours changed as it asks (`DrawList::recolour`).
     #[allow(clippy::too_many_arguments)]
     fn draw_turned(
         &mut self,
@@ -1036,6 +1064,18 @@ impl Gpu {
         viewport: &mut glyphon::Viewport,
     ) {
         let key = turned_key(id);
+        // Its colours changed: turned into a picture of its own first, when
+        // it is, and that recoloured onto `to`.
+        if let Some(how) = shown.recolour {
+            let between = (shown.turn != 0 || shown.part.is_some()).then(|| self.between(id, size, format));
+            if let Some(between) = &between {
+                let plain = DrawList { turn: shown.turn, part: shown.part, above: shown.above.clone(), ..Default::default() };
+                self.draw_turned(encoder, from, upright, id, &plain, between, size, format, viewport);
+            }
+            let pass = self.recolour.get_or_insert_with(|| crate::recolour::Pass::new(&self.device));
+            pass.draw(&self.device, encoder, &how, between.as_ref().unwrap_or(from), to, format);
+            return;
+        }
         let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
         images.adopt(id, &self.device, key, from, u64::from(upright[0]) * u64::from(upright[1]) * 4);
         let up = [upright[0] as f32, upright[1] as f32];

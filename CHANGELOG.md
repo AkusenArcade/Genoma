@@ -10,6 +10,9 @@ changes what a shell sees.
 
 ### Added
 
+- `DrawList::recolour` (genoma-render): a whole frame's colours taken
+  through a matrix, and inverted, last of all: a compositor's colour
+  filters.
 - `Renderer::encode(owner, Encoding)` (genoma-render): a compositor's
   screen in HDR. Its frame is drawn in half floats as an SDR screen's is,
   then written into its 10-bit buffers (`AB30`, `XB30`) as PQ over

@@ -237,6 +237,50 @@ fn a_part_of_a_list_fills_the_target() {
     assert_eq!(colour(&got, 2, 2), [255, 0, 0]);
 }
 
+/// A whole frame recoloured (`DrawList::recolour`): by its matrix, in light
+/// and not in its encoding, inverted, and turned or in part as well.
+#[test]
+fn a_frame_is_recoloured() {
+    use genoma_render::{Recolour, Rect};
+    let fonts = Arc::new(Mutex::new(glyphon::cosmic_text::FontSystem::new_with_locale_and_db("en".into(), Default::default())));
+    let renderer = match Renderer::spawn(None, fonts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("no Vulkan device, skipped: {e}");
+            return;
+        }
+    };
+    const SAME: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let base = Rect { clip: Rect::NO_CLIP, transform: Rect::IDENTITY, ..bytemuck::Zeroable::zeroed() };
+    let mut list = DrawList::default();
+    for (x, fill) in [(0.0, [1.0, 0.0, 0.0, 1.0]), (32.0, [0.2, 0.6, 0.8, 1.0])] {
+        list.push_rect(Rect { origin: [x, 0.0], size: [32.0, 64.0], level: 1.0, fill, arc: Rect::WHOLE, ..base });
+    }
+    let colours = |list: &DrawList| {
+        let got = renderer.snapshot(64, 64, list.clone()).expect("drawn");
+        [8, 56].map(|x: usize| [got[(32 * 64 + x) * 4], got[(32 * 64 + x) * 4 + 1], got[(32 * 64 + x) * 4 + 2]])
+    };
+    assert_eq!(colours(&list), [[255, 0, 0], [51, 153, 204]]);
+    // As it is: the pass itself changes nothing.
+    list.recolour = Some(Recolour { matrix: SAME, inverted: false });
+    assert_eq!(colours(&list), [[255, 0, 0], [51, 153, 204]]);
+    list.recolour = Some(Recolour { matrix: SAME, inverted: true });
+    assert_eq!(colours(&list), [[0, 255, 255], [204, 102, 51]]);
+    // Red alone, as grey: whole light stays whole, 0.2 is 0.2's light.
+    list.recolour = Some(Recolour { matrix: [[1.0, 0.0, 0.0]; 3], inverted: false });
+    assert_eq!(colours(&list), [[255; 3], [51; 3]]);
+    // Half the light is not half the number.
+    list.recolour = Some(Recolour { matrix: [[0.5, 0.0, 0.0]; 3], inverted: false });
+    assert_eq!(colours(&list)[0], [186; 3]);
+    // Turned by a half, and its right half alone.
+    list.recolour = Some(Recolour { matrix: [[1.0, 0.0, 0.0]; 3], inverted: false });
+    list.turn = 2;
+    assert_eq!(colours(&list), [[51; 3], [255; 3]]);
+    list.turn = 0;
+    list.part = Some([0.5, 0.0, 1.0, 0.5]);
+    assert_eq!(colours(&list), [[51; 3], [51; 3]]);
+}
+
 /// A mask read at its own part of another picture, reaching whole at its
 /// `full_at`: a window's frost cut to where its picture is there
 /// (Stroma, a see-through X11 window whose client empties it as it
