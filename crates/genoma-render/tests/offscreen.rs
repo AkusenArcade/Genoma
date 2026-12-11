@@ -207,7 +207,31 @@ fn a_part_of_a_list_fills_the_target() {
     list.turn = 2;
     let got = renderer.snapshot(64, 64, list.clone()).expect("the middle, turned");
     assert_eq!([colour(&got, 8, 8), colour(&got, 56, 8), colour(&got, 8, 56), colour(&got, 56, 56)], [[255, 255, 255], [0, 0, 255], [0, 255, 0], [255, 0, 0]]);
+    // What is above it: at its own size, in its own place, turned with the
+    // screen.
+    let black = genoma_render::Image {
+        key: 0xb1ac,
+        pixels: Arc::new(vec![0, 0, 0, 255]),
+        width: 1,
+        height: 1,
+        origin: [4.0, 4.0],
+        size: [8.0, 8.0],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        radius: 0.0,
+        alpha: 1.0,
+        clip: Rect::NO_CLIP,
+        fade: [0.0; 4],
+        transform: Rect::IDENTITY,
+        filter: genoma_render::Image::NO_FILTER,
+        mask: None,
+        blend: 0,
+    };
+    list.above.push(black);
+    let got = renderer.snapshot(64, 64, list.clone()).expect("with something above, turned");
+    assert_eq!([colour(&got, 55, 55), colour(&got, 50, 55), colour(&got, 8, 8)], [[0, 0, 0], [255, 0, 0], [255, 255, 255]]);
     list.turn = 0;
+    let got = renderer.snapshot(64, 64, list.clone()).expect("with something above");
+    assert_eq!([colour(&got, 8, 8), colour(&got, 13, 8), colour(&got, 2, 2)], [[0, 0, 0], [255, 0, 0], [255, 0, 0]]);
     list.part = None;
     let got = renderer.snapshot(64, 64, list).expect("whole");
     assert_eq!(colour(&got, 2, 2), [255, 0, 0]);

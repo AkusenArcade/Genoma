@@ -34,6 +34,8 @@ changes what a shell sees.
   compositor cuts a window's frost to where the window's picture is.
 - `DrawList::part` (genoma-render): only a part of a frame shown, grown to
   fill its target, upright or turned, SDR or HDR. A compositor's zoom.
+  `DrawList::above` is what is drawn over it at the target's own pixels,
+  not grown: its pointer.
 - `compositor.zoom` and `compositor:zoom_to(times, output)`: Stroma's zoom,
   each output's apart; `zoom` is nil where the compositor has none it tells
   of.

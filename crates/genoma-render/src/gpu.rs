@@ -444,7 +444,7 @@ impl Gpu {
                     self.turned_canvas.insert(id, (t, v));
                 }
                 let turned = self.turned_canvas[&id].1.clone();
-                self.draw_turned(&mut encoder, &view, [width, height], id, (list.turn, list.part), &turned, target, format, &mut viewport);
+                self.draw_turned(&mut encoder, &view, [width, height], id, list, &turned, target, format, &mut viewport);
                 turned
             };
             let out = texture.create_view(&Default::default());
@@ -454,7 +454,7 @@ impl Gpu {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         } else {
             let out = texture.create_view(&Default::default());
-            self.draw_turned(&mut encoder, &view, [width, height], id, (list.turn, list.part), &out, target, format, &mut viewport);
+            self.draw_turned(&mut encoder, &view, [width, height], id, list, &out, target, format, &mut viewport);
         }
         // Every other drawing is an SDR one's.
         self.canvas_now = Encoding::Sdr.canvas_params();
@@ -841,7 +841,7 @@ impl Gpu {
                     );
                 } else {
                     let from = canvas.view.clone();
-                    self.draw_turned(&mut encoder, &from, [width, height], id, (turn, list.part), &frame_view, target_size, format, &mut viewport);
+                    self.draw_turned(&mut encoder, &from, [width, height], id, &list, &frame_view, target_size, format, &mut viewport);
                 }
             }
             None => self.render(&mut encoder, &frame_view, format, id, [width, height], &list, &mut viewport, None, None),
@@ -916,7 +916,7 @@ impl Gpu {
                 view_formats: &[],
             });
             let out_view = out.create_view(&Default::default());
-            self.draw_turned(&mut encoder, &view, [width, height], SNAPSHOT, (list.turn, list.part), &out_view, target, format, &mut viewport);
+            self.draw_turned(&mut encoder, &view, [width, height], SNAPSHOT, list, &out_view, target, format, &mut viewport);
             out
         };
         let [width, height] = target;
@@ -1020,7 +1020,8 @@ impl Gpu {
     /// An upright picture (`from`, `upright` large) drawn turned by `turn`
     /// onto `to`, `size` large: a screen on its side. Pixel for pixel, as a
     /// quarter turn takes texel centres to pixel centres; with `part`, that
-    /// much of it alone, grown to fill it (`DrawList::part`).
+    /// much of it alone, grown to fill it (`DrawList::part`), and what is
+    /// `above` it.
     #[allow(clippy::too_many_arguments)]
     fn draw_turned(
         &mut self,
@@ -1028,7 +1029,7 @@ impl Gpu {
         from: &wgpu::TextureView,
         upright: [u32; 2],
         id: SurfaceId,
-        (turn, part): (u8, Option<[f32; 4]>),
+        shown: &DrawList,
         to: &wgpu::TextureView,
         size: [u32; 2],
         format: wgpu::TextureFormat,
@@ -1038,6 +1039,7 @@ impl Gpu {
         let images = self.images.get_or_insert_with(|| image::Pipeline::new(&self.device, &self.queue, format));
         images.adopt(id, &self.device, key, from, u64::from(upright[0]) * u64::from(upright[1]) * 4);
         let up = [upright[0] as f32, upright[1] as f32];
+        let turned = crate::turn_matrix(shown.turn, up);
         let mut list = DrawList::default();
         list.push_image(crate::Image {
             key,
@@ -1046,16 +1048,21 @@ impl Gpu {
             height: upright[1],
             origin: [0.0, 0.0],
             size: up,
-            uv: part.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            uv: shown.part.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             radius: 0.0,
             alpha: 1.0,
             clip: crate::Rect::NO_CLIP,
             fade: [0.0; 4],
-            transform: crate::turn_matrix(turn, up),
+            transform: turned,
             filter: crate::Image::NO_FILTER,
             mask: None,
             blend: crate::Image::OPAQUE,
         });
+        if shown.part.is_some() {
+            for i in &shown.above {
+                list.push_image(crate::Image { transform: turned, ..i.clone() });
+            }
+        }
         self.render(encoder, to, format, id, size, &list, viewport, None, None);
     }
 
@@ -1491,7 +1498,7 @@ fn owned(owner: u32) -> SurfaceId {
 }
 
 fn shown_keys(list: &DrawList) -> std::collections::HashSet<u64> {
-    list.images.iter().flat_map(|i| std::iter::once(i.key).chain(i.mask.map(|m| m.key))).chain(list.groups.iter().map(|g| g.key)).collect()
+    list.images.iter().chain(&list.above).flat_map(|i| std::iter::once(i.key).chain(i.mask.map(|m| m.key))).chain(list.groups.iter().map(|g| g.key)).collect()
 }
 
 fn frosts_of(list: &DrawList) -> Vec<FrostAt> {

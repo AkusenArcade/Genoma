@@ -220,6 +220,10 @@ pub struct DrawList {
     /// in: the list is drawn as ever, at its own size, and this much of it
     /// grown to fill the target.
     pub part: Option<[f32; 4]>,
+    /// With `part`, pictures drawn over it on the target itself, at their
+    /// own size, in the upright target's pixels: what is not grown with the
+    /// rest, a compositor's pointer drawn sharp. Nothing without a part.
+    pub above: Vec<Image>,
 }
 
 /// The size a list is composed at for a target of `size` pixels turned by
@@ -864,6 +868,9 @@ impl DrawList {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.turn.hash(&mut h);
         self.part.map(|p| p.map(f32::to_bits)).hash(&mut h);
+        for i in &self.above {
+            (i.key, i.origin.map(f32::to_bits), i.size.map(f32::to_bits), i.alpha.to_bits()).hash(&mut h);
+        }
         for b in &self.breaks {
             (b.rects, b.paths, b.images, b.shaders, b.emitters, b.texts).hash(&mut h);
         }
