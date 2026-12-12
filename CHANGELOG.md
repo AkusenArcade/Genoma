@@ -10,6 +10,12 @@ changes what a shell sees.
 
 ### Added
 
+- `g.windows_soften(output, blur)`: how far out of focus a compositor that
+  draws the windows itself (Stroma, stroma-scene-v1 version 5) takes those
+  on a monitor while something of the interface stands open in front of
+  them; 0 brings them back. They move on the interface's `soften` timing,
+  now told to the compositor with `window_open`, `window_close` and
+  `window_move`.
 - A workspace's `preset`: what divides a Stroma room into zones.
 - `compositor.keyboard.latched` and `.locked`: the modifiers Stroma's
   sticky keys keep, for the next key and until they are pressed again.

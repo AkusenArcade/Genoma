@@ -18,7 +18,7 @@
     This protocol is private to Stroma and Genoma, and changes with them.
   </description>
 
-  <interface name="stroma_scene_manager_v1" version="4">
+  <interface name="stroma_scene_manager_v1" version="5">
     <request name="destroy" type="destructor"/>
 
     <request name="get_scene">
@@ -54,7 +54,9 @@
         One entry of the shell's timing set, for the compositor's motion
         that keeps the shell's pace: window_open (a window growing from the
         pointer), window_close (its content leaving), window_move (windows
-        making room, the camera going along its line). duration is in
+        making room, the camera going along its line), and since version 5
+        soften (the windows going out of focus behind the shell and back,
+        see soften). duration is in
         milliseconds, the shell's speed setting applied; the curve is a
         cubic Bezier's two control points. A spring instead has a stiffness
         above 0, with its damping (a coefficient, not a ratio) and mass,
@@ -100,6 +102,19 @@
         compositor's glass keeps its own colour.
       </description>
       <arg name="colour" type="uint"/>
+    </request>
+
+    <request name="soften" since="5">
+      <description summary="the windows on a monitor out of focus, behind the shell">
+        The windows on the monitor named output go out of focus by blur
+        logical units (a Gaussian's deviation), as far as the shell would
+        have them while something of its own stands open in front of them;
+        0 brings them back. The compositor goes there on the shell's soften
+        timing, and leaves a fullscreen window as it is. Sent when it
+        changes; never sent, nothing is softened.
+      </description>
+      <arg name="output" type="string"/>
+      <arg name="blur" type="fixed"/>
     </request>
   </interface>
 

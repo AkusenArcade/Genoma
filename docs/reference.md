@@ -735,6 +735,14 @@ windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_wi
 
 How a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 3) is to draw them: a ring inside each window's edge, `ring_width` logical units wide (2); the focused window's lit from `ring_from` to `ring_to` along `ring_angle` (165, degrees as CSS turns a gradient), mixed in sRGB as niri mixes its border; every other window's in `ring`. Colours are `#rrggbb` or `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint` (version 4) is a colour the compositor's own glass, its scratchpad's plate, takes a light hint of. Told with the next list sent, and again when it changes; elsewhere it does nothing.
 
+### `g.windows_soften`
+
+```luau
+windows_soften: (output: string, blur: number) -> ()
+```
+
+g.windows_soften("DP-1", 3): how far out of focus a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 5) takes the windows on a monitor, logical units, while something of the interface stands open in front of them; 0 brings them back. It moves there on the interface's `soften` timing, and a fullscreen window is left as it is. Told with the next list sent; elsewhere it does nothing.
+
 ### `g.pressed_at`
 
 ```luau

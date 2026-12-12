@@ -41,11 +41,16 @@ pub struct SceneOut {
     told: [Option<(u32, [f64; 4], [f64; 3])>; TIMED.len()],
     /// The windows' look told to the compositor (version 3).
     told_look: Option<genoma_core::window_look::WindowLook>,
+    /// How far out of focus the windows on each monitor were told to go
+    /// (version 5).
+    told_soften: std::collections::BTreeMap<String, f64>,
 }
 
 /// The interface's timing entries the compositor's own motion keeps pace
 /// with (`timing` in the protocol), when the interface defines them.
-const TIMED: [&str; 3] = ["window_open", "window_close", "window_move"];
+/// `soften` is the windows going out of focus behind the interface and
+/// back (version 5; an older compositor ignores a name it does not know).
+const TIMED: [&str; 4] = ["window_open", "window_close", "window_move", "soften"];
 
 impl SceneOut {
     /// There when the compositor offers the protocol and it is not refused.
@@ -53,7 +58,7 @@ impl SceneOut {
         if std::env::var_os("GENOMA_NO_SCENE").is_some() {
             return None;
         }
-        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=4, Ignore).ok()?;
+        let manager: StromaSceneManagerV1 = globals.bind(qh, 1..=5, Ignore).ok()?;
         let shm: WlShm = globals.bind(qh, 1..=1, Ignore).ok()?;
         // Not sealed: the compositor maps a pool to write as well as read.
         let fd = memfd(&[0; 4]).ok()?;
@@ -61,7 +66,7 @@ impl SceneOut {
         let pixel = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, Ignore);
         pool.destroy();
         log::info!("the compositor draws the layer surfaces' lists (stroma-scene-v1)");
-        Some(SceneOut { manager, encoder: Encoder::default(), pixel, told: [None; TIMED.len()], told_look: None })
+        Some(SceneOut { manager, encoder: Encoder::default(), pixel, told: [None; TIMED.len()], told_look: None, told_soften: Default::default() })
     }
 
     /// A frame's list sent for `scene`, with the resources it names that
@@ -69,6 +74,7 @@ impl SceneOut {
     pub fn send(&mut self, scene: &StromaSceneV1, list: &DrawList, blurs: &[Blur], glass: genoma_script::Glass, scale: f64) -> Result<(), String> {
         self.tell_timing();
         self.tell_look();
+        self.tell_soften();
         let (bytes, resources) = self.encoder.encode(list);
         for r in resources {
             let fd = sealed(&r.bytes).map_err(|e| e.to_string())?;
@@ -123,6 +129,20 @@ impl SceneOut {
                 self.manager.glass_tint(tint);
             }
             self.told_look = Some(look);
+        }
+    }
+
+    /// How far out of focus the windows on each monitor go, told for a
+    /// monitor when it changes.
+    fn tell_soften(&mut self) {
+        if self.manager.version() < 5 {
+            return;
+        }
+        for (output, blur) in genoma_core::soften::get() {
+            if self.told_soften.get(&output) != Some(&blur) {
+                self.manager.soften(output.clone(), blur);
+                self.told_soften.insert(output, blur);
+            }
         }
     }
 

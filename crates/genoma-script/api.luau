@@ -767,6 +767,13 @@ export type G = {
     -- plate, takes a light hint of. Told with the next list sent, and again
     -- when it changes; elsewhere it does nothing.
     windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string? }) -> (),
+    -- g.windows_soften("DP-1", 3): how far out of focus a compositor that
+    -- draws the windows itself (Stroma, stroma-scene-v1 version 5) takes
+    -- the windows on a monitor, logical units, while something of the
+    -- interface stands open in front of them; 0 brings them back. It moves
+    -- there on the interface's `soften` timing, and a fullscreen window is
+    -- left as it is. Told with the next list sent; elsewhere it does nothing.
+    windows_soften: (output: string, blur: number) -> (),
 
     -- Where on its surface the last press was, the pointer's or a finger's:
     -- where a menu opens.

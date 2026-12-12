@@ -3099,6 +3099,19 @@ impl Script {
                 Ok(())
             })?,
         )?;
+        // g.windows_soften("DP-1", 3): how far out of focus a compositor
+        // that draws the windows itself (Stroma) takes those on a monitor,
+        // logical units, while something of the interface stands open in
+        // front of them; 0 brings them back. It moves there on the
+        // interface's `soften` timing. Told with the next list; elsewhere
+        // nothing.
+        g.set(
+            "windows_soften",
+            lua.create_function(|_, (output, blur): (String, f64)| {
+                genoma_core::soften::set(&output, blur);
+                Ok(())
+            })?,
+        )?;
         // g.pressed_at() → x, y: where on its surface the last press was, of
         // the pointer or a finger: where a menu opens.
         let pressed_at = self.pressed_at.clone();
