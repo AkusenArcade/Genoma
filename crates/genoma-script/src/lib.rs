@@ -3081,7 +3081,9 @@ impl Script {
         // (Stroma) is to draw them: a ring inside each window's edge, the
         // focused one's lit from `ring_from` to `ring_to` along the angle,
         // the others' in `ring`; their corners; the colour its own glass
-        // takes a hint of. Told with the next list; elsewhere nothing.
+        // takes a hint of; how its tissues of windows are held
+        // (`tissue_opacity`, `tissue_padding`). Told with the next list;
+        // elsewhere nothing.
         g.set(
             "windows_look",
             lua.create_function(|_, t: mlua::Table| {
@@ -3104,6 +3106,10 @@ impl Script {
                     ring_angle: n("ring_angle", 165.0)?,
                     radius: n("radius", 20.0)?.max(0.0),
                     tint: if t.contains_key("tint")? { Some(colour("tint")?) } else { None },
+                    tissue: match (t.get::<Option<f64>>("tissue_opacity")?, t.get::<Option<f64>>("tissue_padding")?) {
+                        (None, None) => None,
+                        (o, p) => Some((o.unwrap_or(0.5).clamp(0.0, 1.0), p.unwrap_or(2.0).max(0.0))),
+                    },
                 });
                 Ok(())
             })?,

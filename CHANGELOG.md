@@ -10,6 +10,10 @@ changes what a shell sees.
 
 ### Added
 
+- `g.windows_look { tissue_opacity, tissue_padding }`: the shell's tissues,
+  told to a compositor that draws its own tissues of windows (Stroma,
+  stroma-scene-v1 version 6, `tissue_look`): the tray's fill and the
+  margin its windows are drawn in by.
 - `g.dbus.serve`: a method with `later = true` answers when it can. Its
   `call` gets an answer last, after the caller's name: `answer:reply(…)`
   sends the values in `returns`, `answer:fail(name, message)` an error,

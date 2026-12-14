@@ -20,6 +20,9 @@ pub struct WindowLook {
     pub radius: f64,
     /// The colour the compositor's own glass takes a hint of, if said.
     pub tint: Option<u32>,
+    /// The shell's tissues, if said: their fill's opacity and the padding
+    /// that holds what is side by side in them.
+    pub tissue: Option<(f64, f64)>,
 }
 
 thread_local! {

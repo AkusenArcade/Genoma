@@ -18,7 +18,7 @@
     This protocol is private to Stroma and Genoma, and changes with them.
   </description>
 
-  <interface name="stroma_scene_manager_v1" version="5">
+  <interface name="stroma_scene_manager_v1" version="6">
     <request name="destroy" type="destructor"/>
 
     <request name="get_scene">
@@ -115,6 +115,19 @@
       </description>
       <arg name="output" type="string"/>
       <arg name="blur" type="fixed"/>
+    </request>
+
+    <request name="tissue_look" since="6">
+      <description summary="how the shell holds things side by side">
+        The shell's own tissues, for the compositor's tissues of windows:
+        padding is the margin, logical units, by which the windows are
+        drawn in from their places inside the tray that holds them (twice
+        that between two of them); opacity, 0 to 1, is the tray's fill.
+        Sent when first known and again when it changes; never sent, the
+        compositor's own stay.
+      </description>
+      <arg name="opacity" type="fixed"/>
+      <arg name="padding" type="fixed"/>
     </request>
   </interface>
 

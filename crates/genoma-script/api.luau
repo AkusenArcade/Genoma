@@ -783,9 +783,12 @@ export type G = {
     -- border; every other window's in `ring`. Colours are `#rrggbb` or
     -- `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint`
     -- (version 4) is a colour the compositor's own glass, its scratchpad's
-    -- plate, takes a light hint of. Told with the next list sent, and again
-    -- when it changes; elsewhere it does nothing.
-    windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string? }) -> (),
+    -- plate, takes a light hint of. `tissue_opacity` and `tissue_padding`
+    -- (version 6) are the shell's tissues, for the compositor's tissues of
+    -- windows: the tray's fill (0.5) and the margin its windows are drawn
+    -- in by (2). Told with the next list sent, and again when it changes;
+    -- elsewhere it does nothing.
+    windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string?, tissue_opacity: number?, tissue_padding: number? }) -> (),
     -- g.windows_soften("DP-1", 3): how far out of focus a compositor that
     -- draws the windows itself (Stroma, stroma-scene-v1 version 5) takes
     -- the windows on a monitor, logical units, while something of the
