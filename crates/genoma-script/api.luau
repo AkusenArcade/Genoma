@@ -168,6 +168,17 @@ export type ServedRequest = {
     body: string,
 }
 
+-- What a `later = true` method's `call` gets last (g.dbus.serve): the
+-- answer it gives when it can, once.
+export type DbusAnswer = {
+    -- answer:reply(…): the values, in the signature `returns` gives.
+    reply: (self: DbusAnswer, ...any) -> (),
+    -- answer:fail(name, message): an error back to the caller.
+    fail: (self: DbusAnswer, name: string, message: string?) -> (),
+    -- answer:answered(): whether it was replied to or failed.
+    answered: (self: DbusAnswer) -> boolean,
+}
+
 export type Served = {
     -- obj:emit(interface, signal, …): the arguments in the signature the
     -- description gives that signal.
@@ -421,6 +432,14 @@ export type WindowSurface = {
     -- key, a refusal): `fullscreen` follows it here, or it is asked again
     -- only when its own answer next changes.
     on_fullscreen: ((on: boolean) -> ())?,
+    -- Another program's window it opens over, by the handle that program
+    -- exported ("wayland:<handle>", as a portal is given it): named
+    -- before its first commit (xdg-foreign). `x11:` handles are ignored.
+    parent: string?,
+    -- A dialog (xdg-dialog-v1): floated by the compositors that read it,
+    -- with a parent or without; `modal`, its parent waits on it.
+    dialog: boolean?,
+    modal: boolean?,
     [number]: any,
 }
 
@@ -814,7 +833,11 @@ export type G = {
         -- = "d", get = fn, set = fn? } }, signals = { Name = "x" } } }.
         -- Introspect, Ping and the Properties interface are answered from
         -- it; an error raised in `call` goes back to the caller. `call`
-        -- gets the arguments, then the caller's unique name. `path` may be
+        -- gets the arguments, then the caller's unique name. A method with
+        -- `later = true` answers when it can (a dialog's choice): `call`
+        -- also gets an answer, last, whose `:reply(…)` sends the values in
+        -- `returns` and `:fail(name, message)` an error, once; collected
+        -- unanswered, the caller gets NoReply. `path` may be
         -- a list: the same object under each. `queue = true` waits for a
         -- name that is taken, as it is for a moment at each reload.
         serve: (t: { [string]: any }) -> Served,

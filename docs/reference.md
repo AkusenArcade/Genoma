@@ -796,7 +796,7 @@ The interface's window given the focus with a token another program passed (a D-
 ### `g.dbus`
 
 ```luau
-dbus: { -- g.dbus.call { bus, destination, path, interface, method, -- signature, args, reply = function(ok, …) end }. call: (t: { [string]: any }) -> (), -- g.dbus.get { bus, destination, path, interface, property, reply }. get: (t: { [string]: any }) -> (), -- g.dbus.set { bus, destination, path, interface, property, -- signature, value, reply }. set: (t: { [string]: any }) -> (), -- g.dbus.watch { bus, sender, path, interface, member, on_signal }. watch: (t: { [string]: any }) -> Stoppable, -- g.dbus.variant("y", 2): a value with the type it takes in a `v`. variant: (signature: string, value: any) -> any, -- g.dbus.serve { bus, name, path, interfaces, queue, on_error }: an object -- on the bus (MPRIS, FileManager1), on a connection of its own. -- interfaces = { ["org.x.Y"] = { methods = { Name = { args = "s", -- returns = "su", call = fn } }, properties = { Name = { signature -- = "d", get = fn, set = fn? } }, signals = { Name = "x" } } }. -- Introspect, Ping and the Properties interface are answered from -- it; an error raised in `call` goes back to the caller. `call` -- gets the arguments, then the caller's unique name. `path` may be -- a list: the same object under each. `queue = true` waits for a -- name that is taken, as it is for a moment at each reload. serve: (t: { [string]: any }) -> Served }
+dbus: { -- g.dbus.call { bus, destination, path, interface, method, -- signature, args, reply = function(ok, …) end }. call: (t: { [string]: any }) -> (), -- g.dbus.get { bus, destination, path, interface, property, reply }. get: (t: { [string]: any }) -> (), -- g.dbus.set { bus, destination, path, interface, property, -- signature, value, reply }. set: (t: { [string]: any }) -> (), -- g.dbus.watch { bus, sender, path, interface, member, on_signal }. watch: (t: { [string]: any }) -> Stoppable, -- g.dbus.variant("y", 2): a value with the type it takes in a `v`. variant: (signature: string, value: any) -> any, -- g.dbus.serve { bus, name, path, interfaces, queue, on_error }: an object -- on the bus (MPRIS, FileManager1), on a connection of its own. -- interfaces = { ["org.x.Y"] = { methods = { Name = { args = "s", -- returns = "su", call = fn } }, properties = { Name = { signature -- = "d", get = fn, set = fn? } }, signals = { Name = "x" } } }. -- Introspect, Ping and the Properties interface are answered from -- it; an error raised in `call` goes back to the caller. `call` -- gets the arguments, then the caller's unique name. A method with -- `later = true` answers when it can (a dialog's choice): `call` -- also gets an answer, last, whose `:reply(…)` sends the values in -- `returns` and `:fail(name, message)` an error, once; collected -- unanswered, the caller gets NoReply. `path` may be -- a list: the same object under each. `queue = true` waits for a -- name that is taken, as it is for a moment at each reload. serve: (t: { [string]: any }) -> Served }
 ```
 
 ### `g.pam`
@@ -3073,6 +3073,16 @@ size (bytes) and modified (seconds since 1970) with `details = true`.
 | `headers` | `{ [string]: string }` | By lower-case name. |
 | `body` | `string` |  |
 
+### DbusAnswer
+
+What a `later = true` method's `call` gets last (g.dbus.serve): the answer it gives when it can, once.
+
+| Field | Type | |
+|---|---|---|
+| `reply` | `(self: DbusAnswer, ...any) -> ()` | answer:reply(…): the values, in the signature `returns` gives. |
+| `fail` | `(self: DbusAnswer, name: string, message: string?) -> ()` | answer:fail(name, message): an error back to the caller. |
+| `answered` | `(self: DbusAnswer) -> boolean` | answer:answered(): whether it was replied to or failed. |
+
 ### Served
 
 | Field | Type | |
@@ -3251,6 +3261,9 @@ g.drag_picture { … }: what is seen under the pointer while something is dragge
 | `on_close` | `(() -> ())?` | The compositor asks to close it. With this, it is only told, and goes when `present` lets it go; without, it closes itself for good. |
 | `fullscreen` | `(boolean \| () -> boolean)?` | On the whole screen, or a function saying when: asked of the compositor each time the answer changes (true before it opens, it opens there). The compositor may refuse or end it on its own. |
 | `on_fullscreen` | `((on: boolean) -> ())?` | The compositor put it on the whole screen or took it off (its own key, a refusal): `fullscreen` follows it here, or it is asked again only when its own answer next changes. |
+| `parent` | `string?` | Another program's window it opens over, by the handle that program exported ("wayland:<handle>", as a portal is given it): named before its first commit (xdg-foreign). `x11:` handles are ignored. |
+| `dialog` | `boolean?` | A dialog (xdg-dialog-v1): floated by the compositors that read it, with a parent or without; `modal`, its parent waits on it. |
+| `modal` | `boolean?` |  |
 | `[number]` | `any` |  |
 
 ### Colour

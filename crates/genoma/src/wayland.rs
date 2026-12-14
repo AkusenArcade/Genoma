@@ -136,6 +136,10 @@ struct WindowRole {
     /// wish changes, so a window the compositor took off the screen (its
     /// own key) is not forced back by a wish that still says yes.
     fullscreen_asked: bool,
+    /// The program's window it is over, imported (xdg-foreign).
+    imported: Option<smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_imported_v2::ZxdgImportedV2>,
+    /// It as a dialog (xdg-dialog-v1).
+    dialog: Option<smithay_client_toolkit::reexports::protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1>,
 }
 
 /// What a popup opens from: a layer surface, or a window.
@@ -521,6 +525,11 @@ pub struct App {
     touch: Option<smithay_client_toolkit::reexports::client::protocol::wl_touch::WlTouch>,
     fingers: gesture::Fingers,
     pointer_gestures: Option<smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
+    /// Other programs' windows named as parents (xdg-foreign): a portal's
+    /// dialog over the program that asked for it.
+    importer: Option<smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_importer_v2::ZxdgImporterV2>,
+    /// Windows marked as dialogs (xdg-dialog-v1).
+    dialogs: Option<smithay_client_toolkit::reexports::protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1>,
     pad: Option<gesture::Pad>,
     held: Option<(usize, NodeId)>,
     /// The surface the text input entered, whether it is enabled, the
@@ -626,6 +635,8 @@ impl App {
             touch: None,
             fingers: gesture::Fingers::default(),
             pointer_gestures: globals.bind(&qh, 1..=3, Ignore).ok(),
+            importer: globals.bind(&qh, 1..=1, Ignore).ok(),
+            dialogs: globals.bind(&qh, 1..=1, Ignore).ok(),
             pad: None,
             held: None,
             text_input_on: None,
@@ -1214,11 +1225,28 @@ impl App {
         if whole {
             window.set_fullscreen(None);
         }
+        // Over its program's window, and a dialog, before the first commit:
+        // placed as one from the start, not moved there after.
+        let imported = spec.parent.as_ref().zip(self.importer.as_ref()).map(|(handle, importer)| {
+            let imported = importer.import_toplevel(handle.clone(), &qh, Ignore);
+            imported.set_parent_of(window.wl_surface());
+            imported
+        });
+        if spec.parent.is_some() && imported.is_none() {
+            log::info!("window {id}: the compositor offers no xdg-foreign, opened without its parent");
+        }
+        let dialog = self.dialogs.as_ref().filter(|_| spec.dialog || spec.modal).map(|d| {
+            let dialog = d.get_xdg_dialog(window.xdg_toplevel(), &qh, Ignore);
+            if spec.modal {
+                dialog.set_modal();
+            }
+            dialog
+        });
         // The first commit carries no buffer: the compositor answers it with
         // the first configure, and the size it gives.
         window.commit();
         let s = &mut self.surfaces[i];
-        s.role = Role::Window(Some(WindowRole { window, fraction, title, maximized: false, fullscreen: false, fullscreen_asked: whole }));
+        s.role = Role::Window(Some(WindowRole { window, fraction, title, maximized: false, fullscreen: false, fullscreen_asked: whole, imported, dialog }));
         s.viewport = viewport;
         s.effect = effect;
         s.logical = spec.size;
@@ -1271,6 +1299,13 @@ impl App {
         }
         if self.keyboard_on.as_ref() == Some(open.window.wl_surface()) {
             self.keyboard_on = None;
+        }
+        // Its dialog and its parent's import before the toplevel they name.
+        if let Some(dialog) = open.dialog {
+            dialog.destroy();
+        }
+        if let Some(imported) = open.imported {
+            imported.destroy();
         }
         // The toplevel, its xdg surface, then its surface.
         drop(open.window);

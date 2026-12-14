@@ -157,8 +157,64 @@ fn all_properties(interfaces: &Table, interface: &str) -> Result<Dyn, (String, S
     Ok(Dyn::Map(out))
 }
 
-/// The main thread's answer to one call: what Luau says, or why not.
-fn answer_call(lua: &Lua, interfaces: &Table, interface: &str, member: &str, sender: &str, args: &[Dyn]) -> Result<(String, Vec<Dyn>), (String, String)> {
+/// An answer given later (`later = true`): handed to `call` last, it
+/// sends the reply when Luau has one: a portal's dialog answers when the
+/// person has chosen. Dropped unanswered, it tells the caller so.
+struct Answering {
+    answers: UnboundedSender<Answer>,
+    serial: u32,
+    returns: String,
+    member: String,
+    done: std::cell::Cell<bool>,
+}
+
+impl Answering {
+    fn send(&self, result: Result<(String, Vec<Dyn>), (String, String)>) -> mlua::Result<()> {
+        if self.done.replace(true) {
+            return Err(err(format!("{}: answered already", self.member)));
+        }
+        let _ = self.answers.unbounded_send((self.serial, result));
+        Ok(())
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        if !self.done.get() {
+            let _ = self.answers.unbounded_send((self.serial, Err(("org.freedesktop.DBus.Error.NoReply".to_owned(), format!("{} went unanswered", self.member)))));
+        }
+    }
+}
+
+impl UserData for Answering {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        // answer:reply(…): the values, in the signature `returns` gives.
+        methods.add_method("reply", |_, this, rest: MultiValue| {
+            let wanted = complete_types(&this.returns).map_err(err)?.len();
+            let out: Vec<Dyn> = rest.iter().take(wanted).map(from_lua).collect();
+            if out.len() < wanted {
+                return Err(err(format!("{}: answer:reply gave {} of {wanted} values", this.member, out.len())));
+            }
+            this.send(Ok((this.returns.clone(), out)))
+        });
+        // answer:fail(name, message): an error back to the caller.
+        methods.add_method("fail", |_, this, (name, message): (String, Option<String>)| this.send(Err((name, message.unwrap_or_default()))));
+        // answer:answered(): whether it was replied to or failed.
+        methods.add_method("answered", |_, this, ()| Ok(this.done.get()));
+    }
+}
+
+/// The main thread's answer to one call: what Luau says, or why not; none
+/// yet for a method that answers later.
+fn answer_call(
+    lua: &Lua,
+    interfaces: &Table,
+    (serial, answers): (u32, &UnboundedSender<Answer>),
+    interface: &str,
+    member: &str,
+    sender: &str,
+    args: &[Dyn],
+) -> Result<Option<(String, Vec<Dyn>)>, (String, String)> {
     let failed = |e: mlua::Error| ("org.freedesktop.DBus.Error.Failed".to_owned(), e.to_string());
     let text = |i: usize| match args.get(i) {
         Some(Dyn::Str(s)) => Ok(s.clone()),
@@ -166,8 +222,8 @@ fn answer_call(lua: &Lua, interfaces: &Table, interface: &str, member: &str, sen
     };
     if interface == PROPERTIES {
         return match member {
-            "Get" => Ok(("v".into(), vec![property(interfaces, &text(0)?, &text(1)?)?])),
-            "GetAll" => Ok(("a{sv}".into(), vec![all_properties(interfaces, &text(0)?)?])),
+            "Get" => Ok(Some(("v".into(), vec![property(interfaces, &text(0)?, &text(1)?)?]))),
+            "GetAll" => Ok(Some(("a{sv}".into(), vec![all_properties(interfaces, &text(0)?)?]))),
             "Set" => {
                 let (iface, name) = (text(0)?, text(1)?);
                 let set = interfaces
@@ -179,7 +235,7 @@ fn answer_call(lua: &Lua, interfaces: &Table, interface: &str, member: &str, sen
                     .ok_or_else(|| ("org.freedesktop.DBus.Error.PropertyReadOnly".to_owned(), format!("{iface}.{name} cannot be set")))?;
                 let value = to_lua(lua, args.get(2).unwrap_or(&Dyn::Nil)).map_err(failed)?;
                 set.call::<()>(value).map_err(failed)?;
-                Ok((String::new(), Vec::new()))
+                Ok(Some((String::new(), Vec::new())))
             }
             _ => Err(("org.freedesktop.DBus.Error.UnknownMethod".into(), format!("no method {interface}.{member}"))),
         };
@@ -196,13 +252,21 @@ fn answer_call(lua: &Lua, interfaces: &Table, interface: &str, member: &str, sen
     // Who calls, after what is asked: by its unique name, for what must go
     // when it does.
     values.push(LuaValue::String(lua.create_string(sender).map_err(failed)?));
+    // Answered later: the answer goes with the call, and what `call`
+    // returns is not the reply.
+    if method.get::<Option<bool>>("later").map_err(failed)?.unwrap_or(false) {
+        let answering = Answering { answers: answers.clone(), serial, returns, member: member.to_owned(), done: std::cell::Cell::new(false) };
+        values.push(LuaValue::UserData(lua.create_userdata(answering).map_err(failed)?));
+        call.call::<()>(MultiValue::from_iter(values)).map_err(failed)?;
+        return Ok(None);
+    }
     let out: MultiValue = call.call(MultiValue::from_iter(values)).map_err(failed)?;
     let wanted = complete_types(&returns).map_err(|e| ("org.freedesktop.DBus.Error.Failed".to_owned(), e))?.len();
     let out: Vec<Dyn> = out.iter().take(wanted).map(from_lua).collect();
     if out.len() < wanted {
         return Err(("org.freedesktop.DBus.Error.Failed".into(), format!("{member} returned {} of {wanted} values", out.len())));
     }
-    Ok((returns, out))
+    Ok(Some((returns, out)))
 }
 
 /// A served object: `:emit`, `:changed`, `:close`.
@@ -285,11 +349,18 @@ pub fn serve(dbus: &Rc<Dbus>, lua: &Lua, t: Table) -> mlua::Result<Served> {
                 }
             }
             [Dyn::Int(serial), Dyn::Str(interface), Dyn::Str(member), Dyn::Str(sender), args @ ..] => {
-                let result = answer_call(&lua, &defs, interface, member, sender, args);
-                if let Err((name, message)) = &result {
-                    log::debug!("g.dbus.serve: {interface}.{member}: {name}: {message}");
+                let serial = *serial as u32;
+                match answer_call(&lua, &defs, (serial, &answers), interface, member, sender, args) {
+                    Ok(Some(reply)) => {
+                        let _ = answers.unbounded_send((serial, Ok(reply)));
+                    }
+                    // Its answer comes later.
+                    Ok(None) => {}
+                    Err((name, message)) => {
+                        log::debug!("g.dbus.serve: {interface}.{member}: {name}: {message}");
+                        let _ = answers.unbounded_send((serial, Err((name, message))));
+                    }
                 }
-                let _ = answers.unbounded_send((*serial as u32, result));
             }
             _ => {}
         }

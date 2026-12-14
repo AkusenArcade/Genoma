@@ -6,6 +6,25 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `g.dbus.serve`: a method with `later = true` answers when it can. Its
+  `call` gets an answer last, after the caller's name: `answer:reply(…)`
+  sends the values in `returns`, `answer:fail(name, message)` an error,
+  `answer:answered()` tells whether either was done. Collected unanswered
+  (Luau's garbage collector), the caller gets `org.freedesktop.DBus.Error.NoReply`. What a portal
+  backend's dialog needs: the choice comes when the person has made it.
+- `g.window { parent = "wayland:<handle>" }`: the window over another
+  program's, by the handle that program exported (xdg-foreign), named
+  before its first commit so the compositor places it as that window's
+  dialog from the start. A bare handle works too; `x11:` handles and an
+  empty one are ignored.
+- `g.window { dialog = true, modal = true }`: the window marked as a dialog
+  (xdg-dialog-v1), floated by the compositors that read it even with no
+  parent.
+
 ## 0.1.31 — 2026-12-12
 
 ### Added

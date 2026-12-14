@@ -335,6 +335,15 @@ pub struct WindowSpec {
     /// With one, it stays until its `present` lets it go (a question
     /// first, unsaved work).
     pub closes_itself: bool,
+    /// Another program's window it belongs to, by the handle that program
+    /// exported (xdg-foreign: `wayland:<handle>`, as a portal is given it,
+    /// or the bare handle). Named before its first commit, so the
+    /// compositor places it as that window's dialog from the start.
+    pub parent: Option<String>,
+    /// A dialog (xdg-dialog-v1), with a parent or without: floated by the
+    /// compositors that read it. `modal`: its parent waits on it.
+    pub dialog: bool,
+    pub modal: bool,
 }
 
 /// Where a popup opens: beside a node of another surface on its output,
@@ -3573,7 +3582,9 @@ impl Script {
         // g.window { title = "Settings", app_id = "…", width, height, … }:
         // a surface the compositor manages as a program's window, for as
         // long as its `present` says; `on_close` hears the compositor ask
-        // to close it.
+        // to close it. `parent = "wayland:<handle>"` puts it over another
+        // program's window (xdg-foreign), `dialog`/`modal` mark it as a
+        // dialog (xdg-dialog-v1).
         g.set(
             "window",
             lua.create_function(|_, t: Table| {
@@ -4146,6 +4157,14 @@ fn window_spec(t: &Table) -> mlua::Result<Option<WindowSpec>> {
         min: pair("min")?,
         max: pair("max")?,
         closes_itself: !matches!(t.get::<LuaValue>("on_close")?, LuaValue::Function(_)),
+        // `x11:` handles name an X11 window, which a Wayland client cannot
+        // be placed over; empty names none.
+        parent: t.get::<Option<String>>("parent")?.and_then(|p| {
+            let handle = p.strip_prefix("wayland:").unwrap_or(&p);
+            (!handle.is_empty() && !p.starts_with("x11:")).then(|| handle.to_owned())
+        }),
+        dialog: t.get::<Option<bool>>("dialog")?.unwrap_or(false),
+        modal: t.get::<Option<bool>>("modal")?.unwrap_or(false),
     }))
 }
 
@@ -4705,8 +4724,17 @@ mod tests {
                 min: Some((480, 360)),
                 max: None,
                 closes_itself: true,
+                parent: None,
+                dialog: false,
+                modal: false,
             })
         );
+        // A program's window named as its parent; an X11 one ignored.
+        let s = spec(r#"return { __surface = true, __window = true, parent = "wayland:Ab12", dialog = true, modal = true }"#).unwrap();
+        let w = s.window.unwrap();
+        assert_eq!((w.parent.as_deref(), w.dialog, w.modal), (Some("Ab12"), true, true));
+        let s = spec(r#"return { __surface = true, __window = true, parent = "x11:3a00004" }"#).unwrap();
+        assert_eq!(s.window.unwrap().parent, None);
         // A title function comes as a wish; an on_close decides.
         let s = spec(r#"return { __surface = true, __window = true, title = function() return "t" end, on_close = function() end }"#).unwrap();
         let w = s.window.unwrap();
