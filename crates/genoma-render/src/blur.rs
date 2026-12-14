@@ -285,6 +285,16 @@ impl Pool {
         self.free.entry((sheet.texture.format(), sheet.size)).or_default().push((sheet, frame));
     }
 
+    /// How many sheets wait.
+    pub(crate) fn len(&self) -> usize {
+        self.free.values().map(Vec::len).sum()
+    }
+
+    /// Everything waiting let go.
+    pub(crate) fn clear(&mut self) {
+        self.free.clear();
+    }
+
     /// A frame drawn: what has waited too long goes.
     pub(crate) fn tick(&mut self) {
         self.frame += 1;

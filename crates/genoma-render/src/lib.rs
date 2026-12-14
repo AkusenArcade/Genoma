@@ -1378,6 +1378,8 @@ enum Message {
     Encode { owner: u32, encoding: Encoding },
     Describe { key: u64, colour: Option<Colour> },
     ForgetTarget(u64),
+    /// What waits to be taken again let go now: nothing is being drawn.
+    Trim,
     DrawKept { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<std::time::Duration, String>) + Send> },
     DrawKeptFenced { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send> },
     Formats(mpsc::Sender<Vec<(u32, u64)>>),
@@ -1500,6 +1502,7 @@ impl Renderer {
                             let _ = reply.send(gpu.keep_target(key, buffer, owner));
                         }
                         Message::ForgetTarget(key) => gpu.forget_target(key),
+                        Message::Trim => gpu.trim(),
                         Message::Encode { owner, encoding } => gpu.set_encoding(owner, encoding),
                         Message::Describe { key, colour } => gpu.externals().describe(key, colour),
                         Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
@@ -1638,6 +1641,14 @@ impl Renderer {
     /// 10-bit (`AB30`, `XB30`).
     pub fn encode(&self, owner: u32, encoding: Encoding) {
         let _ = self.tx.send(Message::Encode { owner, encoding });
+    }
+
+    /// Textures kept to be taken again (groups' and frosts' sheets, which
+    /// wait a number of frames drawn) let go at once: for a caller that
+    /// has stopped drawing, whose frames would never come to free them
+    /// (a compositor at rest after a window's animation).
+    pub fn trim(&self) {
+        let _ = self.tx.send(Message::Trim);
     }
 
     /// The target kept under `key` let go of.

@@ -223,6 +223,7 @@ impl Gpu {
         let desc = wgpu::DeviceDescriptor {
             label: Some("genoma"),
             required_features: adapter.features() & wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+            memory_hints: if std::env::var_os("GENOMA_MEMORY_PERF").is_some() { wgpu::MemoryHints::Performance } else { wgpu::MemoryHints::MemoryUsage },
             ..Default::default()
         };
         // With VK_KHR_external_semaphore_fd where the GPU has it: a frame
@@ -518,6 +519,16 @@ impl Gpu {
                 None
             }
         }
+    }
+
+    /// Sheets waiting to be taken again let go (`Renderer::trim`).
+    pub(crate) fn trim(&mut self) {
+        let waiting = self.pool.len();
+        self.pool.clear();
+        // wgpu destroys what was dropped only once the device is polled
+        // or a queue submits: at rest neither comes.
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        log::debug!("trim: {waiting} waiting sheets let go");
     }
 
     /// The pictures drawn for `id`'s groups that this frame no longer
