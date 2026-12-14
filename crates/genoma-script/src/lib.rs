@@ -2451,11 +2451,16 @@ pub struct Wish {
     /// Whether a window wants the whole screen, when its description said
     /// (`fullscreen`, a boolean or a function).
     pub fullscreen: Option<bool>,
+    /// A window's parent, when its description gave a function for it:
+    /// the handle it answers now (`None` inside for none). Read each time
+    /// the window opens, so one window can belong to a different program
+    /// each time it is shown (a portal's dialog).
+    pub parent: Option<Option<String>>,
 }
 
 impl Default for Wish {
     fn default() -> Self {
-        Wish { present: true, reserve: None, anchor: None, title: None, fullscreen: None }
+        Wish { present: true, reserve: None, anchor: None, title: None, fullscreen: None, parent: None }
     }
 }
 
@@ -2934,7 +2939,11 @@ impl Script {
                     v @ (LuaValue::Function(_) | LuaValue::Boolean(_)) if surface.get::<Option<bool>>("__window")? == Some(true) => Some(v),
                     _ => None,
                 };
-                if present.is_none() && reserve.is_none() && anchor.is_none() && title.is_none() && fullscreen.is_none() {
+                let parent = match surface.get::<LuaValue>("parent")? {
+                    LuaValue::Function(f) if surface.get::<Option<bool>>("__window")? == Some(true) => Some(f),
+                    _ => None,
+                };
+                if present.is_none() && reserve.is_none() && anchor.is_none() && title.is_none() && fullscreen.is_none() && parent.is_none() {
                     continue;
                 }
                 let (wishes, changed, output) = (wishes.clone(), wishes_changed.clone(), output.clone());
@@ -2976,7 +2985,14 @@ impl Script {
                         }) == Some(true),
                         other => matches!(other, LuaValue::Boolean(true)),
                     });
-                    let wish = Wish { present: is_present, reserve: reserving, anchor: anchoring, title: titled, fullscreen: whole };
+                    let parented = parent.as_ref().map(|f| match f.call::<Option<String>>(output.clone()) {
+                        Ok(handle) => handle.as_deref().and_then(parent_handle),
+                        Err(e) => {
+                            log::error!("g.window parent: {e}");
+                            None
+                        }
+                    });
+                    let wish = Wish { present: is_present, reserve: reserving, anchor: anchoring, title: titled, fullscreen: whole, parent: parented };
                     let mut all = wishes.borrow_mut();
                     if let Some(w) = all.get_mut(index) {
                         if *w != wish {
@@ -4134,6 +4150,14 @@ fn surface_spec(t: &Table) -> mlua::Result<SurfaceSpec> {
     })
 }
 
+/// A parent as a window names it: the xdg-foreign handle of
+/// `wayland:<handle>` or a bare one; `x11:` handles name an X11 window,
+/// which a Wayland client cannot be placed over, and empty names none.
+fn parent_handle(p: &str) -> Option<String> {
+    let handle = p.strip_prefix("wayland:").unwrap_or(p);
+    (!handle.is_empty() && !p.starts_with("x11:")).then(|| handle.to_owned())
+}
+
 fn window_spec(t: &Table) -> mlua::Result<Option<WindowSpec>> {
     if t.get::<Option<bool>>("__window")? != Some(true) {
         return Ok(None);
@@ -4165,10 +4189,11 @@ fn window_spec(t: &Table) -> mlua::Result<Option<WindowSpec>> {
         closes_itself: !matches!(t.get::<LuaValue>("on_close")?, LuaValue::Function(_)),
         // `x11:` handles name an X11 window, which a Wayland client cannot
         // be placed over; empty names none.
-        parent: t.get::<Option<String>>("parent")?.and_then(|p| {
-            let handle = p.strip_prefix("wayland:").unwrap_or(&p);
-            (!handle.is_empty() && !p.starts_with("x11:")).then(|| handle.to_owned())
-        }),
+        // A function is read each time the window opens (its wish).
+        parent: match t.get::<LuaValue>("parent")? {
+            LuaValue::String(p) => parent_handle(&p.to_str()?),
+            _ => None,
+        },
         dialog: t.get::<Option<bool>>("dialog")?.unwrap_or(false),
         modal: t.get::<Option<bool>>("modal")?.unwrap_or(false),
     }))
@@ -4741,6 +4766,12 @@ mod tests {
         assert_eq!((w.parent.as_deref(), w.dialog, w.modal), (Some("Ab12"), true, true));
         let s = spec(r#"return { __surface = true, __window = true, parent = "x11:3a00004" }"#).unwrap();
         assert_eq!(s.window.unwrap().parent, None);
+        // A parent function is a wish, read each time the window opens.
+        let s = spec(r#"return { __surface = true, __window = true, parent = function() return "wayland:Cd34" end }"#).unwrap();
+        assert_eq!(s.window.unwrap().parent, None);
+        assert_eq!(parent_handle("wayland:Cd34").as_deref(), Some("Cd34"));
+        assert_eq!(parent_handle("Cd34").as_deref(), Some("Cd34"));
+        assert_eq!((parent_handle(""), parent_handle("x11:3a")), (None, None));
         // A title function comes as a wish; an on_close decides.
         let s = spec(r#"return { __surface = true, __window = true, title = function() return "t" end, on_close = function() end }"#).unwrap();
         let w = s.window.unwrap();

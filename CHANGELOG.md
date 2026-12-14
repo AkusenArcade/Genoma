@@ -6,6 +6,15 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `g.window { parent = function() … end }`: the parent read each time the
+  window opens (`present` turning true), so one window shown again and
+  again can be the dialog of a different program each time: a portal
+  backend keeping its dialog ready between requests.
+
 ## 0.1.32 — 2026-12-14
 
 ### Added

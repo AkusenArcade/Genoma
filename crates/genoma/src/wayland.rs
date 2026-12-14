@@ -299,6 +299,8 @@ struct Surface {
     title_wish: Option<String>,
     /// Whether a window wants the whole screen, when its description says.
     fullscreen_wish: Option<bool>,
+    /// A window's parent as its function gives it now (`None`: no function).
+    parent_wish: Option<Option<String>>,
     /// When a window's title bar was last pressed: twice soon maximizes.
     title_pressed: Option<Instant>,
     /// A field has the keys while nothing catches: the surface takes the
@@ -358,6 +360,7 @@ impl Surface {
             anchor_wish: None,
             title_wish: None,
             fullscreen_wish: None,
+            parent_wish: None,
             title_pressed: None,
             typing: false,
             strokes: Vec::new(),
@@ -1227,12 +1230,13 @@ impl App {
         }
         // Over its program's window, and a dialog, before the first commit:
         // placed as one from the start, not moved there after.
-        let imported = spec.parent.as_ref().zip(self.importer.as_ref()).map(|(handle, importer)| {
+        let parent = self.surfaces[i].parent_wish.clone().unwrap_or_else(|| spec.parent.clone());
+        let imported = parent.as_ref().zip(self.importer.as_ref()).map(|(handle, importer)| {
             let imported = importer.import_toplevel(handle.clone(), &qh, Ignore);
             imported.set_parent_of(window.wl_surface());
             imported
         });
-        if spec.parent.is_some() && imported.is_none() {
+        if parent.is_some() && imported.is_none() {
             log::info!("window {id}: the compositor offers no xdg-foreign, opened without its parent");
         }
         let dialog = self.dialogs.as_ref().filter(|_| spec.dialog || spec.modal).map(|d| {
@@ -2369,6 +2373,7 @@ impl App {
             // asked for at the next batch (sync_window).
             s.title_wish = wish.title.clone();
             s.fullscreen_wish = wish.fullscreen;
+            s.parent_wish = wish.parent.clone();
             if s.asleep == asleep && s.reserve_wish == wish.reserve {
                 continue;
             }

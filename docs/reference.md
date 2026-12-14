@@ -3261,7 +3261,7 @@ g.drag_picture { … }: what is seen under the pointer while something is dragge
 | `on_close` | `(() -> ())?` | The compositor asks to close it. With this, it is only told, and goes when `present` lets it go; without, it closes itself for good. |
 | `fullscreen` | `(boolean \| () -> boolean)?` | On the whole screen, or a function saying when: asked of the compositor each time the answer changes (true before it opens, it opens there). The compositor may refuse or end it on its own. |
 | `on_fullscreen` | `((on: boolean) -> ())?` | The compositor put it on the whole screen or took it off (its own key, a refusal): `fullscreen` follows it here, or it is asked again only when its own answer next changes. |
-| `parent` | `string?` | Another program's window it opens over, by the handle that program exported ("wayland:<handle>", as a portal is given it): named before its first commit (xdg-foreign). `x11:` handles are ignored. |
+| `parent` | `(string \| () -> string?)?` | Another program's window it opens over, by the handle that program exported ("wayland:<handle>", as a portal is given it): named before its first commit (xdg-foreign). `x11:` handles are ignored. A function is read each time the window opens: one window, shown again and again, can belong to a different program each time. |
 | `dialog` | `boolean?` | A dialog (xdg-dialog-v1): floated by the compositors that read it, with a parent or without; `modal`, its parent waits on it. |
 | `modal` | `boolean?` |  |
 | `[number]` | `any` |  |

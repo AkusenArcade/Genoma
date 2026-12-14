@@ -435,7 +435,9 @@ export type WindowSurface = {
     -- Another program's window it opens over, by the handle that program
     -- exported ("wayland:<handle>", as a portal is given it): named
     -- before its first commit (xdg-foreign). `x11:` handles are ignored.
-    parent: string?,
+    -- A function is read each time the window opens: one window, shown
+    -- again and again, can belong to a different program each time.
+    parent: (string | () -> string?)?,
     -- A dialog (xdg-dialog-v1): floated by the compositors that read it,
     -- with a parent or without; `modal`, its parent waits on it.
     dialog: boolean?,
