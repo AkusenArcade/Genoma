@@ -6,7 +6,7 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
-## Unreleased
+## 0.1.32 — 2026-12-14
 
 ### Added
 
@@ -28,6 +28,14 @@ changes what a shell sees.
 - `g.window { dialog = true, modal = true }`: the window marked as a dialog
   (xdg-dialog-v1), floated by the compositors that read it even with no
   parent.
+- genoma-render: `Renderer::trim()` lets the waiting sheets go and polls
+  the device, for a caller that has stopped drawing (Stroma at rest).
+
+### Changed
+
+- The renderer asks wgpu to save memory (`MemoryHints::MemoryUsage`): under
+  Stroma at rest its video memory fell from 414 to 233 MB, with the same
+  CPU and GPU time. `GENOMA_MEMORY_PERF=1` brings the old hint back.
 
 ## 0.1.31 — 2026-12-12
 
