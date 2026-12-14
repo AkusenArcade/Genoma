@@ -17,7 +17,7 @@ use std::{
 
 use genoma_core::reactive::{Effect, Signal, batch, owned_by, untracked};
 use genoma_services::{
-    directory::{self, By, Cancel, Entry, Found, Listing, View},
+    directory::{self, By, Cancel, Entry, Found, Kinds, Listing, View},
     mime,
 };
 use mlua::{Lua, LuaString, Table, UserData, UserDataFields, UserDataMethods, Value as LuaValue};
@@ -466,6 +466,14 @@ pub fn directory(host: &HostRef, base: PathBuf, t: Table) -> mlua::Result<Direct
                 _ => return Err(err("g.directory: known is a table, what is known by path")),
             },
             only: text("only")?.filter(|s| !s.is_empty()).map(Into::into),
+            kinds: match value(t, "kinds")? {
+                LuaValue::Nil => None,
+                LuaValue::Table(list) => {
+                    let list = list.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
+                    (!list.is_empty()).then(|| Arc::new(Kinds::new(&list, genoma_services::mime::database())))
+                }
+                _ => return Err(err("g.directory: kinds is a list of globs and MIME types")),
+            },
         };
         Ok((path, view))
     };

@@ -14,6 +14,9 @@ changes what a shell sees.
   window opens (`present` turning true), so one window shown again and
   again can be the dialog of a different program each time: a portal
   backend keeping its dialog ready between requests.
+- `g.directory { kinds = { "*.png", "image/*" } }`: only files of these
+  kinds, as a file chooser's filter names them (globs without case, MIME
+  types with their subtypes, `type/*`); folders always show.
 
 ## 0.1.32 — 2026-12-14
 

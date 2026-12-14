@@ -616,6 +616,10 @@ export type G = {
         known: ({ [string]: string } | () -> { [string]: string })?,
         -- Only what the attribute says this of; with `deep`, below too.
         only: (string | () -> string?)?,
+        -- Only files of these kinds, as a file chooser's filter names them:
+        -- globs ("*.png", without case) and MIME types ("image/png", which
+        -- takes its subtypes too, or "image/*"). Folders always show.
+        kinds: ({ string } | () -> { string }?)?,
         -- true: followed as it changes.
         watch: boolean?,
     }) -> Directory,

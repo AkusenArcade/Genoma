@@ -166,6 +166,113 @@ impl By {
     }
 }
 
+/// The kinds of file shown, as a file chooser's filter names them: globs
+/// ("*.png", matched without case) and MIME types ("image/png", a type of
+/// it too, or "image/*"). Folders always are: they lead to the files.
+#[derive(Clone)]
+pub struct Kinds {
+    globs: Vec<Vec<char>>,
+    types: Vec<String>,
+    db: Arc<Database>,
+}
+
+impl Kinds {
+    /// Each a glob, or a MIME type when it has a slash (a name has none).
+    pub fn new(list: &[String], db: Arc<Database>) -> Kinds {
+        let (types, globs): (Vec<&String>, Vec<&String>) = list.iter().partition(|k| k.contains('/'));
+        Kinds {
+            globs: globs.into_iter().map(|g| g.to_lowercase().chars().collect()).collect(),
+            types: types.into_iter().map(|t| t.to_ascii_lowercase()).collect(),
+            db,
+        }
+    }
+
+    pub fn takes(&self, e: &Entry) -> bool {
+        if e.dir {
+            return true;
+        }
+        let name: Vec<char> = e.name.to_string_lossy().to_lowercase().chars().collect();
+        self.globs.iter().any(|g| glob(g, &name))
+            || self.types.iter().any(|t| match t.strip_suffix("/*") {
+                Some(major) => e.mime.split('/').next() == Some(major),
+                None => *e.mime == **t || self.db.is_a(&e.mime, t),
+            })
+    }
+}
+
+impl PartialEq for Kinds {
+    fn eq(&self, other: &Kinds) -> bool {
+        (&self.globs, &self.types) == (&other.globs, &other.types)
+    }
+}
+
+impl std::fmt::Debug for Kinds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Kinds").field("globs", &self.globs).field("types", &self.types).finish()
+    }
+}
+
+/// Whether `name` fits `pattern`: `*` any run, `?` any one, `[…]` one of
+/// (`[!…]` none of, `a-z` a range); the rest itself.
+fn glob(pattern: &[char], name: &[char]) -> bool {
+    let (mut p, mut n) = (0, 0);
+    // Where the last star was, and where in the name it stood.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        let step = match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+                continue;
+            }
+            Some('?') => Some(p + 1),
+            Some('[') => class(pattern, p, name[n]),
+            Some(c) if *c == name[n] => Some(p + 1),
+            _ => None,
+        };
+        match (step, star) {
+            (Some(next), _) => {
+                p = next;
+                n += 1;
+            }
+            // The star takes one more.
+            (None, Some((sp, sn))) => {
+                star = Some((sp, sn + 1));
+                p = sp + 1;
+                n = sn + 1;
+            }
+            (None, None) => return false,
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
+}
+
+/// `[…]` at `at` tried on `c`: past it when `c` is one of it.
+fn class(pattern: &[char], at: usize, c: char) -> Option<usize> {
+    let mut i = at + 1;
+    let not = matches!(pattern.get(i), Some('!' | '^'));
+    if not {
+        i += 1;
+    }
+    let mut hit = false;
+    let mut first = true;
+    loop {
+        let x = *pattern.get(i)?;
+        if x == ']' && !first {
+            break;
+        }
+        first = false;
+        if pattern.get(i + 1) == Some(&'-') && pattern.get(i + 2).is_some_and(|e| *e != ']') {
+            hit |= (x..=pattern[i + 2]).contains(&c);
+            i += 3;
+        } else {
+            hit |= x == c;
+            i += 1;
+        }
+    }
+    (hit != not).then_some(i + 1)
+}
+
 /// What is shown of a folder, and in what order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -183,6 +290,8 @@ pub struct View {
     pub known: Arc<HashMap<PathBuf, Arc<str>>>,
     /// Only what the attribute says this of.
     pub only: Option<Arc<str>>,
+    /// Only files of these kinds (a file chooser's filter); folders all.
+    pub kinds: Option<Arc<Kinds>>,
 }
 
 impl View {
@@ -198,7 +307,10 @@ impl View {
     }
 
     fn takes(&self, dir: &Path, e: &Entry, filter: &str) -> bool {
-        (self.hidden || !e.hidden()) && e.matches(filter) && self.only.as_ref().is_none_or(|o| self.attribute_of(dir, e).as_ref() == Some(o))
+        (self.hidden || !e.hidden())
+            && e.matches(filter)
+            && self.only.as_ref().is_none_or(|o| self.attribute_of(dir, e).as_ref() == Some(o))
+            && self.kinds.as_ref().is_none_or(|k| k.takes(e))
     }
 
     /// The attribute, where reading it is not a request each across a
@@ -210,7 +322,7 @@ impl View {
 
 impl Default for View {
     fn default() -> View {
-        View { hidden: false, by: By::Name, descending: false, folders_first: true, filter: String::new(), deep: false, attribute: None, known: Arc::default(), only: None }
+        View { hidden: false, by: By::Name, descending: false, folders_first: true, filter: String::new(), deep: false, attribute: None, known: Arc::default(), only: None, kinds: None }
     }
 }
 
@@ -628,6 +740,35 @@ mod tests {
 
     fn names(l: &Listing) -> Vec<String> {
         l.shown.iter().map(|e| e.name.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn globs_match_as_file_choosers_write_them() {
+        let m = |p: &str, n: &str| glob(&p.chars().collect::<Vec<_>>(), &n.chars().collect::<Vec<_>>());
+        assert!(m("*.png", "a.png") && m("*", "") && m("a*b*c", "axxbyyc") && m("?.txt", "a.txt"));
+        assert!(m("*.[jp]ng", "a.png") && m("*.[!a-c]ng", "x.png") && m("[]a]", "]") && m("*.tar.*", "x.tar.gz"));
+        assert!(!m("*.png", "a.pngx") && !m("?.txt", "ab.txt") && !m("*.[!p]ng", "a.png") && !m("a*b", "ac"));
+    }
+
+    #[test]
+    fn a_file_choosers_filter_shows_its_kinds_and_every_folder() {
+        let dir = scratch("kinds");
+        for name in ["a.png", "B.PNG", "c.txt", "d.jpg"] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        fs::create_dir(dir.join("sub")).unwrap();
+        let db = crate::mime::database();
+        let kinds = |list: &[&str]| Some(Arc::new(Kinds::new(&list.iter().map(|k| k.to_string()).collect::<Vec<_>>(), db.clone())));
+        let mut view = View { kinds: kinds(&["*.png"]), ..Default::default() };
+        let l = Listing::read(&dir, &view, &db, &cancel());
+        assert_eq!(names(&l), ["sub", "a.png", "B.PNG"]);
+        view.kinds = kinds(&["image/*"]);
+        assert_eq!(names(&l.arranged(&view)), ["sub", "a.png", "B.PNG", "d.jpg"]);
+        view.kinds = kinds(&["text/plain", "*.jpg"]);
+        assert_eq!(names(&l.arranged(&view)), ["sub", "c.txt", "d.jpg"]);
+        view.kinds = None;
+        assert_eq!(l.arranged(&view).shown.len(), 5);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
