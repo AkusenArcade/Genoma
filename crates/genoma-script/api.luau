@@ -964,6 +964,9 @@ export type Workspace = {
     active_window: string?,
     -- The preset that divides it into zones: Stroma's.
     preset: string?,
+    -- How it lays out its windows (its zone with the focus): Stroma's
+    -- "scrolling", "dwindle", "monocle".
+    layout: string?,
 }
 
 -- @genoma/compositor: niri, Hyprland or Umbriel, whichever runs; any other

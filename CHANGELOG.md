@@ -6,6 +6,13 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- A workspace's `layout`: how a Stroma room lays out its windows
+  (`scrolling`, `dwindle`, `monocle`), followed as it changes.
+
 ## 0.1.33 — 2026-12-14
 
 ### Added
