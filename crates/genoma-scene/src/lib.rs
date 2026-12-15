@@ -3466,6 +3466,13 @@ fn draw_field(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout
 /// pixels (`visible_part`).
 const CROP_STEP: f32 = 64.0;
 
+/// "u0,v0,u1,v1": the part of an external picture shown.
+fn external_part(s: &str) -> Option<[f32; 4]> {
+    let mut v = s.split(',').map(|n| n.parse::<f32>().ok().filter(|n| n.is_finite()));
+    let uv = [v.next()??, v.next()??, v.next()??, v.next()??];
+    v.next().is_none().then_some(uv)
+}
+
 /// The part of an image on the surface, in its decoded pixels (x, y, w,
 /// h), when it reaches well past the surface and is drawn flat, its decode
 /// in proportion to its box; `None` to keep it whole.
@@ -5246,10 +5253,12 @@ fn collect_turned(
                 }
             } else if let (Some(rest), true) = (n.src.as_deref().and_then(|s| s.strip_prefix("genoma:external/")), w > 0 && h > 0) {
                 // A picture the renderer was given (`Renderer::bring`):
-                // "key/opaque".
+                // "key/opaque", or "key/opaque/u0,v0,u1,v1": the part of it
+                // shown, of its whole 0 to 1.
                 let mut parts = rest.split('/');
                 let key = parts.next().and_then(|k| k.parse().ok()).unwrap_or(0);
                 let opaque = parts.next() == Some("1");
+                let uv = parts.next().and_then(external_part).unwrap_or([0.0, 0.0, 1.0, 1.0]);
                 out.list.push_image(genoma_render::Image {
                     key,
                     pixels: Arc::default(),
@@ -5257,7 +5266,7 @@ fn collect_turned(
                     height: h,
                     origin: [(origin[0] * scale).round(), (origin[1] * scale).round()],
                     size: [w as f32, h as f32],
-                    uv: [0.0, 0.0, 1.0, 1.0],
+                    uv,
                     radius: n.radius.unwrap_or(0.0) * scale,
                     alpha,
                     clip: out.clip,
