@@ -2871,26 +2871,36 @@ mod tests {
         let copy = |n: usize| Task::Copy { from: vec![dir.join(n.to_string())], to: dir.join("out") };
         let controls: Vec<Control> = (0..4).map(|_| Control::default()).collect();
         controls[0].pause(true);
-        let order = Mutex::new(Vec::new());
+        let ended = Mutex::new(Vec::new());
+        // Who was at work, told by each while it has its turn: how each
+        // ended is written after it is given up, when the next may already
+        // be at its own.
+        let worked: Mutex<Vec<usize>> = Mutex::new(Vec::new());
         fs::create_dir(dir.join("links")).unwrap();
         std::thread::scope(|s| {
             for n in 0..4 {
-                let (task, control, order) = (copy(n), &controls[n], &order);
+                let (task, control, ended, worked) = (copy(n), &controls[n], &ended, &worked);
                 s.spawn(move || {
-                    let done = run_in_turn(&task, control, &|_| {});
-                    order.lock().unwrap().push((n, done.state));
+                    let done = run_in_turn(&task, control, &|_| {
+                        let mut worked = worked.lock().unwrap();
+                        if worked.last() != Some(&n) {
+                            worked.push(n);
+                        }
+                    });
+                    ended.lock().unwrap().push((n, done.state));
                 });
                 std::thread::sleep(Duration::from_millis(30));
             }
             controls[2].cancel();
             std::thread::sleep(Duration::from_millis(30));
-            assert_eq!(*order.lock().unwrap(), [(2, State::Cancelled)]);
+            assert_eq!(*ended.lock().unwrap(), [(2, State::Cancelled)]);
             // What only changes a name goes by.
             let quick = Task::Link { from: vec![dir.join("0")], to: dir.join("links") };
             assert_eq!(run_in_turn(&quick, &Control::default(), &|_| {}).state, State::Done);
             controls[0].pause(false);
         });
-        assert_eq!(order.lock().unwrap()[1..], [(0, State::Done), (1, State::Done), (3, State::Done)]);
+        assert_eq!(*worked.lock().unwrap(), [0, 1, 3]);
+        assert!(ended.lock().unwrap()[1..].iter().all(|(_, state)| *state == State::Done));
     }
 
     #[test]
