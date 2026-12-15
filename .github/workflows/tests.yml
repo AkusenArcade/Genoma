@@ -27,8 +27,9 @@ jobs:
     container: archlinux:base-devel
     timeout-minutes: 45
     steps:
+      # The fonts: text has no shape without one, and a clean Arch has none.
       - name: Dependencies
-        run: pacman -Syu --noconfirm --needed git rust clang wayland libxkbcommon vulkan-icd-loader vulkan-swrast libpipewire pam libarchive
+        run: pacman -Syu --noconfirm --needed git rust clang wayland libxkbcommon vulkan-icd-loader vulkan-swrast libpipewire pam libarchive noto-fonts ttf-dejavu
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - name: Everything builds
