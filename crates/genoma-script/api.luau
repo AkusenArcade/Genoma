@@ -106,6 +106,8 @@ export type Directory = {
     read path: string,
     -- The folder asked for is being read; the one before is shown still.
     read loading: boolean,
+    -- Being read again, asked by `reload`: over a network it can take long.
+    read refreshing: boolean,
     -- Why it could not be read, in words ("not found", "permission
     -- denied", "not a folder"), or nil.
     read error: string?,
@@ -1532,6 +1534,53 @@ export type Drives = {
     -- system (a data disk on /mnt/data; never /, /home, /boot): what a file
     -- manager lists beside the sticks. Their free space every ten seconds.
     include_fixed: (self: Drives, on: boolean) -> (),
+}
+
+-- @genoma/shares: folders on other machines, mounted for the user through
+-- gvfs: Windows shares (SMB, with its part `gvfs-smb`) and SFTP. No root;
+-- the passwords are kept in the keyring by gvfs; each mount is a folder
+-- every program can read. An address is a URI as `parse` gives it.
+export type Share = {
+    -- Its folder while it is mounted, else nil.
+    path: string?,
+    -- "connecting", "disconnecting" or "".
+    busy: string,
+    -- Why the last attempt failed: "password" (it wants one), "refused"
+    -- (the one given is wrong), "unreachable", "missing" (gvfs or its part
+    -- for this kind is not installed), "busy" (files open on it),
+    -- "failed", or ""; and in words.
+    error: string,
+    message: string,
+    -- Asked while it connects (an SSH host not seen before): `answer` it,
+    -- or `cancel`.
+    question: { message: string, choices: { string } }?,
+    -- Bytes left and in all, read when it is mounted and by `measure`.
+    free: number?,
+    size: number?,
+}
+
+export type Shares = {
+    -- Every share mounted, by other programs too.
+    read list: { { uri: string, name: string, kind: string, path: string } },
+    -- What a person types (\\nas\films, smb://me@nas/films,
+    -- sftp://me@host/srv) understood, or nil and why not. A password in it
+    -- is dropped.
+    parse: (self: Shares, typed: string) -> ({ uri: string, name: string, kind: string, host: string, user: string? }?, string?),
+    -- How an address stands; a binding that reads it follows it.
+    at: (self: Shares, uri: string) -> Share,
+    -- Mounts it, unless it is. With no password the keyring's is used, if
+    -- there is one. Returns the address with the user in it: the one its
+    -- state is under.
+    connect: (self: Shares, uri: string, login: { user: string?, password: string?, remember: boolean? }?) -> string,
+    -- Gives up an attempt, or puts away the last one's error.
+    cancel: (self: Shares, uri: string) -> (),
+    -- The choice, from 1, to its question.
+    answer: (self: Shares, uri: string, choice: number) -> (),
+    -- Unmounts it; with `force`, with files open on it too.
+    disconnect: (self: Shares, uri: string, force: boolean?) -> (),
+    measure: (self: Shares, uri: string) -> (),
+    -- Takes its password out of the keyring.
+    forget: (self: Shares, uri: string) -> (),
 }
 
 -- @genoma/capture: screenshots through wlr-screencopy, taken on the

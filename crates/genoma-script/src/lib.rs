@@ -48,6 +48,7 @@ use genoma_services::{
     session::{Action as SessionAction, Session},
     brightness::Brightness,
     drives::Drives,
+    shares::{Address, Login, Shares},
     accounts::Accounts,
     portal::Portal,
     spectrum::Spectrum,
@@ -495,6 +496,8 @@ pub struct Services {
     pub brightness: Rc<Brightness>,
     /// udisks2: removable drives.
     pub drives: Rc<Drives>,
+    /// gvfs: folders on other machines.
+    pub shares: Rc<Shares>,
     /// AccountsService: this user and the people a greeter offers.
     pub accounts: Rc<Accounts>,
     /// xdg-desktop-portal: the desktop's preferences.
@@ -1619,6 +1622,107 @@ impl UserData for DrivesRef {
         // volumes mounted outside the system.
         methods.add_method("include_fixed", |_, this, on: bool| {
             this.0.include_fixed(on);
+            Ok(())
+        });
+    }
+}
+
+struct SharesRef(Rc<Shares>);
+
+impl UserData for SharesRef {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        // shares.list → { { uri, name, kind, path }, … }
+        fields.add_field_method_get("list", |lua, this| {
+            let list = lua.create_table()?;
+            for (i, m) in this.0.list().into_iter().enumerate() {
+                let t = lua.create_table()?;
+                t.set("uri", m.address.uri())?;
+                t.set("name", m.address.name())?;
+                t.set("kind", m.address.kind.scheme())?;
+                t.set("path", m.path)?;
+                list.set(i + 1, t)?;
+            }
+            Ok(list)
+        });
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        fn address(uri: &str) -> mlua::Result<Address> {
+            Address::parse(uri).map_err(err)
+        }
+        // shares:parse([[\\nas\films]]) → { uri, name, kind, host, user }, or
+        // nil and why not.
+        methods.add_method("parse", |lua, _, typed: String| match Address::parse(&typed) {
+            Ok(a) => {
+                let t = lua.create_table()?;
+                t.set("uri", a.uri())?;
+                t.set("name", a.name())?;
+                t.set("kind", a.kind.scheme())?;
+                t.set("host", a.host)?;
+                t.set("user", a.user)?;
+                Ok((Some(t), None))
+            }
+            Err(why) => Ok((None, Some(why))),
+        });
+        // shares:at(uri) → { path, busy, error, message, question, free, size }.
+        methods.add_method("at", |lua, this, uri: String| {
+            let a = address(&uri)?;
+            let t = lua.create_table()?;
+            t.set("path", this.0.path(&a))?;
+            let state = this.0.state(&a);
+            t.set("busy", state.busy)?;
+            t.set("error", state.error)?;
+            t.set("message", state.message)?;
+            if let Some(q) = state.question {
+                let qt = lua.create_table()?;
+                qt.set("message", q.message)?;
+                qt.set("choices", lua.create_sequence_from(q.choices)?)?;
+                t.set("question", qt)?;
+            }
+            if let Some((free, size)) = this.0.room(&a) {
+                t.set("free", free)?;
+                t.set("size", size)?;
+            }
+            Ok(t)
+        });
+        // shares:connect(uri, { user, password, remember }).
+        methods.add_method("connect", |_, this, (uri, with): (String, Option<Table>)| {
+            let mut a = address(&uri)?;
+            let mut login = Login::default();
+            if let Some(with) = with {
+                // As Windows writes it too: WORK\me.
+                if let Some(user) = with.get::<Option<String>>("user")?.filter(|u| !u.is_empty()) {
+                    let (domain, user) = match user.split_once('\\') {
+                        Some((d, u)) => (Some(d.to_owned()).filter(|d| !d.is_empty()), u.to_owned()),
+                        None => (a.domain.take(), user),
+                    };
+                    (a.domain, a.user) = (domain, Some(user));
+                }
+                login.password = with.get::<Option<String>>("password")?.filter(|p| !p.is_empty());
+                login.remember = with.get::<Option<bool>>("remember")?.unwrap_or(false);
+            }
+            let uri = a.uri();
+            this.0.connect(a, login).map_err(err)?;
+            Ok(uri)
+        });
+        methods.add_method("cancel", |_, this, uri: String| {
+            this.0.cancel(&address(&uri)?);
+            Ok(())
+        });
+        // shares:answer(uri, 1): the first of its question's choices.
+        methods.add_method("answer", |_, this, (uri, choice): (String, u32)| {
+            this.0.answer(&address(&uri)?, choice.saturating_sub(1));
+            Ok(())
+        });
+        methods.add_method("disconnect", |_, this, (uri, force): (String, Option<bool>)| {
+            this.0.disconnect(&address(&uri)?, force.unwrap_or(false)).map_err(err)
+        });
+        methods.add_method("measure", |_, this, uri: String| {
+            this.0.measure(&address(&uri)?);
+            Ok(())
+        });
+        methods.add_method("forget", |_, this, uri: String| {
+            this.0.forget(&address(&uri)?);
             Ok(())
         });
     }
@@ -3723,7 +3827,7 @@ impl Script {
                     owned_by(module_owner.get(), || lua.load(&source).set_name(format!("@{}", path.display())).eval())?
                 }
                 "@genoma" => LuaValue::Table(g.clone()),
-                "@genoma/clock" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/accounts" | "@genoma/portal" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
+                "@genoma/clock" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
                     let service = &name["@genoma/".len()..];
                     let key: &'static str = match service {
                         "clock" => "clock",
@@ -3749,6 +3853,7 @@ impl Script {
                         "spectrum" => "spectrum",
                         "brightness" => "brightness",
                         "drives" => "drives",
+                        "shares" => "shares",
                         "accounts" => "accounts",
                         "portal" => "portal",
                         "mime" => "mime",
@@ -3790,6 +3895,7 @@ impl Script {
                         "spectrum" => lua.create_userdata(SpectrumRef(services.spectrum.clone()))?,
                         "brightness" => lua.create_userdata(BrightnessRef(services.brightness.clone()))?,
                         "drives" => lua.create_userdata(DrivesRef(services.drives.clone()))?,
+                        "shares" => lua.create_userdata(SharesRef(services.shares.clone()))?,
                         "accounts" => lua.create_userdata(AccountsRef(services.accounts.clone()))?,
                         "portal" => lua.create_userdata(PortalRef(services.portal.clone()))?,
                         "mime" => lua.create_userdata(mime::MimeRef(services.apps.clone()))?,
@@ -3927,6 +4033,7 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("spectrum", "Spectrum"),
     ("brightness", "Brightness"),
     ("drives", "Drives"),
+    ("shares", "Shares"),
     ("accounts", "Accounts"),
     ("portal", "Portal"),
     ("mime", "Mime"),

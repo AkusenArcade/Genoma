@@ -378,6 +378,7 @@ mod tests {
             ("SessionRef", "Session"),
             ("BrightnessRef", "Brightness"),
             ("DrivesRef", "Drives"),
+            ("SharesRef", "Shares"),
             ("AccountsRef", "Accounts"),
             ("PortalRef", "Portal"),
             ("MimeRef", "Mime"),

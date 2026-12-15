@@ -38,6 +38,7 @@ pub mod polkit;
 pub mod portal;
 pub mod power;
 pub mod session;
+pub mod shares;
 pub mod spectrum;
 pub mod thumbnails;
 pub mod toplevels;

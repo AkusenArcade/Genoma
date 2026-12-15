@@ -72,6 +72,8 @@ struct Inner {
     shown: RefCell<Arc<Listing>>,
     version: Signal<u64>,
     loading: Signal<bool>,
+    /// Asked to be read again by `reload`, and not yet.
+    refreshing: Signal<bool>,
     path: RefCell<PathBuf>,
     view: RefCell<View>,
     due: RefCell<Due>,
@@ -278,10 +280,20 @@ impl Inner {
         self.busy.set(false);
         match listing {
             Ok(listing) => self.show(listing, &view),
-            Err(()) => log::error!("g.directory {}: the reading stopped", self.path.borrow().display()),
+            Err(()) => {
+                log::error!("g.directory {}: the reading stopped", self.path.borrow().display());
+                self.refreshed();
+            }
         }
         self.run();
         self.tell();
+    }
+
+    /// Read again as asked, unless it was asked while this was being read.
+    fn refreshed(&self) {
+        if !self.due.borrow().read && untracked(|| self.refreshing.try_get()).unwrap_or(false) {
+            self.refreshing.set(false);
+        }
     }
 
     /// `made` in `view` is what is shown now; none, that nothing changed.
@@ -290,6 +302,7 @@ impl Inner {
         if *self.view.borrow() != *view {
             self.due.borrow_mut().arrange = true;
         }
+        self.refreshed();
         let Some(made) = made else { return };
         *self.shown.borrow_mut() = Arc::new(made);
         batch(|| {
@@ -345,6 +358,8 @@ impl UserData for Directory {
         fields.add_field_method_get("path", |lua, this| bytes(lua, &this.0.read().path));
         // d.loading: the folder asked for is being read for the first time.
         fields.add_field_method_get("loading", |_, this| Ok(this.0.loading.try_get().unwrap_or(false)));
+        // d.refreshing: it is being read again, asked by d:reload().
+        fields.add_field_method_get("refreshing", |_, this| Ok(this.0.refreshing.try_get().unwrap_or(false)));
         // d.searching: the folders below are being looked in.
         fields.add_field_method_get("searching", |_, this| Ok(this.0.searching.try_get().unwrap_or(false)));
         // d.capped: more was found there than is kept.
@@ -391,6 +406,7 @@ impl UserData for Directory {
         // it changes: a network's, some FUSE ones).
         methods.add_method("reload", |_, this, ()| {
             this.0.due.borrow_mut().read = true;
+            this.0.refreshing.set(true);
             untracked(|| this.0.look(true));
             this.0.run();
             Ok(())
@@ -487,6 +503,7 @@ pub fn directory(host: &HostRef, base: PathBuf, t: Table) -> mlua::Result<Direct
         shown: RefCell::default(),
         version: Signal::new(0),
         loading: Signal::new(true),
+        refreshing: Signal::new(false),
         path: RefCell::default(),
         view: RefCell::default(),
         due: RefCell::default(),

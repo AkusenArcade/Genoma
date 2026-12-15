@@ -6,6 +6,20 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## 0.1.36 — 2026-12-15
+
+### Added
+
+- `@genoma/shares`: folders on other machines (Windows shares, SFTP)
+  mounted for the user through gvfs, with no root: `parse` what a person
+  types, `connect` with a user and a password the keyring can keep, `at` an
+  address how it stands (its folder, why it failed, what it asks), `list`,
+  `disconnect`, `forget`.
+- `g.directory`'s `refreshing`: it is being read again, asked by `reload`.
+- genoma-scene: an external picture shown in part
+  (`genoma:external/<key>/<opaque>/<u0,v0,u1,v1>`), for a compositor whose
+  clients say which part of their buffer to show.
+
 ## 0.1.35 — 2026-12-15
 
 ### Added
