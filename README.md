@@ -32,10 +32,13 @@ Bioma's needs and will change between minor versions. Changes are listed in
   ```
 
 It runs on Wayland compositors with `wlr-layer-shell`. Blur behind surfaces
-needs `ext-background-effect-v1`, as niri 26.04 has it. Workspaces and
-windows come from the compositor's own IPC where Genoma knows it:
-`@genoma/compositor` reads niri, Hyprland (0.57, configured in Lua or
-hyprlang) and Umbriel, whichever it finds running. Any other compositor is
+needs `ext-background-effect-v1`, as niri 26.04 has it. On
+[Stroma](https://github.com/AkusenArcade/Stroma) a layer surface's frames go
+to the compositor's own scene through `stroma-scene-v1`, and Stroma draws
+them, glass included (`GENOMA_NO_SCENE=1` draws them on the surface as
+elsewhere). Workspaces and windows come from the compositor's own IPC where
+Genoma knows it: `@genoma/compositor` reads niri, Hyprland (0.57, configured
+in Lua or hyprlang), Umbriel and Stroma, whichever it finds running. Any other compositor is
 reached through the standard protocols, `ext-workspace-v1` and
 `wlr-foreign-toplevel-management` (`compositor.name` is then `"wayland"`):
 the same calls, plus minimizing, but no window is placed on a workspace.
@@ -371,7 +374,7 @@ first use, and every field is a signal.
 | `idle`, `lock` | idle notification, session lock |
 | `displays` | the displays and their setup through `wlr-output-management`: modes, position, scale, transform, adaptive sync, on or off; changed or only tested, the rest kept as it is |
 | `gamma` | colour temperature, brightness and gamma per display through `wlr-gamma-control`: a night light without wlsunset |
-| `compositor` | workspaces, windows, the focused one, switching, closing and (through the protocols) minimizing: niri, Hyprland and Umbriel by their IPC, any other by `ext-workspace` and `wlr-foreign-toplevel-management` |
+| `compositor` | workspaces, windows, the focused one, switching, closing and (through the protocols) minimizing: niri, Hyprland, Umbriel and Stroma by their IPC, any other by `ext-workspace` and `wlr-foreign-toplevel-management` |
 | `niri` | the same from niri alone, with niri's numeric ids (niri IPC); kept for shells written against it |
 | `toplevels` | windows through `ext-foreign-toplevel-list` |
 | `clipboard` | every copy's types and text, a history of texts (secrets left out), set, save to a file, clear (`ext-data-control`) |
