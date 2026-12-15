@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ffi::c_void, ptr::NonNull};
 
-use crate::{external, Damage, DrawList, Encoding, Error, Fonts, Layer, SurfaceId, blur, encode, image, particles, path, raw_handles, rect, shader};
+use crate::{external, Damage, DrawList, Encoding, Error, Fonts, Layer, SurfaceId, blur, encode, icc, image, particles, path, raw_handles, rect, shader};
 
 pub(crate) struct Gpu {
     instance: wgpu::Instance,
@@ -69,6 +69,8 @@ pub(crate) struct Gpu {
     /// as drawn.
     encodings: HashMap<SurfaceId, Encoding>,
     encode: Option<encode::Encode>,
+    /// The pass of screens with an ICC profile.
+    correct: Option<icc::Correct>,
     /// An HDR screen on its side: its frame turned in half floats before
     /// it is encoded.
     turned_canvas: HashMap<SurfaceId, (wgpu::Texture, wgpu::TextureView)>,
@@ -283,6 +285,7 @@ impl Gpu {
             kept_targets: HashMap::new(),
             encodings: HashMap::new(),
             encode: None,
+            correct: None,
             turned_canvas: HashMap::new(),
             between: HashMap::new(),
             recolour: None,
@@ -357,13 +360,17 @@ impl Gpu {
         match encoding {
             Encoding::Sdr => {
                 self.encodings.remove(&id);
-                if let Some(e) = &mut self.encode {
-                    e.forget(id);
-                }
             }
             e => {
                 self.encodings.insert(id, e);
             }
+        }
+        // What either pass kept of it is made again by the one that runs.
+        if let Some(e) = &mut self.encode {
+            e.forget(id);
+        }
+        if let Some(c) = &mut self.correct {
+            c.forget(id);
         }
         self.turned_canvas.remove(&id);
         self.between.remove(&id);
@@ -405,8 +412,9 @@ impl Gpu {
         let target = [texture.width(), texture.height()];
         // Composed upright: drawn so in the canvas, turned onto the buffer.
         let [width, height] = crate::upright(list.turn, target);
-        // An HDR screen's frame is drawn in half floats, then encoded.
-        let encoding = self.encodings.get(&id).copied().unwrap_or(Encoding::Sdr);
+        // The frame of a screen in HDR, or with a profile, is drawn in half
+        // floats, then encoded.
+        let encoding = self.encodings.get(&id).cloned().unwrap_or(Encoding::Sdr);
         let format = encoding.canvas().unwrap_or(texture.format());
         self.canvas_now = encoding.canvas_params();
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -457,8 +465,17 @@ impl Gpu {
                 turned
             };
             let out = texture.create_view(&Default::default());
-            let encode = self.encode.get_or_insert_with(|| encode::Encode::new(&self.device));
-            encode.pass(&self.device, &self.queue, &mut encoder, id, encoding, &from, &out, texture.format());
+            match &encoding {
+                Encoding::Sdr => {}
+                Encoding::Pq { sdr_white, srgb } => {
+                    let encode = self.encode.get_or_insert_with(|| encode::Encode::new(&self.device));
+                    encode.pass(&self.device, &self.queue, &mut encoder, id, (*sdr_white, *srgb), &from, &out, texture.format());
+                }
+                Encoding::Profile { profile, srgb } => {
+                    let correct = self.correct.get_or_insert_with(|| icc::Correct::new(&self.device));
+                    correct.pass(&self.device, &self.queue, &mut encoder, id, profile, *srgb, &from, &out, texture.format());
+                }
+            }
         } else if list.is_straight() {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         } else {

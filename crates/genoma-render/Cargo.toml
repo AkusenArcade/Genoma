@@ -15,3 +15,5 @@ raw-window-handle.workspace = true
 wgpu.workspace = true
 ash = "0.38"
 lyon_tessellation = "1.0"
+# ICC profiles (src/icc.rs): the reader `image` already brings.
+moxcms = { version = "0.8", features = ["options"] }

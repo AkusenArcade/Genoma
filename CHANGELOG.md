@@ -6,6 +6,24 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- genoma-render: `Profile`, an ICC display profile read from its bytes, and
+  `Encoding::Profile`, a screen's frames written through it (matrix and
+  table profiles, the `vcgt` calibration included), for a compositor.
+
+### Changed
+
+- **Breaking** (genoma-render): `Encoding` is no longer `Copy`.
+
+### Fixed
+
+- A client's SDR picture in wider primaries (Display P3, through
+  `color-management-v1`) keeps its white on an SDR screen: it was
+  compressed as HDR is, and came out dimmer.
+
 ## 0.1.36 — 2026-12-15
 
 ### Added

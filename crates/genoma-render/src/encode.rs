@@ -9,10 +9,12 @@
 //! SDR content decoded with gamma 2.2 by default, the piecewise sRGB curve
 //! on request (its `sdr_transfer`).
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
+
+use crate::icc::Profile;
 
 /// How the pixels drawn for a screen are encoded in its buffers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Encoding {
     /// As drawn: the SDR desktop's own 8-bit encoding.
     Sdr,
@@ -20,25 +22,40 @@ pub enum Encoding {
     /// content is decoded with gamma 2.2, or with the piecewise sRGB curve
     /// when `srgb`.
     Pq { sdr_white: f32, srgb: bool },
+    /// SDR on a screen whose ICC profile is known: in the screen's own
+    /// colours (crate::icc). What is drawn is decoded as for `Pq`.
+    Profile { profile: Arc<Profile>, srgb: bool },
+}
+
+impl PartialEq for Encoding {
+    fn eq(&self, other: &Encoding) -> bool {
+        match (self, other) {
+            (Encoding::Sdr, Encoding::Sdr) => true,
+            (Encoding::Pq { sdr_white: a, srgb: b }, Encoding::Pq { sdr_white: c, srgb: d }) => a == c && b == d,
+            (Encoding::Profile { profile: a, srgb: b }, Encoding::Profile { profile: c, srgb: d }) => Arc::ptr_eq(a, c) && b == d,
+            _ => false,
+        }
+    }
 }
 
 impl Encoding {
     /// What the image shader is told of the screen drawn: how much room it
     /// has above SDR white (1: none, HDR content is compressed into it; 0:
     /// as much as PQ holds), and whether its SDR is the sRGB curve.
-    pub(crate) fn canvas_params(self) -> [f32; 2] {
+    pub(crate) fn canvas_params(&self) -> [f32; 2] {
         match self {
             Encoding::Sdr => [1.0, 0.0],
-            Encoding::Pq { srgb, .. } => [0.0, if srgb { 1.0 } else { 0.0 }],
+            Encoding::Pq { srgb, .. } => [0.0, if *srgb { 1.0 } else { 0.0 }],
+            Encoding::Profile { srgb, .. } => [1.0, if *srgb { 1.0 } else { 0.0 }],
         }
     }
 
     /// The format a frame is drawn in before it is encoded: none for SDR,
     /// drawn straight into the buffer's own.
-    pub(crate) fn canvas(self) -> Option<wgpu::TextureFormat> {
+    pub(crate) fn canvas(&self) -> Option<wgpu::TextureFormat> {
         match self {
             Encoding::Sdr => None,
-            Encoding::Pq { .. } => Some(wgpu::TextureFormat::Rgba16Float),
+            Encoding::Pq { .. } | Encoding::Profile { .. } => Some(wgpu::TextureFormat::Rgba16Float),
         }
     }
 }
@@ -150,7 +167,7 @@ pub(crate) struct Encode {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
-    params: HashMap<crate::SurfaceId, (wgpu::Buffer, Encoding)>,
+    params: HashMap<crate::SurfaceId, (wgpu::Buffer, Option<(f32, bool)>)>,
 }
 
 impl Encode {
@@ -181,8 +198,8 @@ impl Encode {
         Encode { module, layout, pipeline_layout, pipelines: HashMap::new(), params: HashMap::new() }
     }
 
-    /// `canvas` encoded as `owner`'s encoding asks into `to`, a buffer of
-    /// `format`, the whole of it.
+    /// `canvas` encoded in PQ for `owner` into `to`, a buffer of `format`,
+    /// the whole of it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn pass(
         &mut self,
@@ -190,12 +207,11 @@ impl Encode {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         owner: crate::SurfaceId,
-        encoding: Encoding,
+        (sdr_white, srgb): (f32, bool),
         canvas: &wgpu::TextureView,
         to: &wgpu::TextureView,
         format: wgpu::TextureFormat,
     ) {
-        let Encoding::Pq { sdr_white, srgb } = encoding else { return };
         let (module, layout) = (&self.module, &self.pipeline_layout);
         let pipeline = self.pipelines.entry(format).or_insert_with(|| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -218,11 +234,11 @@ impl Encode {
         let values = [sdr_white / 10_000.0, if srgb { 1.0 } else { 0.0 }, 0.0, 0.0];
         let (buffer, written) = self.params.entry(owner).or_insert_with(|| {
             let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("encode params"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            (b, Encoding::Sdr)
+            (b, None)
         });
-        if *written != encoding {
+        if *written != Some((sdr_white, srgb)) {
             queue.write_buffer(buffer, 0, bytemuck::cast_slice(&values));
-            *written = encoding;
+            *written = Some((sdr_white, srgb));
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("encode"),

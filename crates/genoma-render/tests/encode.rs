@@ -81,6 +81,11 @@ fn pq_picture(r: &Renderer, key: u64, signal: f64) -> DrawList {
     r.name(key, key, None);
     let bt2020_to_709 = [[1.6605, -0.5876, -0.0728], [-0.1246, 1.1329, -0.0083], [-0.0182, -0.1006, 1.1187]];
     r.describe(key, Some(genoma_render::Colour { transfer: genoma_render::Transfer::Pq, to_bt709: bt2020_to_709, scale: 10_000.0 / 203.0 }));
+    picture(key)
+}
+
+/// The picture kept under `key` over the whole 8 × 8 frame.
+fn picture(key: u64) -> DrawList {
     let mut list = DrawList::default();
     list.push_image(genoma_render::Image {
         key,
@@ -135,4 +140,49 @@ fn an_hdr_buffer_is_compressed_on_an_sdr_screen() {
     let (white, mid, bright) = (shown(51, 203.0), shown(52, 400.0), shown(53, 1000.0));
     assert!((240..=246).contains(&white), "reference white {white}");
     assert!(white < mid && mid < bright && bright < 255, "{white} < {mid} < {bright} < 255");
+}
+
+/// A screen with an ICC profile, here one whose red and green are each
+/// other's: the pass writes what the profile says, in 10 bits and turned.
+#[test]
+fn a_screen_with_a_profile_is_sent_its_own_colours() {
+    let Some(r) = renderer() else { return };
+    let mut swapped = moxcms::ColorProfile::new_srgb();
+    (swapped.red_colorant, swapped.green_colorant) = (swapped.green_colorant, swapped.red_colorant);
+    let curve = || Some(moxcms::ToneReprCurve::Parametric(vec![1.8]));
+    (swapped.red_trc, swapped.green_trc, swapped.blue_trc) = (curve(), curve(), curve());
+    swapped.cicp = None;
+    let profile = Arc::new(genoma_render::Profile::read(&swapped.encode().unwrap()).expect("a profile"));
+    let mut list = halves(0);
+    let base = Rect { clip: Rect::NO_CLIP, transform: Rect::IDENTITY, arc: Rect::WHOLE, level: 1.0, ..bytemuck::Zeroable::zeroed() };
+    list.push_rect(Rect { origin: [0.0, 4.0], size: [8.0, 4.0], fill: [1.0, 0.0, 0.0, 1.0], ..base });
+    for srgb in [false, true] {
+        let words = r.snapshot_encoded(16, 8, list.clone(), Encoding::Profile { profile: profile.clone(), srgb }).expect("drawn");
+        for (at, drawn) in [(2 * 16 + 4, [1.0; 3]), (2 * 16 + 12, [0.5; 3]), (6 * 16 + 4, [1.0, 0.0, 0.0])] {
+            let got = channels(words[at]);
+            let want = profile.apply(drawn, srgb).map(|v| (v * 1023.0).round() as u32);
+            for c in 0..3 {
+                // Half floats, and half a step of dither.
+                assert!(got[c].abs_diff(want[c]) <= 2, "{drawn:?} srgb {srgb}: {got:?} for {want:?}");
+            }
+        }
+        assert!(channels(words[6 * 16 + 4])[1] > 1015, "red is this panel's green");
+    }
+    // Without it again, as drawn.
+    let words = r.snapshot_encoded(16, 8, list, Encoding::Sdr).expect("drawn");
+    assert_eq!(channels(words[6 * 16 + 4]), [1023, 0, 0, 3]);
+}
+
+/// A client's SDR picture in wider primaries (Display P3) keeps its white:
+/// only light above SDR white is compressed on an SDR screen.
+#[test]
+fn an_sdr_picture_in_wider_primaries_keeps_its_white() {
+    let Some(r) = renderer() else { return };
+    let key = 0x7033;
+    r.bring(key, genoma_render::external::External::Pixels { width: 2, height: 2, data: vec![255; 16] }).expect("bring");
+    r.name(key, key, None);
+    let p3 = [[1.2249, -0.2247, 0.0], [-0.0420, 1.0419, 0.0], [-0.0197, -0.0786, 1.0979]];
+    r.describe(key, Some(genoma_render::Colour { transfer: genoma_render::Transfer::Gamma22, to_bt709: p3, scale: 1.0 }));
+    let words = r.snapshot_encoded(8, 8, picture(key), Encoding::Sdr).expect("drawn");
+    assert!(channels(words[4 * 8 + 4])[..3].iter().all(|c| *c > 1018), "{:?}", channels(words[4 * 8 + 4]));
 }

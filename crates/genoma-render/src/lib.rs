@@ -27,6 +27,7 @@ pub mod external;
 mod gpu;
 mod encode;
 mod formats;
+mod icc;
 mod image;
 pub mod path;
 pub mod wire;
@@ -41,6 +42,7 @@ pub use particles::{Emitter, EmitterParams};
 pub use path::{Gradient, GradientKind, Path, PathVertex, Spread};
 pub use rect::Rect;
 pub use encode::{Colour, Encoding, Transfer, pq};
+pub use icc::Profile;
 pub use shader::Shader;
 pub use image::resident;
 
@@ -1638,7 +1640,8 @@ impl Renderer {
 
     /// `owner`'s buffers (a screen's) encoded as `encoding` from its next
     /// frame: [`Encoding::Pq`] for a screen in HDR, whose buffers are then
-    /// 10-bit (`AB30`, `XB30`).
+    /// 10-bit (`AB30`, `XB30`); [`Encoding::Profile`] for one whose ICC
+    /// profile is known.
     pub fn encode(&self, owner: u32, encoding: Encoding) {
         let _ = self.tx.send(Message::Encode { owner, encoding });
     }

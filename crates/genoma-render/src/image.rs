@@ -126,7 +126,9 @@ fn decoded(c: vec4<f32>, d0: vec4<f32>, d1: vec4<f32>, d2: vec4<f32>) -> vec4<f3
         l = pow(max(p - 0.8359375, vec3<f32>(0.0)) / (18.8515625 - 18.6875 * p), vec3<f32>(1.0 / 0.1593017578125));
     }
     var rel = vec3<f32>(dot(d0.xyz, l), dot(d1.xyz, l), dot(d2.xyz, l)) * d1.w;
-    if globals.headroom > 0.0 {
+    // SDR in wider primaries has nothing above its white: its colours pass
+    // 1 only where the screen's are narrower.
+    if globals.headroom > 0.0 && (kind > 2.5 || d1.w > 1.001) {
         let top = max(max(rel.r, rel.g), rel.b);
         let knee = 0.8 * globals.headroom;
         if top > knee {
