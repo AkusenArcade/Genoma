@@ -1,0 +1,36 @@
+# The AUR package, built as whoever installs it builds it: on a clean Arch,
+# from the release's tag, with what the PKGBUILD asks for and nothing else.
+# Runs when the PKGBUILD changes, so before it goes to the AUR.
+name: Package
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["packaging/aur/**", ".github/workflows/package.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    steps:
+      # The driver named: left to choose, pacman takes the first there is.
+      - name: A clean Arch
+        run: |
+          pacman -Syu --noconfirm --needed git vulkan-swrast
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+      - uses: actions/checkout@v7
+      - name: Build and install
+        run: |
+          cp -r packaging/aur /home/builder/package
+          chown -R builder /home/builder/package
+          cd /home/builder/package
+          sudo -u builder makepkg --printsrcinfo | diff -u .SRCINFO -
+          sudo -u builder makepkg -si --noconfirm
+      - name: It runs
+        run: genoma reference | head -n 3
