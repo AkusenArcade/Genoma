@@ -404,8 +404,9 @@ Anything else is built from `g.process`, `g.dbus`, `g.socket`, `g.file` and
 | `genoma module add <name> <git-url> [rev]` | a shared module from git, at a tag, branch or commit, under `modules/`; its commit pinned in `modules.json` and its alias added to `.luaurc`. `install` brings every module to its pin, `list` shows each and whether it is at it, `remove <name>`; `--dir` for an interface other than the current directory |
 
 Environment: `GENOMA_OUTPUT` picks the output for a test run,
-`GENOMA_IPC` names the IPC socket, and `GENOMA_LOG=info,genoma=debug` logs
-frames and the GPUs on offer.
+`GENOMA_IPC` names the IPC socket, `GENOMA_LOG=info,genoma=debug` logs
+frames and the GPUs on offer, and `GENOMA_NO_RELOAD=1` turns hot reload off
+(an app whose state cannot be built again, such as a terminal's programs).
 
 ## Versioning
 

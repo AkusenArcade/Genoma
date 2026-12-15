@@ -6,6 +6,15 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `GENOMA_NO_RELOAD=1`: no hot reload, the first load kept. For an app
+  holding what a reload cannot rebuild: Floema's tabs ended, their programs
+  with them, at every save of its folder and at every upgrade of its
+  package. `g.pty` does not pass it on.
+
 ## 0.1.34 — 2026-12-15
 
 ### Added

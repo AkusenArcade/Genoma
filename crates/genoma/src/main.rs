@@ -982,7 +982,10 @@ fn run(dir: PathBuf, entry: Option<String>) {
     }
 
     // Hot reload: a save in the directory, settled for a moment because an
-    // editor's save is often several events.
+    // editor's save is often several events. GENOMA_NO_RELOAD=1 keeps the
+    // load it started with: a reload starts every module again, so what an
+    // interface holds (a terminal's programs) would end with it, at an
+    // editor's save or a package upgrade.
     let (tx, rx) = channel::<()>();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|e| e.kind.is_modify() || e.kind.is_create()) {
@@ -992,7 +995,9 @@ fn run(dir: PathBuf, entry: Option<String>) {
     .expect("watcher");
     // Recursive: a module the interface requires from a folder of its own
     // (Bioma's structure/, cells/) is as much the interface as shell.luau.
-    watcher.watch(&dir, notify::RecursiveMode::Recursive).expect("watch");
+    if std::env::var_os("GENOMA_NO_RELOAD").is_none() {
+        watcher.watch(&dir, notify::RecursiveMode::Recursive).expect("watch");
+    }
     ipc::serve(&handle, script.clone(), |app: &mut wayland::App, words: &[String]| app.inspect(words));
     let dispatcher = script.clone();
     app.on_input(move |target, node, input| dispatcher.borrow().dispatch(target, node, input));

@@ -291,8 +291,9 @@ pub fn open(host: &HostRef, lua: &mlua::Lua, t: Table) -> mlua::Result<Pty> {
         line.current_dir(expand(&cwd));
     }
     // A terminal's environment, and none of Genoma's own: a `genoma ipc`
-    // typed in it means the shell's interface, not this window's.
-    line.env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env_remove("GENOMA_IPC");
+    // typed in it means the shell's interface, not this window's, and a
+    // genoma started in it reloads on a save as any other.
+    line.env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env_remove("GENOMA_IPC").env_remove("GENOMA_NO_RELOAD");
     for key in ["WINDOWID", "LINES", "COLUMNS"] {
         line.env_remove(key);
     }

@@ -511,7 +511,7 @@ g.websocket { url, protocols, headers, on_open, on_message, on_close }: ws:// or
 pty: (t: { command: { string }?, cwd: string?, env: { [string]: string }?, cols: number?, rows: number?, width: number?, height: number?, on_data: ((data: string) -> ())?, on_exit: ((code: number) -> ())? }) -> Pty
 ```
 
-g.pty { command, cwd, env, cols, rows, width, height, on_data, on_exit }: a program on a pseudo-terminal of its own, as a terminal emulator runs a shell (the user's $SHELL when no command is given). It leads a session whose controlling terminal this is; it gets TERM=xterm-256color and COLORTERM=truecolor, and not GENOMA_IPC. on_data(bytes) as it writes them, read without the loop waiting; on_exit(code) after the last of them.
+g.pty { command, cwd, env, cols, rows, width, height, on_data, on_exit }: a program on a pseudo-terminal of its own, as a terminal emulator runs a shell (the user's $SHELL when no command is given). It leads a session whose controlling terminal this is; it gets TERM=xterm-256color and COLORTERM=truecolor, and not GENOMA_IPC or GENOMA_NO_RELOAD. on_data(bytes) as it writes them, read without the loop waiting; on_exit(code) after the last of them.
 
 ### `g.terminal`
 

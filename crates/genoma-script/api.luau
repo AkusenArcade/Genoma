@@ -653,7 +653,8 @@ export type G = {
     -- on_exit }: a program on a pseudo-terminal of its own, as a terminal
     -- emulator runs a shell (the user's $SHELL when no command is given).
     -- It leads a session whose controlling terminal this is; it gets
-    -- TERM=xterm-256color and COLORTERM=truecolor, and not GENOMA_IPC.
+    -- TERM=xterm-256color and COLORTERM=truecolor, and not GENOMA_IPC or
+    -- GENOMA_NO_RELOAD.
     -- on_data(bytes) as it writes them, read without the loop waiting;
     -- on_exit(code) after the last of them.
     pty: (t: {
