@@ -345,6 +345,9 @@ pub struct Node {
     clock: bool,
     /// How fast `time` runs while the clock does (`clock_rate`).
     clock_rate: f32,
+    /// Where it paints, by its time (`paints`): a period, then windows of
+    /// from, until, x, y, width, height. Empty: anywhere in its box.
+    paints: Vec<f32>,
     time: f32,
     /// What it simulates (`compute`): the WGSL and its key; whether that
     /// file's own `shade` can draw the node, and why not; why the
@@ -561,6 +564,7 @@ impl Node {
             follow: 0.0,
             clock: false,
             clock_rate: 1.0,
+            paints: Vec::new(),
             time: 0.0,
             compute: None,
             compute_shades: Ok(()),
@@ -2373,6 +2377,16 @@ impl Scene {
             Prop::Follow => n.follow = take!(number).max(0.0),
             Prop::Clock => (n.clock, mover) = (take!(flag), true),
             Prop::ClockRate => n.clock_rate = take!(number).max(0.0),
+            Prop::Paints => {
+                let paints = take!(numbers);
+                // A period and whole windows, or nothing said at all: a list
+                // cut short would hide what it does not mean to.
+                let whole = paints.first().is_some_and(|p| *p > 0.0) && paints.len() % 6 == 1;
+                if !whole && !paints.is_empty() {
+                    log::warn!("paints: {} numbers are not a period and six a window; drawn in its whole box", paints.len());
+                }
+                n.paints = if whole { paints } else { Vec::new() };
+            }
             Prop::Fit => {
                 n.fit = match take!(text).as_str() {
                     "contain" => images::Fit::Contain,
@@ -2618,7 +2632,24 @@ impl Scene {
             let props: Vec<String> = self.animations.iter().take(6).map(|a| format!("{:?}:{:?}->{:?}", a.prop, a.from, a.to)).collect();
             log::trace!("moving: {} animations {}", self.animations.len(), props.join(" "));
         }
-        let mut motion = Motion { moving: self.animations.len() > waiting_unseen, wake: None };
+        // A shader held to a rate keeps to it while how fast its clock runs,
+        // or how opaque it is, is on its way; and how fast a clock that
+        // stands would run is seen nowhere. A speed that rises over minutes
+        // was a frame at every refresh for minutes (Bioma's mycelium,
+        // 2026-12-16).
+        let mut paced = 0;
+        let mut beat: Option<Duration> = None;
+        for a in self.animations.iter().filter(|a| matches!(a.prop, Prop::ClockRate | Prop::Opacity)) {
+            let Some(n) = self.tree.get_node_context(a.node).filter(|n| n.kind == Kind::Shader && self.seen(a.node)) else { continue };
+            if a.prop == Prop::ClockRate && !n.clock {
+                paced += 1;
+            } else if n.fps > 0.0 {
+                paced += 1;
+                let wait = Duration::from_secs_f32(1.0 / n.fps.max(1.0));
+                beat = Some(beat.map_or(wait, |b| b.min(wait)));
+            }
+        }
+        let mut motion = Motion { moving: self.animations.len() > waiting_unseen + paced, wake: beat };
         // Morphs on their way; one done lets its node be as it is.
         for node in std::mem::take(&mut self.morphing) {
             if let Some(n) = self.tree.get_node_context_mut(node)
@@ -2639,7 +2670,7 @@ impl Scene {
             motion.moving = true;
         }
         if self.images.pending() {
-            motion.wake = Some(images::BEAT);
+            motion.wake = Some(motion.wake.map_or(images::BEAT, |w| w.min(images::BEAT)));
         }
 
         // Animated images: each one's time runs while it plays and is seen,
@@ -5144,7 +5175,7 @@ fn collect_turned(
                     scale,
                     time: n.time,
                     alpha,
-                    clip: out.clip,
+                    clip: painted_now(&n.paints, n.time, origin, scale, out.clip),
                     fade: out.fade_of(),
                     values: n.shown.clone(),
                     transform: out.transform,
@@ -5791,6 +5822,21 @@ fn path_svg(n: &Node, size: [f32; 2], pixels: [u32; 2]) -> Option<String> {
 fn reads_pointer(n: &Node) -> bool {
     n.shader.as_ref().is_some_and(|(source, _)| source.contains("shader.pointer"))
         || n.compute.as_ref().is_some_and(|(source, _)| source.contains("shader.pointer"))
+}
+
+/// `clip` (x0, y0, x1, y1, physical pixels) cut to where a shader paints at
+/// `time` (`paints`): the box around its windows open then, from `origin`.
+fn painted_now(paints: &[f32], time: f32, origin: [f32; 2], scale: f32, clip: [f32; 4]) -> [f32; 4] {
+    let Some((period, windows)) = paints.split_first() else { return clip };
+    let at = time.rem_euclid(*period);
+    let open = windows.chunks_exact(6).filter(|w| w[0] <= at && at < w[1]).fold(None, |acc: Option<[f32; 4]>, w| {
+        let b = [w[2], w[3], w[2] + w[4], w[3] + w[5]];
+        Some(acc.map_or(b, |a| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]))
+    });
+    // None open: nothing, at its corner.
+    let Some(b) = open else { return [origin[0] * scale, origin[1] * scale, origin[0] * scale, origin[1] * scale] };
+    let edge = |v: f32, o: f32| (v + o) * scale;
+    [edge(b[0], origin[0]).floor().max(clip[0]), edge(b[1], origin[1]).floor().max(clip[1]), edge(b[2], origin[0]).ceil().min(clip[2]), edge(b[3], origin[1]).ceil().min(clip[3])]
 }
 
 #[cfg(test)]
@@ -6510,6 +6556,56 @@ mod tests {
         scene.advance(start + Duration::from_millis(160), 1.0);
         let steps = scene.draw_list(1.0).shaders[0].sim.as_ref().unwrap().steps - before;
         assert!((8..=10).contains(&steps), "sixty steps a second over 150 ms, {steps}");
+    }
+
+    /// Its clock's rate, or its opacity, easing for minutes keeps a shader
+    /// to its rate; anything else of it on its way is every refresh.
+    #[test]
+    fn a_shader_held_to_a_rate_keeps_it_while_its_clock_quickens() {
+        let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
+        let mut scene = Scene::new(fonts);
+        let root = scene.root();
+        let streak = scene.create(Kind::Shader, Role::None);
+        scene.append(root, streak);
+        // A property's first value is taken at once: only the next eases.
+        for (p, v) in [(Prop::Width, 80.0), (Prop::Height, 40.0), (Prop::Fps, 60.0), (Prop::ClockRate, 1.0), (Prop::Opacity, 1.0), (Prop::OffsetX, 0.0)] {
+            scene.set(streak, p, Value::Number(v), None).unwrap();
+        }
+        scene.set(streak, Prop::Clock, Value::Bool(true), None).unwrap();
+        scene.layout(Some(200.0), Some(100.0));
+        scene.draw_list(1.0);
+        let start = Instant::now();
+        scene.advance(start, 1.0);
+        let slowly = Timing { delay: 0.0, duration: 2.0, curve: genoma_core::timing::Curve::LINEAR, spring: None };
+        scene.set(streak, Prop::ClockRate, Value::Number(4.0), Some(slowly)).unwrap();
+        scene.set(streak, Prop::Opacity, Value::Number(0.5), Some(slowly)).unwrap();
+        let eased = scene.advance(start + Duration::from_millis(16), 1.0);
+        assert_eq!(scene.animations.len(), 2, "both on their way");
+        assert_eq!((eased.moving, eased.wake), (false, Some(Duration::from_secs_f32(1.0 / 60.0))));
+        // Its clock stopped: its opacity is all that is seen of it, then
+        // nothing, however fast the clock would run.
+        scene.set(streak, Prop::Clock, Value::Bool(false), None).unwrap();
+        let faded = scene.advance(start + Duration::from_millis(24), 1.0);
+        assert_eq!((faded.moving, faded.wake), (false, Some(Duration::from_secs_f32(1.0 / 60.0))));
+        scene.set(streak, Prop::Opacity, Value::Number(1.0), None).unwrap();
+        assert_eq!(scene.advance(start + Duration::from_millis(28), 1.0), Motion::default());
+        scene.set(streak, Prop::OffsetX, Value::Number(30.0), Some(slowly)).unwrap();
+        assert!(scene.advance(start + Duration::from_millis(32), 1.0).moving, "a move is seen at every refresh");
+    }
+
+    /// Cut to the windows open at its time, the period round again; none
+    /// open, nothing; a list that is no windows, its whole box.
+    #[test]
+    fn a_shader_is_drawn_where_it_paints() {
+        let clip = [0.0, 0.0, 1000.0, 1000.0];
+        let paints = [10.0, 0.0, 4.0, 5.0, 5.0, 20.0, 10.0, 3.0, 6.0, 40.0, 0.0, 10.0, 10.0];
+        let at = |t: f32| painted_now(&paints, t, [100.0, 50.0], 2.0, clip);
+        assert_eq!(at(1.0), [210.0, 110.0, 250.0, 130.0]);
+        assert_eq!(at(3.5), [210.0, 100.0, 300.0, 130.0], "both open: the box around them");
+        assert_eq!(at(25.0), [280.0, 100.0, 300.0, 120.0], "the period round again");
+        assert_eq!(at(8.0), [200.0, 100.0, 200.0, 100.0]);
+        assert_eq!(painted_now(&[], 1.0, [100.0, 50.0], 2.0, clip), clip);
+        assert_eq!(painted_now(&paints, 1.0, [100.0, 50.0], 2.0, [0.0, 0.0, 230.0, 120.0]), [210.0, 110.0, 230.0, 120.0]);
     }
 
     #[test]

@@ -61,7 +61,7 @@ pub(crate) struct Gpu {
     /// buffer cannot be.
     /// One for each owner (crate::gpu::owned): two screens of one size
     /// never draw in each other's.
-    into_canvas: HashMap<SurfaceId, ([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
+    into_canvas: HashMap<SurfaceId, IntoCanvas>,
     /// Buffers of somebody else's drawn into again and again (`keep_target`),
     /// and whose they are: a screen's few buffers are one owner's.
     kept_targets: HashMap<u64, (wgpu::Texture, SurfaceId)>,
@@ -327,9 +327,36 @@ impl Gpu {
         self.text_cursor = 0;
     }
 
+    /// The picture `key` is another one now, or decoded another way, with
+    /// no change in the lists that show it: their next frame is drawn whole.
+    fn shown_anew(&mut self, key: u64) {
+        let shows = |l: &DrawList| l.images.iter().any(|i| i.key == key || i.mask.is_some_and(|m| m.key == key));
+        for c in self.into_canvas.values_mut() {
+            c.last = c.last.take().filter(|l| !shows(l));
+        }
+        for t in self.targets.values_mut() {
+            t.last = t.last.take().filter(|l| !shows(l));
+        }
+    }
+
+    /// Images of `key` show `buffer` from now on, and `before` nothing.
+    pub(crate) fn name(&mut self, key: u64, buffer: u64, before: Option<u64>) {
+        self.externals.name(key, buffer);
+        if let Some(b) = before {
+            self.externals.unname(b);
+        }
+        self.shown_anew(key);
+    }
+
+    /// What the picture named `key` is (`Renderer::describe`).
+    pub(crate) fn describe(&mut self, key: u64, colour: Option<crate::Colour>) {
+        self.externals.describe(key, colour);
+        self.shown_anew(key);
+    }
+
     /// `list` drawn into a buffer of somebody else's (a screen's), and
     /// waited for.
-    pub(crate) fn draw_into(&mut self, b: external::Dmabuf, list: &DrawList) -> Result<std::time::Duration, String> {
+    pub(crate) fn draw_into(&mut self, b: external::Dmabuf, list: DrawList) -> Result<std::time::Duration, String> {
         let texture = external::import(&self.device, b, true)?;
         self.draw_into_texture(&texture, INTO, list)
     }
@@ -374,11 +401,15 @@ impl Gpu {
         }
         self.turned_canvas.remove(&id);
         self.between.remove(&id);
+        // Its pictures are decoded for the screen as it is now.
+        if let Some(c) = self.into_canvas.get_mut(&id) {
+            c.last = None;
+        }
     }
 
     /// `list` drawn into the target kept under `key`, and waited for here,
     /// on the render thread.
-    pub(crate) fn draw_kept(&mut self, key: u64, list: &DrawList) -> Result<std::time::Duration, String> {
+    pub(crate) fn draw_kept(&mut self, key: u64, list: DrawList) -> Result<std::time::Duration, String> {
         let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
         self.draw_into_texture(&texture, id, list)
     }
@@ -387,7 +418,7 @@ impl Gpu {
     /// sync_file the GPU signals once it has finished, for the screen to
     /// wait on itself. Without VK_KHR_external_semaphore_fd, waited for
     /// here, and none.
-    pub(crate) fn draw_kept_fenced(&mut self, key: u64, list: &DrawList) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    pub(crate) fn draw_kept_fenced(&mut self, key: u64, list: DrawList) -> Result<Option<std::os::fd::OwnedFd>, String> {
         let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
         if self.sync_fd.is_none() {
             self.draw_into_texture(&texture, id, list)?;
@@ -396,7 +427,7 @@ impl Gpu {
         self.record_into_texture(&texture, id, list, true)
     }
 
-    fn draw_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: &DrawList) -> Result<std::time::Duration, String> {
+    fn draw_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: DrawList) -> Result<std::time::Duration, String> {
         let from = std::time::Instant::now();
         self.record_into_texture(texture, id, list, false)?;
         Ok(from.elapsed())
@@ -408,7 +439,11 @@ impl Gpu {
     /// sheets and its canvas are its own: one screen's frame drawn after
     /// another's no longer let go of what the other shows (redrawn at every
     /// frame) nor made the chain again at the other's size.
-    fn record_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: &DrawList, fenced: bool) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    /// The canvas keeps the owner's last frame: only what changed since is
+    /// drawn again, as a surface's is (`draw_inner`), and the whole goes to
+    /// the buffer, which held an older one. A screen at rest but for one
+    /// small thing moving drew all its glass at every refresh (2026-12-16).
+    fn record_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: DrawList, fenced: bool) -> Result<Option<std::os::fd::OwnedFd>, String> {
         let target = [texture.width(), texture.height()];
         // Composed upright: drawn so in the canvas, turned onto the buffer.
         let [width, height] = crate::upright(list.turn, target);
@@ -418,14 +453,14 @@ impl Gpu {
         let format = encoding.canvas().unwrap_or(texture.format());
         self.canvas_now = encoding.canvas_params();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.draw_groups(id, format, list, &mut encoder);
+        self.draw_groups(id, format, &list, &mut encoder);
         let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
         // Drawn in a canvas, as a surface with glass is: its frosts are made
         // from it (without, every glass on a terminal was missing, with what
         // only its frost shows), then the frame is copied into the buffer.
-        if self.into_canvas.get(&id).is_none_or(|c| c.0 != [width, height] || c.1 != format) {
+        if self.into_canvas.get(&id).is_none_or(|c| c.size != [width, height] || c.format != format) {
             let canvas = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("draw_into canvas"),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -437,11 +472,20 @@ impl Gpu {
                 view_formats: &[],
             });
             let view = canvas.create_view(&Default::default());
-            self.into_canvas.insert(id, ([width, height], format, canvas, view));
+            self.into_canvas.insert(id, IntoCanvas { size: [width, height], format, texture: canvas, view, last: None });
         }
-        let (_, _, canvas, view) = self.into_canvas.get(&id).cloned().expect("made");
-        let frosts = frosts_of(list);
-        self.render(&mut encoder, &view, format, id, [width, height], list, &mut viewport, None, Some((&canvas, &frosts[..])));
+        let kept = self.into_canvas.get_mut(&id).expect("made");
+        let (canvas, view) = (kept.texture.clone(), kept.view.clone());
+        // Taken: put back once this frame is submitted.
+        let last = kept.last.take();
+        let frosts = frosts_of(&list);
+        let damage = match &last {
+            Some(before) => with_frosts(list.damage_drawn(before, [width, height]), &frosts, [width, height]),
+            None => Damage::Whole,
+        };
+        drop(last);
+        log::trace!("surface {id}: damage {damage:?}");
+        self.render_damage(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, damage, &canvas, &frosts);
         if encoding.canvas().is_some() {
             let from = if list.is_straight() {
                 view
@@ -461,7 +505,7 @@ impl Gpu {
                     self.turned_canvas.insert(id, (t, v));
                 }
                 let turned = self.turned_canvas[&id].1.clone();
-                self.draw_turned(&mut encoder, &view, [width, height], id, list, &turned, target, format, &mut viewport);
+                self.draw_turned(&mut encoder, &view, [width, height], id, &list, &turned, target, format, &mut viewport);
                 turned
             };
             let out = texture.create_view(&Default::default());
@@ -480,7 +524,7 @@ impl Gpu {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         } else {
             let out = texture.create_view(&Default::default());
-            self.draw_turned(&mut encoder, &view, [width, height], id, list, &out, target, format, &mut viewport);
+            self.draw_turned(&mut encoder, &view, [width, height], id, &list, &out, target, format, &mut viewport);
         }
         // Every other drawing is an SDR one's.
         self.canvas_now = Encoding::Sdr.canvas_params();
@@ -489,9 +533,15 @@ impl Gpu {
         // stayed, and a blur whose key changes at every frame filled the
         // GPU in a minute (Stroma headless, 2026-12-01: 16 GB, and the
         // session's compositor fell with it).
-        let mut keep = shown_keys(list);
+        let mut keep = shown_keys(&list);
         keep.insert(turned_key(id));
         self.let_go(id, keep);
+        // A one-off drawing has no next frame to compare.
+        if id != INTO
+            && let Some(c) = self.into_canvas.get_mut(&id)
+        {
+            c.last = Some(list);
+        }
         Ok(fence)
     }
 
@@ -518,13 +568,13 @@ impl Gpu {
     /// its encoding, so a screen turned, zoomed, recoloured or with an ICC
     /// profile is read as sRGB and as it was composed; `list`'s own part,
     /// and what is above it, are put over it here.
-    pub(crate) fn copy_kept(&mut self, key: u64, from: &[u32], list: &DrawList, fenced: bool) -> Result<(Option<std::os::fd::OwnedFd>, bool), String> {
+    pub(crate) fn copy_kept(&mut self, key: u64, from: &[u32], list: DrawList, fenced: bool) -> Result<(Option<std::os::fd::OwnedFd>, bool), String> {
         let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
         let fenced = fenced && self.sync_fd.is_some();
         let target = [texture.width(), texture.height()];
         let upright = crate::upright(list.turn, target);
-        let drawn = from.iter().map(|o| owned(*o)).filter(|o| *o != id && !matches!(self.encodings.get(o), Some(Encoding::Pq { .. }))).find_map(|o| self.into_canvas.get(&o).filter(|c| c.0 == upright).cloned());
-        let Some((_, format, canvas, view)) = drawn else {
+        let drawn = from.iter().map(|o| owned(*o)).filter(|o| *o != id && !matches!(self.encodings.get(o), Some(Encoding::Pq { .. }))).find_map(|o| self.into_canvas.get(&o).filter(|c| c.size == upright).map(|c| (c.format, c.texture.clone(), c.view.clone())));
+        let Some((format, canvas, view)) = drawn else {
             return self.record_into_texture(&texture, id, list, fenced).map(|f| (f, false));
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -535,7 +585,7 @@ impl Gpu {
             let mut viewport = glyphon::Viewport::new(&self.device, cache);
             viewport.update(&self.queue, glyphon::Resolution { width: target[0], height: target[1] });
             let out = texture.create_view(&Default::default());
-            self.draw_turned(&mut encoder, &view, upright, id, list, &out, target, texture.format(), &mut viewport);
+            self.draw_turned(&mut encoder, &view, upright, id, &list, &out, target, texture.format(), &mut viewport);
         }
         let fence = self.submit_kept(encoder, fenced);
         // Nothing of its own to draw with: what it had, from frames drawn
@@ -894,21 +944,7 @@ impl Gpu {
                 log::trace!("surface {id}: damage {region:?}");
                 let view = canvas.view.clone();
                 let texture = canvas.texture.clone();
-                let glass = Some((&texture, &frosts[..]));
-                match region {
-                    Damage::Whole => self.render(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, None, glass),
-                    Damage::Within(rects) => {
-                        let part = list.within(rects.bounds());
-                        self.render(&mut encoder, &view, format, id, [width, height], &part, &mut viewport, Some(rects), glass);
-                        if let Some(images) = &mut self.images {
-                            images.showing(id, list.images.iter().map(|i| i.key));
-                        }
-                        if let Some(shaders) = &mut self.shaders {
-                            shaders.touch(list.shaders.iter().map(|s| s.key));
-                        }
-                    }
-                    Damage::None => {}
-                }
+                self.render_damage(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, region, &texture, &frosts);
                 let target = self.targets.get_mut(&id).expect("target");
                 let canvas = target.canvas.as_mut().expect("canvas");
                 canvas.valid = true;
@@ -1057,7 +1093,7 @@ impl Gpu {
             view_formats: &[],
         });
         self.set_encoding(OWNER, encoding);
-        let drawn = self.record_into_texture(&texture, id, list, false);
+        let drawn = self.record_into_texture(&texture, id, list.clone(), false);
         self.set_encoding(OWNER, Encoding::Sdr);
         self.into_canvas.remove(&id);
         self.chains.remove(&id);
@@ -1289,6 +1325,38 @@ impl Gpu {
         let now = self.passes_drawn;
         self.previous.retain(|_, p| now - p.2 < 4096);
         stage
+    }
+
+    /// `list` drawn into `view`, `canvas`'s, which holds the frame before:
+    /// only what `damage` says.
+    #[allow(clippy::too_many_arguments)]
+    fn render_damage(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        id: SurfaceId,
+        size: [u32; 2],
+        list: &DrawList,
+        viewport: &mut glyphon::Viewport,
+        damage: Damage,
+        canvas: &wgpu::Texture,
+        frosts: &[FrostAt],
+    ) {
+        match damage {
+            Damage::Whole => self.render(encoder, view, format, id, size, list, viewport, None, Some((canvas, frosts))),
+            Damage::Within(rects) => {
+                let part = list.within(rects.bounds());
+                self.render(encoder, view, format, id, size, &part, viewport, Some(rects), Some((canvas, frosts)));
+                if let Some(images) = &mut self.images {
+                    images.showing(id, list.images.iter().map(|i| i.key));
+                }
+                if let Some(shaders) = &mut self.shaders {
+                    shaders.touch(list.shaders.iter().map(|s| s.key));
+                }
+            }
+            Damage::None => {}
+        }
     }
 
     /// Draws `list` into `view`: the whole of it cleared first, or only
@@ -1656,6 +1724,17 @@ struct Canvas {
     valid: bool,
 }
 
+/// An owner's canvas (`keep_target`): its last frame, upright and before its
+/// encoding, with the list it was drawn from, what the next is compared
+/// with. Without one the next is drawn whole.
+struct IntoCanvas {
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    last: Option<DrawList>,
+}
+
 /// Frames this close together are in a row.
 const CANVAS_BEAT: std::time::Duration = std::time::Duration::from_millis(50);
 /// After this many in a row, the surface gets a canvas.
@@ -1741,6 +1820,130 @@ mod tests {
         let gone = [FrostAt { key: 2, bounds: [-500.0, 0.0, -100.0, 100.0], sigma: 18.0 }];
         let Damage::Within(rects) = with_frosts(damage, &gone, [1920, 1080]) else { panic!("still a part") };
         assert_eq!(rects.bounds(), [0, 0, 10, 10]);
+    }
+
+    const W: u32 = 512;
+    const H: u32 = 384;
+
+    /// A screen's buffer, as `keep_target` would have imported it.
+    fn buffer(gpu: &Gpu) -> wgpu::Texture {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("a screen's buffer"),
+            size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    fn read(gpu: &mut Gpu, texture: &wgpu::Texture) -> Vec<u8> {
+        let size = u64::from(W) * 4 * u64::from(H);
+        let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut e = gpu.device.create_command_encoder(&Default::default());
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(H) };
+        e.copy_texture_to_buffer(texture.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &b, layout }, texture.size());
+        gpu.submit(e);
+        b.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("mapped"));
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        b.slice(..).get_mapped_range().expect("range").to_vec()
+    }
+
+    fn picture(key: u64, at: [f32; 2], size: [f32; 2]) -> crate::Image {
+        crate::Image {
+            key,
+            pixels: Default::default(),
+            width: 2,
+            height: 2,
+            origin: at,
+            size,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            radius: 0.0,
+            alpha: 1.0,
+            clip: crate::Rect::NO_CLIP,
+            fade: [0.0; 4],
+            transform: crate::Rect::IDENTITY,
+            filter: crate::Image::NO_FILTER,
+            mask: None,
+            blend: 0,
+        }
+    }
+
+    /// A desktop: a picture behind all, small things moving on it, and
+    /// three glasses, the second lying over the first's edge, the third
+    /// partly past the screen's.
+    fn desktop(window: u64, t: f32) -> DrawList {
+        let mut l = DrawList::default();
+        l.push_image(picture(1, [0.0, 0.0], [W as f32, H as f32]));
+        l.split();
+        l.push_image(picture(2, [40.0 + t * 3.0, 60.5], [17.0, 23.0]));
+        l.push_image(picture(3, [430.0, 300.0 - t * 2.0], [9.0, 9.0]));
+        for (key, [x0, y0, x1, y1], sigma) in [(11u64, [30.0, 40.0, 230.0, 160.0], 18.0), (12, [200.0, 120.0, 330.0, 260.0], 18.0), (13, [400.0, 250.0, 600.0, 330.0], 6.0)] {
+            let key = 1 << 63 | key;
+            l.groups.push(crate::Group { key, list: DrawList::default(), bounds: [x0, y0, x1, y1], sigma, passes: Vec::new(), live: true });
+            l.split();
+            l.push_image(crate::Image { radius: 14.0, ..picture(key, [x0, y0], [x1 - x0, y1 - y0]) });
+            l.push_image(picture(3, [x0 + 8.0, y0 + 8.0], [12.0, 12.0]));
+        }
+        l.split();
+        l.push_image(picture(window, [260.0, 20.0], [90.0, 70.0]));
+        l
+    }
+
+    /// A screen's frames drawn only where they changed are, pixel for
+    /// pixel, the ones drawn whole: things moving under glass and beside
+    /// it, glass over glass, a client's next buffer, the same one named or
+    /// decoded anew, a frame the same as the last, one with more in it, the
+    /// screen turned, its colours changed.
+    #[test]
+    fn a_screens_frame_drawn_where_it_changed_is_the_whole_one() {
+        let fonts = std::sync::Arc::new(std::sync::Mutex::new(glyphon::cosmic_text::FontSystem::new_with_locale_and_db("en".into(), Default::default())));
+        let mut gpu = match Gpu::new(None, fonts, Default::default()) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("no Vulkan device, skipped: {e}");
+                return;
+            }
+        };
+        let bring = |gpu: &mut Gpu, b: u64, data: Vec<u8>| gpu.bring(b, external::External::Pixels { width: 2, height: 2, data }).expect("bring");
+        bring(&mut gpu, 1, vec![255, 40, 0, 255, 0, 200, 30, 255, 20, 0, 255, 255, 240, 240, 10, 255]);
+        bring(&mut gpu, 2, [10, 10, 250, 255].repeat(4));
+        bring(&mut gpu, 3, [100, 100, 100, 128].repeat(4));
+        bring(&mut gpu, 4, [250, 250, 250, 255].repeat(4));
+        bring(&mut gpu, 5, [0, 120, 240, 255].repeat(4));
+        for k in 1..=5 {
+            gpu.name(k, k, None);
+        }
+        let (parts, whole) = (owned(1), owned(2));
+        // Two buffers in turn, as a screen has: each holds an older frame.
+        let buffers = [buffer(&gpu), buffer(&gpu)];
+        let reference = buffer(&gpu);
+        let wide = crate::Colour { transfer: crate::Transfer::Gamma22, to_bt709: [[1.2, -0.2, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: 0.8 };
+        for n in 0..24usize {
+            let mut list = desktop(if n < 6 { 4 } else { 5 }, if n == 4 { 3.0 } else { n as f32 });
+            match n {
+                // The window's own picture decoded another way, then another
+                // buffer under its name: no list says so.
+                9 => gpu.describe(5, Some(wide)),
+                11 => gpu.name(5, 2, None),
+                13..15 => list.push_image(picture(2, [350.0, 350.0], [20.0, 20.0])),
+                17..20 => list.turn = 2,
+                21.. => list.recolour = Some(crate::Recolour { matrix: [[0.3, 0.6, 0.1], [0.3, 0.6, 0.1], [0.3, 0.6, 0.1]], inverted: true }),
+                _ => {}
+            }
+            let to = buffers[n % 2].clone();
+            gpu.record_into_texture(&to, parts, list.clone(), false).expect("drawn");
+            let shown = read(&mut gpu, &to);
+            if let Some(c) = gpu.into_canvas.get_mut(&whole) {
+                c.last = None;
+            }
+            gpu.record_into_texture(&reference, whole, list, false).expect("drawn");
+            let wanted = read(&mut gpu, &reference);
+            let off = shown.chunks_exact(4).zip(wanted.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, b))| (i as u32 % W, i as u32 / W, a.to_vec(), b.to_vec())).collect::<Vec<_>>();
+            assert!(off.is_empty(), "frame {n}: {} pixels are not the whole frame's, the first {:?}", off.len(), off[0]);
+        }
     }
 }
 

@@ -13,6 +13,20 @@ changes what a shell sees.
 - genoma-render: `Renderer::copy_kept`, a kept target given a frame already
   drawn for another owner (a screen's, as it was before its HDR or ICC
   encoding) instead of drawing it again, for a compositor's screen casts.
+- `paints` on a shader: where it paints by its time, a period and windows in
+  it. One large but mostly empty at any moment (a light running along a line)
+  is then drawn, and drawn again, only where it is lit.
+
+### Changed
+
+- genoma-render: a kept target's frames (`draw_kept`, `draw_kept_fenced`) are
+  drawn again only where they changed since its owner's last, as a surface's
+  are; they were drawn whole, with all their frosted glass, every time.
+
+### Fixed
+
+- A shader held to a rate (`fps`) keeps to it while its `clock_rate` or its
+  `opacity` is on its way: either was a frame at every refresh.
 
 ## 0.1.37 — 2026-12-15
 

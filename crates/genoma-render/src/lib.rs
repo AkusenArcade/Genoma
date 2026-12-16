@@ -711,6 +711,12 @@ impl DrawList {
         if self.turn != before.turn || self.part != before.part || self.recolour != before.recolour {
             return Damage::Whole;
         }
+        self.damage_drawn(before, viewport)
+    }
+
+    /// `damage` of the upright picture alone: how it is then turned, shown
+    /// in part or recoloured is done from it at every frame.
+    pub(crate) fn damage_drawn(&self, before: &DrawList, viewport: [u32; 2]) -> Damage {
         let counts = |l: &DrawList| [l.rects.len(), l.paths.len(), l.images.len(), l.shaders.len(), l.emitters.len(), l.texts.len()];
         if counts(self) != counts(before) || self.breaks.len() != before.breaks.len() {
             return Damage::Whole;
@@ -1495,15 +1501,12 @@ impl Renderer {
                             let _ = reply.send(gpu.bring(buffer, what));
                         }
                         Message::Name { key, buffer, before } => {
-                            gpu.externals().name(key, buffer);
-                            if let Some(b) = before {
-                                gpu.externals().unname(b);
-                            }
+                            gpu.name(key, buffer, before);
                         }
                         Message::DropBuffer(b) => gpu.externals().drop_buffer(b),
                         Message::WhenDone(f) => gpu.when_done(f),
                         Message::DrawInto { buffer, list, reply } => {
-                            let _ = reply.send(gpu.draw_into(buffer, &list));
+                            let _ = reply.send(gpu.draw_into(buffer, *list));
                         }
                         Message::KeepTarget { key, buffer, owner, reply } => {
                             let _ = reply.send(gpu.keep_target(key, buffer, owner));
@@ -1511,10 +1514,10 @@ impl Renderer {
                         Message::ForgetTarget(key) => gpu.forget_target(key),
                         Message::Trim => gpu.trim(),
                         Message::Encode { owner, encoding } => gpu.set_encoding(owner, encoding),
-                        Message::Describe { key, colour } => gpu.externals().describe(key, colour),
-                        Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
-                        Message::DrawKeptFenced { key, list, done } => done(gpu.draw_kept_fenced(key, &list)),
-                        Message::CopyKept { key, from, list, fenced, done } => done(gpu.copy_kept(key, &from, &list, fenced)),
+                        Message::Describe { key, colour } => gpu.describe(key, colour),
+                        Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, *list)),
+                        Message::DrawKeptFenced { key, list, done } => done(gpu.draw_kept_fenced(key, *list)),
+                        Message::CopyKept { key, from, list, fenced, done } => done(gpu.copy_kept(key, &from, *list, fenced)),
                         Message::Formats(reply) => {
                             let _ = reply.send(gpu.formats());
                         }
