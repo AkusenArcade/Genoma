@@ -2643,7 +2643,9 @@ impl Scene {
             let Some(n) = self.tree.get_node_context(a.node).filter(|n| n.kind == Kind::Shader && self.seen(a.node)) else { continue };
             if a.prop == Prop::ClockRate && !n.clock {
                 paced += 1;
-            } else if n.fps > 0.0 {
+            // A spring moves a thirtieth of a second at a time at most: held
+            // to fewer frames than that it would run slow.
+            } else if n.fps > 0.0 && (a.timing.spring.is_none() || n.fps >= 30.0) {
                 paced += 1;
                 let wait = Duration::from_secs_f32(1.0 / n.fps.max(1.0));
                 beat = Some(beat.map_or(wait, |b| b.min(wait)));
@@ -5166,6 +5168,9 @@ fn collect_turned(
                     agent_mode: n.agent_mode,
                 }
             });
+            // A simulation is stepped by being drawn: one with no window open
+            // would miss its steps, so it is drawn in its whole box.
+            let clip = if sim.is_some() { out.clip } else { painted_now(&n.paints, n.time, origin, scale, out.clip) };
             if let Some((source, key)) = shaded {
                 out.list.push_shader(genoma_render::Shader {
                     source,
@@ -5175,7 +5180,7 @@ fn collect_turned(
                     scale,
                     time: n.time,
                     alpha,
-                    clip: painted_now(&n.paints, n.time, origin, scale, out.clip),
+                    clip,
                     fade: out.fade_of(),
                     values: n.shown.clone(),
                     transform: out.transform,
@@ -6591,6 +6596,51 @@ mod tests {
         assert_eq!(scene.advance(start + Duration::from_millis(28), 1.0), Motion::default());
         scene.set(streak, Prop::OffsetX, Value::Number(30.0), Some(slowly)).unwrap();
         assert!(scene.advance(start + Duration::from_millis(32), 1.0).moving, "a move is seen at every refresh");
+    }
+
+    /// A spring steps a thirtieth of a second at most: on a shader held to
+    /// fewer frames than that it is drawn at every refresh, or it would
+    /// take as many times longer.
+    #[test]
+    fn a_spring_on_a_slow_shader_keeps_its_pace() {
+        let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
+        let mut scene = Scene::new(fonts);
+        let root = scene.root();
+        let glow = scene.create(Kind::Shader, Role::None);
+        scene.append(root, glow);
+        for (p, v) in [(Prop::Width, 80.0), (Prop::Height, 40.0), (Prop::Fps, 10.0), (Prop::Opacity, 1.0)] {
+            scene.set(glow, p, Value::Number(v), None).unwrap();
+        }
+        scene.set(glow, Prop::Clock, Value::Bool(true), None).unwrap();
+        scene.layout(Some(200.0), Some(100.0));
+        scene.draw_list(1.0);
+        let start = Instant::now();
+        scene.advance(start, 1.0);
+        let spring = Timing { delay: 0.0, duration: 0.0, curve: genoma_core::timing::Curve::LINEAR, spring: Some(genoma_core::timing::Spring { stiffness: 300.0, damping: 26.0, mass: 1.0 }) };
+        scene.set(glow, Prop::Opacity, Value::Number(0.2), Some(spring)).unwrap();
+        assert!(scene.advance(start + Duration::from_millis(6), 1.0).moving, "ten frames a second are too few for it");
+        scene.set(glow, Prop::Fps, Value::Number(60.0), None).unwrap();
+        let paced = scene.advance(start + Duration::from_millis(12), 1.0);
+        assert_eq!((paced.moving, paced.wake), (false, Some(Duration::from_secs_f32(1.0 / 60.0))));
+    }
+
+    /// A simulation is stepped by being drawn: `paints` does not cut it.
+    #[test]
+    fn a_simulation_is_drawn_with_none_of_its_windows_open() {
+        let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
+        let mut scene = Scene::new(fonts);
+        let root = scene.root();
+        let water = scene.create(Kind::Shader, Role::None);
+        scene.append(root, water);
+        for (p, v) in [(Prop::Width, 80.0), (Prop::Height, 40.0)] {
+            scene.set(water, p, Value::Number(v), None).unwrap();
+        }
+        scene.set(water, Prop::Compute, Value::Text("genoma:waves".into()), None).unwrap();
+        scene.layout(Some(200.0), Some(100.0));
+        let whole = scene.draw_list(1.0).shaders[0].clip;
+        scene.tree.get_node_context_mut(water).unwrap().paints = vec![10.0, 4.0, 5.0, 0.0, 0.0, 10.0, 10.0].into();
+        scene.dirty = true;
+        assert_eq!(scene.draw_list(1.0).shaders[0].clip, whole);
     }
 
     /// Cut to the windows open at its time, the period round again; none
