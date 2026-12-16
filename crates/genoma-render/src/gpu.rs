@@ -1892,6 +1892,71 @@ mod tests {
         }
     }
 
+    /// Three pictures to draw with; none without a Vulkan device.
+    fn with_pictures() -> Option<Gpu> {
+        let fonts = std::sync::Arc::new(std::sync::Mutex::new(glyphon::cosmic_text::FontSystem::new_with_locale_and_db("en".into(), Default::default())));
+        let mut gpu = Gpu::new(None, fonts, Default::default()).map_err(|e| eprintln!("no Vulkan device, skipped: {e}")).ok()?;
+        for (b, data) in [(1, vec![255, 40, 0, 255, 0, 200, 30, 255, 20, 0, 255, 255, 240, 240, 10, 255]), (2, [10, 10, 250, 255].repeat(4)), (3, [255, 255, 255, 255].repeat(4))] {
+            gpu.bring(b, external::External::Pixels { width: 2, height: 2, data }).expect("bring");
+            gpu.name(b, b, None);
+        }
+        Some(gpu)
+    }
+
+    /// A clip is measured before the item's matrix: what moves behind the
+    /// clip of something turned is drawn again where the turn puts it.
+    #[test]
+    fn what_moves_behind_a_turned_clip_is_drawn_where_it_lands() {
+        let Some(mut gpu) = with_pictures() else { return };
+        let (to, reference) = (buffer(&gpu), buffer(&gpu));
+        // A half turn and a bit about the screen's middle.
+        let (sin, cos) = 200f32.to_radians().sin_cos();
+        let (x, y) = (W as f32 / 2.0, H as f32 / 2.0);
+        let mut transform = crate::Rect::IDENTITY;
+        transform[0] = [cos, -sin, 0.0, x - cos * x + sin * y];
+        transform[1] = [sin, cos, 0.0, y - sin * x - cos * y];
+        for n in 0..6 {
+            let mut list = DrawList::default();
+            list.push_image(picture(1, [0.0, 0.0], [W as f32, H as f32]));
+            list.split();
+            list.push_image(crate::Image { clip: [40.0, 40.0, 140.0, 120.0], transform, ..picture(2, [30.0 + 12.0 * n as f32, 50.0], [40.0, 30.0]) });
+            gpu.record_into_texture(&to, owned(1), list.clone(), false).expect("drawn");
+            gpu.record_into_texture(&reference, owned(10 + n), list, false).expect("drawn");
+            let off = read(&mut gpu, &to).chunks_exact(4).zip(read(&mut gpu, &reference).chunks_exact(4)).filter(|(a, b)| a != b).count();
+            assert_eq!(off, 0, "frame {n}");
+        }
+    }
+
+    /// Two glasses of one size of blur each, side by side and made in one
+    /// go, show what each shows alone.
+    #[test]
+    fn glasses_of_two_blurs_side_by_side_keep_their_own() {
+        let Some(mut gpu) = with_pictures() else { return };
+        let panes = [(1u64 << 63 | 1, [60.0, 60.0, 300.0, 160.0], 16.0), (1 << 63 | 2, [60.0, 166.0, 300.0, 266.0], 9.0)];
+        assert_eq!(blur::levels(panes[0].2).0, blur::levels(panes[1].2).0, "halved alike");
+        let shown = buffer(&gpu);
+        let frame = |gpu: &mut Gpu, owner: u32, which: &[usize]| {
+            let mut list = DrawList::default();
+            list.push_image(picture(1, [0.0, 0.0], [W as f32, H as f32]));
+            for i in 0..6 {
+                list.push_image(picture(2 + i % 2, [70.0 + 36.0 * i as f32, 140.0], [18.0, 44.0]));
+            }
+            list.split();
+            for (key, [x0, y0, x1, y1], sigma) in which.iter().map(|i| panes[*i]) {
+                list.groups.push(crate::Group { key, list: DrawList::default(), bounds: [x0, y0, x1, y1], sigma, passes: Vec::new(), live: true });
+                list.push_image(picture(key, [x0, y0], [x1 - x0, y1 - y0]));
+            }
+            gpu.record_into_texture(&shown, owned(owner), list, false).expect("drawn");
+            read(gpu, &shown)
+        };
+        let both = frame(&mut gpu, 1, &[0, 1]);
+        for (i, (_, [x0, y0, x1, y1], _)) in panes.into_iter().enumerate() {
+            let alone = frame(&mut gpu, 2 + i as u32, &[i]);
+            let off = (y0 as usize..y1 as usize).flat_map(|y| (x0 as usize..x1 as usize).map(move |x| (y * W as usize + x) * 4)).filter(|at| both[*at..at + 4] != alone[*at..at + 4]).count();
+            assert_eq!(off, 0, "glass {i}");
+        }
+    }
+
     /// The same over hundreds of frames made up as they come: small things
     /// moving under large glass, glass over glass over glass of one blur
     /// and of several, glass that moves, opens behind a clip, tilts, comes

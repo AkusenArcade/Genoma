@@ -573,7 +573,41 @@ fn bounds(origin: [f32; 2], size: [f32; 2], clip: [f32; 4], anywhere: bool) -> [
     ]
 }
 
+/// Where `b` lands once turned by an item's matrix: the box around its
+/// corners. Everything, when one is at the eye or behind it.
+fn landed(b: [f32; 4], transform: &[[f32; 4]; 4]) -> [f32; 4] {
+    if *transform == Rect::IDENTITY || b[0] >= b[2] || b[1] >= b[3] {
+        return b;
+    }
+    let mut out = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for [x, y] in [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]] {
+        let on = |r: usize| transform[r][0] * x + transform[r][1] * y + transform[r][3];
+        let w = on(3);
+        let (x, y) = (on(0) / w, on(1) / w);
+        if w < 1e-3 || !x.is_finite() || !y.is_finite() {
+            return Rect::NO_CLIP;
+        }
+        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+    }
+    out
+}
+
 impl DrawList {
+    /// Where the item `i` of a kind leaves paint on the surface. `paint`
+    /// says it before the item's matrix, as its clip is measured: a tilted
+    /// one's was redrawn where it would have been untilted.
+    pub(crate) fn lands(&self, kind: usize, i: usize) -> [f32; 4] {
+        let transform = match kind {
+            0 => &self.rects[i].transform,
+            1 => &self.paths[i].transform,
+            2 => &self.images[i].transform,
+            3 => &self.shaders[i].transform,
+            4 => &self.emitters[i].params.transform,
+            _ => &Rect::IDENTITY,
+        };
+        landed(self.paint[kind][i], transform)
+    }
+
     /// The counts now: what is pushed after this is in the next layer.
     pub fn mark(&self) -> Layer {
         Layer {
@@ -747,8 +781,8 @@ impl DrawList {
             }
         };
         let mut changed = |kind: usize, i: usize| {
-            add(self.paint[kind][i]);
-            add(before.paint[kind][i]);
+            add(self.lands(kind, i));
+            add(before.lands(kind, i));
         };
         for i in 0..self.rects.len() {
             if !same_rect(&self.rects[i], &before.rects[i]) {
@@ -795,37 +829,37 @@ impl DrawList {
         let mut out = DrawList { fields: self.fields.clone(), ..DrawList::default() };
         for (from, to) in self.layers() {
             for i in from.rects..to.rects {
-                if meets(&self.paint[0][i], &r) {
+                if meets(&self.lands(0, i), &r) {
                     out.rects.push(self.rects[i]);
                     out.paint[0].push(self.paint[0][i]);
                 }
             }
             for i in from.paths..to.paths {
-                if meets(&self.paint[1][i], &r) {
+                if meets(&self.lands(1, i), &r) {
                     out.paths.push(self.paths[i].clone());
                     out.paint[1].push(self.paint[1][i]);
                 }
             }
             for i in from.images..to.images {
-                if meets(&self.paint[2][i], &r) {
+                if meets(&self.lands(2, i), &r) {
                     out.images.push(self.images[i].clone());
                     out.paint[2].push(self.paint[2][i]);
                 }
             }
             for i in from.shaders..to.shaders {
-                if meets(&self.paint[3][i], &r) {
+                if meets(&self.lands(3, i), &r) {
                     out.shaders.push(self.shaders[i].clone());
                     out.paint[3].push(self.paint[3][i]);
                 }
             }
             for i in from.emitters..to.emitters {
-                if meets(&self.paint[4][i], &r) {
+                if meets(&self.lands(4, i), &r) {
                     out.emitters.push(self.emitters[i].clone());
                     out.paint[4].push(self.paint[4][i]);
                 }
             }
             for i in from.texts..to.texts {
-                if meets(&self.paint[5][i], &r) {
+                if meets(&self.lands(5, i), &r) {
                     out.texts.push(self.texts[i].clone());
                     out.paint[5].push(self.paint[5][i]);
                 }
@@ -862,10 +896,11 @@ impl DrawList {
         let ranges = [from.rects..to.rects, from.paths..to.paths, from.images..to.images, from.shaders..to.shaders, from.emitters..to.emitters, from.texts..to.texts];
         let mut out: Option<[f32; 4]> = None;
         for (kind, range) in ranges.into_iter().enumerate() {
-            for b in &self.paint[kind][range] {
+            for i in range {
+                let b = self.lands(kind, i);
                 out = Some(match out {
                     Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
-                    None => *b,
+                    None => b,
                 });
             }
         }

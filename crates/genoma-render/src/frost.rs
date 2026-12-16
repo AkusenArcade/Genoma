@@ -125,7 +125,7 @@ fn glasses(list: &DrawList, size: [u32; 2]) -> Vec<Glass> {
         let near = |a: f32, b: f32| (a - b).abs() < 0.51;
         let in_place = img.transform == Rect::IDENTITY && near(img.origin[0], x[0]) && near(img.origin[1], y[0]) && near(img.origin[0] + img.size[0], x[1]) && near(img.origin[1] + img.size[1], y[1]);
         let elsewhere = (!in_place).then(|| {
-            let p = list.paint[2][image];
+            let p = list.lands(2, image);
             let on = |v: f32, most: u32| v.clamp(0.0, most as f32);
             [on(p[0], size[0]).floor() as u32, on(p[1], size[1]).floor() as u32, on(p[2], size[0]).ceil() as u32, on(p[3], size[1]).ceil() as u32]
         });

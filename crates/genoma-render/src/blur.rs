@@ -210,8 +210,9 @@ impl Chain {
 
     /// What `frosts` make, blurred from `surface` (the surface as drawn so
     /// far): each halving, then across and down, one pass each for all of
-    /// them. Every texel is a blur of the surface there and nothing else,
-    /// so parts that share some on the way write the same.
+    /// one blur. Every texel is a blur of the surface there and nothing
+    /// else, so parts that share some on the way write the same; those of
+    /// another blur do not, and go across only once these are down.
     pub(crate) fn frost(&mut self, pipeline: &Pipeline, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, surface: &wgpu::Texture, frosts: &[&Frost]) {
         if frosts.is_empty() {
             return;
@@ -246,24 +247,32 @@ impl Chain {
                 continue;
             }
             let size = self.level_size(level);
-            let mut across = Vec::new();
-            let mut down: Vec<(usize, Vec<(Area, u32)>)> = Vec::new();
-            for (f, m) in at {
-                // Down reads what is above and below it, blurred across.
-                let tall = inside([m[0], m[1].saturating_sub(reach(f.sigma)), m[2], m[3] + reach(f.sigma)], size);
-                across.push((tall, self.param(params(size, [1.0, 0.0], f.sigma, [1.0, 1.0]))));
-                let draw = (*m, self.param(params(size, [0.0, 1.0], f.sigma, [1.0, 1.0])));
-                match down.iter_mut().find(|d| d.0 == f.slot) {
-                    Some(d) => d.1.push(draw),
-                    None => down.push((f.slot, vec![draw])),
+            let mut sigmas: Vec<f32> = Vec::new();
+            for (f, _) in &at {
+                if !sigmas.contains(&f.sigma) {
+                    sigmas.push(f.sigma);
                 }
             }
-            let source = if level == 0 { &self.from_surface.as_ref().expect("bound").1 } else { &self.from_half[level - 1] };
-            pipeline.regions(encoder, &self.across[level].as_ref().expect("ensured").view, source, &across);
-            let from_across = self.from_across[level].as_ref().expect("ensured");
-            for (slot, draws) in &down {
-                let out = self.out[level][*slot].as_ref().expect("ensured");
-                pipeline.regions(encoder, &out.sheet.view, from_across, draws);
+            for sigma in sigmas {
+                let mut across = Vec::new();
+                let mut down: Vec<(usize, Vec<(Area, u32)>)> = Vec::new();
+                for (f, m) in at.iter().filter(|p| p.0.sigma == sigma) {
+                    // Down reads what is above and below it, blurred across.
+                    let tall = inside([m[0], m[1].saturating_sub(reach(sigma)), m[2], m[3] + reach(sigma)], size);
+                    across.push((tall, self.param(params(size, [1.0, 0.0], sigma, [1.0, 1.0]))));
+                    let draw = (*m, self.param(params(size, [0.0, 1.0], sigma, [1.0, 1.0])));
+                    match down.iter_mut().find(|d| d.0 == f.slot) {
+                        Some(d) => d.1.push(draw),
+                        None => down.push((f.slot, vec![draw])),
+                    }
+                }
+                let source = if level == 0 { &self.from_surface.as_ref().expect("bound").1 } else { &self.from_half[level - 1] };
+                pipeline.regions(encoder, &self.across[level].as_ref().expect("ensured").view, source, &across);
+                let from_across = self.from_across[level].as_ref().expect("ensured");
+                for (slot, draws) in &down {
+                    let out = self.out[level][*slot].as_ref().expect("ensured");
+                    pipeline.regions(encoder, &out.sheet.view, from_across, draws);
+                }
             }
         }
     }
