@@ -375,6 +375,10 @@ pub(crate) fn picture(source: &str) -> Option<Arc<image::DynamicImage>> {
     {
         all.remove(&key);
     }
+    // Before the table is let go: counted after it, two who end together
+    // each took the other for one still reading, and it stayed for good.
+    drop(shared);
+    drop(all);
     image
 }
 
