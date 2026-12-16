@@ -163,9 +163,10 @@ impl Chain {
     const KEPT: u64 = 240;
 
     /// What this frame of `list` draws again and makes of its glass, where
-    /// `damage` says what changed (see [`crate::frost::plan`]).
-    pub(crate) fn plan(&mut self, list: &crate::DrawList, damage: crate::Damage) -> (crate::Damage, Vec<Frost>) {
-        let (damage, frosts) = crate::frost::plan(&mut self.held, list, damage, self.size);
+    /// `damage` says what changed and `at` in which layers (see
+    /// [`crate::frost::plan`]).
+    pub(crate) fn plan(&mut self, list: &crate::DrawList, damage: crate::Damage, at: &[(usize, [u32; 4])]) -> (crate::Damage, Vec<Frost>) {
+        let (damage, frosts) = crate::frost::plan(&mut self.held, list, damage, at, self.size);
         if damage == crate::Damage::None {
             return (damage, frosts);
         }

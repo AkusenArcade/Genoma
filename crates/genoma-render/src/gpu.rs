@@ -57,6 +57,8 @@ pub(crate) struct Gpu {
     /// The clusters' keys the frame being drawn shows: kept with it.
     frost_used: Vec<u64>,
     externals: external::Externals,
+    /// What changed between pictures of somebody else's.
+    news: crate::News,
     /// What `draw_into` draws a frame in before it goes into the buffer:
     /// frosted glass reads the frame as it is drawn, which a screen's
     /// buffer cannot be.
@@ -282,6 +284,7 @@ impl Gpu {
             belt,
             frost_used: Vec::new(),
             externals: Default::default(),
+            news: Default::default(),
             into_canvas: HashMap::new(),
             kept_targets: HashMap::new(),
             encodings: HashMap::new(),
@@ -347,6 +350,11 @@ impl Gpu {
             self.externals.unname(b);
         }
         self.shown_anew(key);
+    }
+
+    /// What changed in a picture (`Renderer::changed`).
+    pub(crate) fn changed(&mut self, key: u64, change: crate::Change) {
+        self.news.tell(key, change);
     }
 
     /// What the picture named `key` is (`Renderer::describe`).
@@ -501,12 +509,12 @@ impl Gpu {
         let (canvas, view) = (kept.texture.clone(), kept.view.clone());
         // Taken: put back once this frame is submitted.
         let last = kept.last.take();
-        let damage = match &last {
-            Some(before) => list.damage_drawn(before, [width, height]),
-            None => Damage::Whole,
+        let changes = match &last {
+            Some(before) => list.changes(before, [width, height], &self.news),
+            None => crate::Changes::WHOLE,
         };
         drop(last);
-        let (damage, frosts) = self.plan_frosts(id, format, [width, height], &list, damage);
+        let (damage, frosts) = self.plan_frosts(id, format, [width, height], &list, changes.damage, &changes.at);
         log::trace!("surface {id}: damage {damage:?}");
         self.render_damage(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, damage, &canvas, &frosts);
         let behind = self.catch_up(id, key, damage, list.is_straight());
@@ -886,10 +894,11 @@ impl Gpu {
         let target_size = [width, height];
         let turn = list.turn;
         let [width, height] = crate::upright(turn, target_size);
-        let damage = match &target.last {
-            Some(before) => list.damage(before, [width, height]),
-            None => Damage::Whole,
+        let changes = match &target.last {
+            Some(before) => list.changes_told(before, [width, height], &self.news),
+            None => crate::Changes::WHOLE,
         };
+        let damage = changes.damage;
         self.damaged = damage;
         // Frosted glass reads the surface: drawn into a canvas, which can be
         // read.
@@ -979,7 +988,7 @@ impl Gpu {
                 let region = if canvas.valid { damage } else { Damage::Whole };
                 let view = canvas.view.clone();
                 let texture = canvas.texture.clone();
-                let (region, frosts) = self.plan_frosts(id, format, [width, height], &list, region);
+                let (region, frosts) = self.plan_frosts(id, format, [width, height], &list, region, &changes.at);
                 log::trace!("surface {id}: damage {region:?}");
                 self.damaged = region;
                 self.render_damage(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, region, &texture, &frosts);
@@ -1053,7 +1062,7 @@ impl Gpu {
         let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
         let mut viewport = glyphon::Viewport::new(&self.device, cache);
         viewport.update(&self.queue, glyphon::Resolution { width, height });
-        let (_, frosts) = self.plan_frosts(SNAPSHOT, format, [width, height], list, Damage::Whole);
+        let (_, frosts) = self.plan_frosts(SNAPSHOT, format, [width, height], list, Damage::Whole, &[]);
         self.render(&mut encoder, &view, format, SNAPSHOT, [width, height], list, &mut viewport, None, Some((&texture, &frosts[..])));
         let texture = if list.is_straight() {
             texture
@@ -1367,7 +1376,7 @@ impl Gpu {
 
     /// What a frame of surface `id` draws again and makes of its frosted
     /// glass, given what changed in it (see [`crate::frost`]).
-    fn plan_frosts(&mut self, id: SurfaceId, format: wgpu::TextureFormat, size: [u32; 2], list: &DrawList, damage: Damage) -> (Damage, Vec<Frost>) {
+    fn plan_frosts(&mut self, id: SurfaceId, format: wgpu::TextureFormat, size: [u32; 2], list: &DrawList, damage: Damage, at: &[(usize, [u32; 4])]) -> (Damage, Vec<Frost>) {
         if !list.groups.iter().any(|g| g.live) {
             // What its glass held is of frames gone by now.
             if let Some(chain) = self.chains.get_mut(&id) {
@@ -1381,7 +1390,7 @@ impl Gpu {
         if chain.size != size || chain.format != format {
             *chain = blur::Chain::new(blur, &self.device, size);
         }
-        chain.plan(list, damage)
+        chain.plan(list, damage, at)
     }
 
     /// `list` drawn into `view`, `canvas`'s, which holds the frame before:
@@ -1925,7 +1934,7 @@ mod tests {
                 9 => gpu.describe(5, Some(wide)),
                 11 => gpu.name(5, 2, None),
                 13..15 => list.push_image(picture(2, [350.0, 350.0], [20.0, 20.0])),
-                17..20 => list.turn = 2,
+                17..=20 => list.turn = 2,
                 21.. => list.recolour = Some(crate::Recolour { matrix: [[0.3, 0.6, 0.1], [0.3, 0.6, 0.1], [0.3, 0.6, 0.1]], inverted: true }),
                 _ => {}
             }
@@ -2049,6 +2058,110 @@ mod tests {
                 gpu.forget_target(key);
             }
         }
+    }
+
+    /// A window whose next picture is told to differ only here and there is
+    /// drawn again there alone, and is bit for bit the whole frame: at its
+    /// size, larger, smaller, in part, rounded, cut, turned, under glass,
+    /// with pictures skipped between two frames, some changes untold.
+    #[test]
+    fn a_pictures_changes_drawn_alone_are_the_whole_frame() {
+        let Some(mut gpu) = with_pictures() else { return };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut pick = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as u32 % n
+        };
+        const SIDE: [u32; 2] = [160, 120];
+        let (parts, whole) = (owned(1), owned(2));
+        let (to, reference) = (buffer(&gpu), buffer(&gpu));
+        let mut pixels = vec![200u8; (SIDE[0] * SIDE[1] * 4) as usize];
+        let (c, s) = (0.2f32.cos(), 0.2f32.sin());
+        let turned = [[c, -s, 60.0, 0.0], [s, c, -30.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let mut key = 1000u64;
+        gpu.bring(key, external::External::Pixels { width: SIDE[0], height: SIDE[1], data: pixels.clone() }).unwrap();
+        gpu.name(key, key, None);
+        let (mut alone, mut still) = (0, 0);
+        const EACH: usize = 60;
+        for (how, at, size, uv, clip, radius, transform) in [
+            ("one to one", [200.0, 100.0], [160.0, 120.0], [0.0, 0.0, 1.0, 1.0], crate::Rect::NO_CLIP, 0.0, crate::Rect::IDENTITY),
+            ("larger", [90.0, 60.0], [256.0, 192.0], [0.0, 0.0, 1.0, 1.0], crate::Rect::NO_CLIP, 12.0, crate::Rect::IDENTITY),
+            ("smaller", [210.5, 100.5], [61.0, 47.0], [0.0, 0.0, 1.0, 1.0], crate::Rect::NO_CLIP, 6.0, crate::Rect::IDENTITY),
+            ("in part, cut", [180.0, 90.0], [150.0, 100.0], [0.25, 0.125, 0.75, 0.5], [190.0, 100.0, 300.0, 170.0], 0.0, crate::Rect::IDENTITY),
+            ("turned", [200.0, 120.0], [160.0, 120.0], [0.0, 0.0, 1.0, 1.0], crate::Rect::NO_CLIP, 8.0, turned),
+        ] {
+            for n in 0..EACH * 2 {
+                // Alone at first, then with glass over it, which draws more.
+                let glass = n >= EACH;
+                // As many pictures as a client commits between two frames.
+                for _ in 0..pick(4) {
+                    let mut rects = Vec::new();
+                    for _ in 0..pick(4) {
+                        let (w, h) = (1 + pick(30), 1 + pick(20));
+                        let r = [pick(SIDE[0] - w), pick(SIDE[1] - h), w, h];
+                        // See-through, and clear now and then: its glass shows.
+                        let a = [0, 90, 180, 255][pick(4) as usize];
+                        let colour = [pick(a + 1) as u8, pick(a + 1) as u8, pick(a + 1) as u8, a as u8];
+                        for y in r[1]..r[1] + h {
+                            for x in r[0]..r[0] + w {
+                                let i = ((y * SIDE[0] + x) * 4) as usize;
+                                pixels[i..i + 4].copy_from_slice(&colour);
+                            }
+                        }
+                        rects.push(r);
+                    }
+                    let before = key;
+                    key += 1;
+                    if pick(12) > 0 {
+                        gpu.changed(key, crate::Change { before, size: SIDE, rects: crate::Rects::of(rects) });
+                    }
+                    gpu.bring(key, external::External::Pixels { width: SIDE[0], height: SIDE[1], data: pixels.clone() }).unwrap();
+                    gpu.name(key, key, Some(before));
+                }
+                let mut list = desktop(3, 4.0);
+                let window = crate::Image { uv, clip, radius, transform, ..picture(key, at, size) };
+                // Under the glasses, as a window is under the shell's.
+                let mut under = DrawList::default();
+                under.push_image(list.images[0].clone());
+                under.split();
+                // Something moves behind it at times, and its own glass is
+                // cut to its picture, as a compositor's is.
+                under.push_image(picture(2, [230.0 + 4.0 * (n / 7) as f32, 130.0], [12.0, 9.0]));
+                if glass {
+                    let (own, [x, y], [w, h]) = (1 << 63 | 99, at, size);
+                    under.groups.push(crate::Group { key: own, list: DrawList::default(), bounds: [x, y, x + w, y + h], sigma: 9.0, passes: Vec::new(), live: true });
+                    under.split();
+                    let mask = Some(crate::Mask { key, uv: Some(uv), full_at: 0.5 });
+                    under.push_image(crate::Image { mask, clip, radius, transform, ..picture(own, at, size) });
+                    under.split();
+                }
+                under.push_image(window);
+                for g in std::mem::take(&mut list.groups).into_iter().filter(|_| glass) {
+                    let i = list.images.iter().find(|i| i.key == g.key).unwrap().clone();
+                    under.groups.push(g);
+                    under.split();
+                    under.push_image(i);
+                }
+                if n > 0 {
+                    match under.changes(gpu.into_canvas[&parts].last.as_ref().unwrap(), [W, H], &gpu.news).damage {
+                        Damage::None => still += 1,
+                        Damage::Within(r) if r.area() < (size[0] * size[1] * 0.6) as u64 => alone += 1,
+                        _ => {}
+                    }
+                }
+                gpu.record_into_texture(&to, parts, under.clone(), false, None).expect("drawn");
+                if let Some(c) = gpu.into_canvas.get_mut(&whole) {
+                    c.last = None;
+                }
+                gpu.record_into_texture(&reference, whole, under, false, None).expect("drawn");
+                let (shown, wanted) = (read(&mut gpu, &to), read(&mut gpu, &reference));
+                let off = shown.chunks_exact(4).zip(wanted.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, b))| (i as u32 % W, i as u32 / W, a.to_vec(), b.to_vec())).collect::<Vec<_>>();
+                assert!(off.is_empty(), "{how}, frame {n}: {} pixels are not the whole frame's, the first {:?}", off.len(), off[0]);
+            }
+        }
+        assert!(alone > EACH * 2 && still > EACH, "{alone} frames drawn in part, {still} not at all");
     }
 
     /// A clip is measured before the item's matrix: what moves behind the
@@ -2193,7 +2306,8 @@ mod tests {
                 && let Some(chain) = gpu.chains.get(&parts)
             {
                 let mut held = chain.held.clone();
-                if let (Damage::Within(r), _) = crate::frost::plan(&mut held, &list, list.damage_drawn(&before, [W, H]), [W, H])
+                if let c = list.changes(&before, [W, H], &Default::default())
+                    && let (Damage::Within(r), _) = crate::frost::plan(&mut held, &list, c.damage, &c.at, [W, H])
                     && r.area() < u64::from(W * H)
                 {
                     in_part += 1;

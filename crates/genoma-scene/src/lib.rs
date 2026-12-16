@@ -129,6 +129,26 @@ fn step() -> f32 {
     })
 }
 
+/// The beat what moves of itself keeps when it is held to a rate.
+const BEAT: f32 = 60.0;
+
+/// How long until the next frame of something that moves of itself and needs
+/// one after `wait` seconds, held to `fps` frames a second (0: not held).
+/// Held, its frames fall on a beat every surface of the process shares: a
+/// screen that shows ten things at sixty a second is drawn sixty times a
+/// second, not once for each of them.
+fn held(now: Instant, wait: f32, fps: f32) -> Duration {
+    if fps <= 0.0 {
+        return Duration::from_secs_f32(wait);
+    }
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let t = now.saturating_duration_since(*START.get_or_init(|| now)).as_secs_f64();
+    let beat = 1.0 / f64::from(fps.max(BEAT));
+    let due = t + f64::from(wait.max(1.0 / fps.max(1.0)));
+    // The beat nearest to it: at the least half of one away.
+    Duration::from_secs_f64(((due / beat).round() * beat - t).max(0.0))
+}
+
 /// Per-node state, kept as taffy's node context.
 pub struct Node {
     kind: Kind,
@@ -2647,7 +2667,7 @@ impl Scene {
             // to fewer frames than that it would run slow.
             } else if n.fps > 0.0 && (a.timing.spring.is_none() || n.fps >= 30.0) {
                 paced += 1;
-                let wait = Duration::from_secs_f32(1.0 / n.fps.max(1.0));
+                let wait = held(now, 0.0, n.fps);
                 beat = Some(beat.map_or(wait, |b| b.min(wait)));
             }
         }
@@ -2730,7 +2750,8 @@ impl Scene {
                 // movement, its numbers taken as logical units (the shapes a
                 // shader is given are): lobes that turn slowly ask for few
                 // frames, fast ones for every refresh. The clock, when asked
-                // for, runs at the display's rate.
+                // for, runs at the display's rate. `fps` is the most of
+                // either.
                 let mut moving = false;
                 let mut fastest = 0.0f32;
                 if n.follow > 0.0 {
@@ -2764,13 +2785,13 @@ impl Scene {
                     n.steps_owed -= whole;
                     n.steps_taken += whole as u64;
                 }
-                if let Some(beat) = beat {
-                    let wait = Duration::from_secs_f32(beat);
+                if beat.is_some() {
+                    let wait = held(now, 0.0, n.fps);
                     motion.wake = Some(motion.wake.map_or(wait, |w| w.min(wait)));
                 } else if n.clock {
                     motion.moving = true;
                 } else if moving {
-                    let wait = Duration::from_secs_f32((step() / (fastest * scale).max(1e-3)).min(0.1));
+                    let wait = held(now, (step() / (fastest * scale).max(1e-3)).min(0.1), n.fps);
                     motion.wake = Some(motion.wake.map_or(wait, |w| w.min(wait)));
                 }
                 continue;
@@ -2780,13 +2801,14 @@ impl Scene {
                 // orbit instead of making the satellite jump.
                 n.angle = (n.angle + n.orbit * dt).rem_euclid(1.0);
                 let speed = n.orbit.abs() * std::f32::consts::TAU * n.orbit_radius * scale;
-                let wait = Duration::from_secs_f32(step() / speed.max(1e-3));
+                let wait = held(now, step() / speed.max(1e-3), n.fps);
                 motion.wake = Some(motion.wake.map_or(wait, |w| w.min(wait)));
             }
             // A travelling wave and a sway: each paced by its own speed, a
-            // frame a quarter pixel of movement.
+            // frame a quarter pixel of movement, `fps` a second at most.
+            let fps = n.fps;
             let mut pace = |speed: f32| {
-                let wait = Duration::from_secs_f32(step() / speed.max(1e-3));
+                let wait = held(now, step() / speed.max(1e-3), fps);
                 motion.wake = Some(motion.wake.map_or(wait, |w| w.min(wait)));
             };
             if n.arc_rate > 0.0 && n.arc < 1.0 {
@@ -2822,7 +2844,10 @@ impl Scene {
             if n.pulse > 0.0 {
                 let interval = 60.0 / n.pulse;
                 n.beat = (n.beat + dt / interval).rem_euclid(1.0);
-                if n.beat < BEAT_RISE + BEAT_FALL {
+                if n.beat < BEAT_RISE + BEAT_FALL && n.fps > 0.0 {
+                    let wait = held(now, 0.0, n.fps);
+                    motion.wake = Some(motion.wake.map_or(wait, |w| w.min(wait)));
+                } else if n.beat < BEAT_RISE + BEAT_FALL {
                     motion.moving = true;
                 } else {
                     let wait = Duration::from_secs_f32((1.0 - n.beat) * interval);
@@ -2876,8 +2901,8 @@ impl Scene {
 
     /// What is moving now and why, for the inspector: each transition on
     /// its way (node, property) and each node that moves of itself (a
-    /// shader's clock, an orbit, a filling arc, a wave, a sway, particles,
-    /// a pulse). A surface that keeps drawing at rest says why here.
+    /// shader's clock or its numbers easing, an orbit, a filling arc, a
+    /// wave, a sway, particles, a pulse). A surface that keeps drawing at rest says why here.
     pub fn moving_report(&self) -> Vec<String> {
         // A transition on something unseen waits and asks for nothing: said
         // after the ones that move.
@@ -2902,6 +2927,9 @@ impl Scene {
             let mut why = Vec::new();
             if n.kind == Kind::Shader && n.clock {
                 why.push("shader clock".to_owned());
+            }
+            if n.kind == Kind::Shader && n.follow > 0.0 && n.shown.iter().zip(&n.values).any(|(s, v)| (v - s).abs() > 0.002) {
+                why.push("numbers easing".to_owned());
             }
             if n.orbit != 0.0 {
                 why.push(format!("orbit {}", n.orbit));
@@ -4426,6 +4454,10 @@ fn rounded_clip(mark: genoma_render::Layer, c: [f32; 4], radius: f32, out: &mut 
     // The square each corner is rounded in.
     let (left, right, top, bottom) = (x0 < c[0] + r, x1 > c[2] - r, y0 < c[1] + r, y1 > c[3] - r);
     if !((left || right) && (top || bottom)) {
+        return;
+    }
+    // One picture over all of it, as a window's is: its own corners cut.
+    if out.list.round_off(mark, c, r) {
         return;
     }
     let inside = out.list.split_off(mark);
@@ -6407,6 +6439,17 @@ mod tests {
         scene.layout(Some(200.0), Some(100.0));
         let clear = scene.draw_list(1.0);
         assert!(clear.groups.is_empty() && clear.rects.len() == 2);
+        // One picture over all of it has its own corners cut: no group.
+        scene.set(inside, Prop::Present, Value::Bool(false), None).unwrap();
+        scene.set(card, Prop::Padding, Value::Number(0.0), None).unwrap();
+        let window = scene.create(Kind::Image, Role::None);
+        scene.append(card, window);
+        scene.set(window, Prop::Width, Value::Number(40.0), None).unwrap();
+        scene.set(window, Prop::Height, Value::Number(20.0), None).unwrap();
+        scene.set(window, Prop::Src, Value::Text("genoma:external/7/1".into()), None).unwrap();
+        scene.layout(Some(200.0), Some(100.0));
+        let alone = scene.draw_list(1.0);
+        assert_eq!((alone.groups.len(), alone.images.len(), alone.images[0].radius), (0, 1, 6.0));
     }
 
     #[test]
@@ -6533,6 +6576,92 @@ mod tests {
         assert_eq!(p.walls[1][0], 0.0);
     }
 
+    /// Whether a wake is `wait` away, give or take half a beat: frames held
+    /// to a rate fall on the beat every surface shares.
+    fn about(wake: Option<Duration>, wait: f32) -> bool {
+        wake.is_some_and(|w| (w.as_secs_f32() - wait).abs() <= 0.5 / BEAT + 1e-4)
+    }
+
+    /// Frames drawn over a second on a screen of 165, of two surfaces with
+    /// one thing each that moves of itself: how many each drew, and how
+    /// many refreshes had something new.
+    fn second_of(set: &dyn Fn(&mut Scene, NodeId)) -> (usize, usize, usize) {
+        let start = Instant::now();
+        let mut scenes: Vec<(Scene, f32, usize)> = (0..2)
+            .map(|i| {
+                let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
+                let mut scene = Scene::new(fonts);
+                let root = scene.root();
+                let n = scene.create(Kind::Capsule, Role::None);
+                scene.append(root, n);
+                for (p, v) in [(Prop::Width, 80.0), (Prop::Height, 40.0)] {
+                    scene.set(n, p, Value::Number(v), None).unwrap();
+                }
+                set(&mut scene, n);
+                scene.layout(Some(200.0), Some(100.0));
+                scene.draw_list(1.0);
+                // The second one begins at another moment.
+                (scene, 0.0071 * i as f32, 0)
+            })
+            .collect();
+        let mut refreshes = 0;
+        for r in 0..165 {
+            let t = r as f32 / 165.0;
+            let mut drew = false;
+            for (scene, due, frames) in &mut scenes {
+                if t < *due {
+                    continue;
+                }
+                let m = scene.advance(start + Duration::from_secs_f32(t), 1.0);
+                scene.layout(Some(200.0), Some(100.0));
+                scene.draw_list(1.0);
+                *frames += 1;
+                drew = true;
+                *due = if m.moving { t } else { t + m.wake.map_or(10.0, |w| w.as_secs_f32()) };
+            }
+            refreshes += usize::from(drew);
+        }
+        (scenes[0].2, scenes[1].2, refreshes)
+    }
+
+    /// `fps` holds whatever moves of itself, not a shader's clock alone, and
+    /// what two surfaces are held to is one beat: the screen they are on is
+    /// drawn once for both.
+    #[test]
+    fn what_moves_of_itself_is_held_to_its_rate_on_one_beat() {
+        let fast: [(&str, &[(Prop, f32)]); 4] = [
+            ("orbit", &[(Prop::Orbit, 2.0), (Prop::OrbitRadius, 40.0)]),
+            ("sway", &[(Prop::Sway, 0.5), (Prop::SwayRange, 60.0)]),
+            ("wave", &[(Prop::Wave, 3.0), (Prop::WavePeriod, 46.0), (Prop::WaveTime, 0.2)]),
+            ("pulse", &[(Prop::Pulse, 20.0)]),
+        ];
+        for (name, props) in fast {
+            let with = |fps: f32| {
+                second_of(&|scene: &mut Scene, n: NodeId| {
+                    for (p, v) in props {
+                        scene.set(n, *p, Value::Number(*v), None).unwrap();
+                    }
+                    scene.set(n, Prop::Fps, Value::Number(fps), None).unwrap();
+                })
+            };
+            // A pulse of three seconds is in its beat for 0.72 of this one.
+            let beating = if name == "pulse" { 0.72 } else { 1.0 };
+            let (a, _, _) = with(0.0);
+            assert!(a as f32 > 150.0 * beating, "{name}: not held, a frame every refresh, {a}");
+            let (a, b, all) = with(60.0);
+            for n in [a, b, all] {
+                assert!((54.0 * beating..=63.0 * beating + 2.0).contains(&(n as f32)), "{name} at 60: {a} and {b} frames, {all} refreshes");
+            }
+        }
+        // Slower than its rate, it keeps the frames its speed asks for.
+        let (slow, _, _) = second_of(&|scene: &mut Scene, n: NodeId| {
+            for (p, v) in [(Prop::Orbit, 1.0 / 60.0), (Prop::OrbitRadius, 24.0), (Prop::Fps, 60.0)] {
+                scene.set(n, p, Value::Number(v), None).unwrap();
+            }
+        });
+        assert!((8..=13).contains(&slow), "a second hand, two and a half units a second: {slow} frames");
+    }
+
     #[test]
     fn a_clock_held_to_a_rate_sleeps_between_its_frames() {
         let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
@@ -6555,7 +6684,7 @@ mod tests {
         let before = scene.draw_list(1.0).shaders[0].sim.as_ref().unwrap().steps;
         let paced = scene.advance(start + Duration::from_millis(60), 1.0);
         assert!(!paced.moving, "held to a rate, the surface sleeps");
-        assert_eq!(paced.wake, Some(Duration::from_secs_f32(0.05)));
+        assert!(about(paced.wake, 0.05), "{:?}", paced.wake);
         // A frame a twentieth later is its whole time, not a leap cut short.
         scene.advance(start + Duration::from_millis(110), 1.0);
         scene.advance(start + Duration::from_millis(160), 1.0);
@@ -6586,12 +6715,12 @@ mod tests {
         scene.set(streak, Prop::Opacity, Value::Number(0.5), Some(slowly)).unwrap();
         let eased = scene.advance(start + Duration::from_millis(16), 1.0);
         assert_eq!(scene.animations.len(), 2, "both on their way");
-        assert_eq!((eased.moving, eased.wake), (false, Some(Duration::from_secs_f32(1.0 / 60.0))));
+        assert!(!eased.moving && about(eased.wake, 1.0 / 60.0), "{eased:?}");
         // Its clock stopped: its opacity is all that is seen of it, then
         // nothing, however fast the clock would run.
         scene.set(streak, Prop::Clock, Value::Bool(false), None).unwrap();
         let faded = scene.advance(start + Duration::from_millis(24), 1.0);
-        assert_eq!((faded.moving, faded.wake), (false, Some(Duration::from_secs_f32(1.0 / 60.0))));
+        assert!(!faded.moving && about(faded.wake, 1.0 / 60.0), "{faded:?}");
         scene.set(streak, Prop::Opacity, Value::Number(1.0), None).unwrap();
         assert_eq!(scene.advance(start + Duration::from_millis(28), 1.0), Motion::default());
         scene.set(streak, Prop::OffsetX, Value::Number(30.0), Some(slowly)).unwrap();
@@ -6621,7 +6750,7 @@ mod tests {
         assert!(scene.advance(start + Duration::from_millis(6), 1.0).moving, "ten frames a second are too few for it");
         scene.set(glow, Prop::Fps, Value::Number(60.0), None).unwrap();
         let paced = scene.advance(start + Duration::from_millis(12), 1.0);
-        assert_eq!((paced.moving, paced.wake), (false, Some(Duration::from_secs_f32(1.0 / 60.0))));
+        assert!(!paced.moving && about(paced.wake, 1.0 / 60.0), "{paced:?}");
     }
 
     /// A simulation is stepped by being drawn: `paints` does not cut it.

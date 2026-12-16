@@ -6,7 +6,7 @@
 //! drawn again, not the glass's whole area. Everything else keeps the frost
 //! made before.
 
-use crate::{Damage, DrawList, Rect, blur};
+use crate::{Damage, DrawList, Rect, Rects, blur};
 use std::collections::HashMap;
 
 /// x0, y0, x1, y1.
@@ -160,9 +160,11 @@ fn seat(held: &mut HashMap<u64, Held>, glasses: &mut [Glass]) {
 }
 
 /// What a frame of `list` draws again and what of its glass it makes, given
-/// what changed since the one before. `held` says what the sheets hold, and
-/// after it what they will once this frame is drawn.
-pub(crate) fn plan(held: &mut HashMap<u64, Held>, list: &DrawList, damage: Damage, size: [u32; 2]) -> (Damage, Vec<Frost>) {
+/// what changed since the one before and, for each change, its layer: only
+/// what lies under a glass is seen through it, and a window's content does
+/// not blur again the glass it stands on. `held` says what the sheets hold,
+/// and after it what they will once this frame is drawn.
+pub(crate) fn plan(held: &mut HashMap<u64, Held>, list: &DrawList, damage: Damage, at: &[(usize, [u32; 4])], size: [u32; 2]) -> (Damage, Vec<Frost>) {
     // Nothing drawn, nothing made: what is held stays so.
     if damage == Damage::None {
         return (damage, Vec::new());
@@ -175,8 +177,12 @@ pub(crate) fn plan(held: &mut HashMap<u64, Held>, list: &DrawList, damage: Damag
     };
     // From the lowest up: what one glass shows anew is a change under those
     // over it.
-    let (mut changed, mut again) = (changed, changed);
+    let mut again = changed;
+    let layers: Vec<usize> = list.layers().map(|(_, to)| to.images).collect();
+    let mut at = at.to_vec();
     for g in &mut glasses {
+        let layer = layers.partition_point(|to| *to <= g.image);
+        let under = Rects::of(at.iter().filter(|(l, _)| *l < layer).map(|(_, r)| *r));
         let f = &mut g.frost;
         let reach = blur::reach(f.sigma);
         if g.new {
@@ -187,7 +193,7 @@ pub(crate) fn plan(held: &mut HashMap<u64, Held>, list: &DrawList, damage: Damag
                 let texels = [x0 >> f.level, y0 >> f.level, x1.div_ceil(1 << f.level), y1.div_ceil(1 << f.level)];
                 shared(grown(texels, reach), g.shows)
             };
-            f.make = changed.as_slice().iter().filter_map(anew).collect();
+            f.make = under.iter().flat_map(|u| u.as_slice()).filter_map(anew).collect();
             if f.make.len() > PIECES || (g.elsewhere.is_some() && !f.make.is_empty()) {
                 f.make = match g.elsewhere {
                     Some(_) => vec![g.shows],
@@ -201,12 +207,13 @@ pub(crate) fn plan(held: &mut HashMap<u64, Held>, list: &DrawList, damage: Damag
             if g.elsewhere.is_none()
                 && let Some(seen) = shared(grown(*m, 1), g.shows)
             {
-                changed.add(sides(pixels(seen, f.level, size)));
+                at.push((layer, sides(pixels(seen, f.level, size))));
             }
         }
-        if let Some(at) = g.elsewhere.filter(|_| !f.make.is_empty()) {
-            changed.add(sides(at));
-            again.add(sides(at));
+        if let Some(place) = g.elsewhere.filter(|_| !f.make.is_empty()) {
+            let shown = sides(place);
+            at.push((layer, shown));
+            again.add(shown);
         }
     }
     (Damage::Within(again), glasses.into_iter().map(|g| g.frost).collect())
@@ -215,7 +222,6 @@ pub(crate) fn plan(held: &mut HashMap<u64, Held>, list: &DrawList, damage: Damag
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Rects;
 
     const SIZE: [u32; 2] = [1920, 1080];
 
@@ -245,22 +251,54 @@ mod tests {
         Damage::Within(Rects::one(r))
     }
 
+    /// A wallpaper under every glass, where what changes is.
+    fn wallpaper() -> DrawList {
+        let mut l = DrawList::default();
+        glass(&mut l, 0, [0.0, 0.0, 1920.0, 1080.0], 18.0);
+        l.groups.clear();
+        l
+    }
+
+    fn under(held: &mut HashMap<u64, Held>, list: &DrawList, damage: Damage, size: [u32; 2]) -> (Damage, Vec<Frost>) {
+        let at: Vec<_> = match &damage {
+            Damage::Within(r) => r.as_slice().iter().map(|r| (0, *r)).collect(),
+            _ => Vec::new(),
+        };
+        plan(held, list, damage, &at, size)
+    }
+
+    /// What changes over a glass, or beside it in its own layer, is drawn
+    /// again and blurs nothing again.
+    #[test]
+    fn a_change_over_a_glass_leaves_its_frost_alone() {
+        let mut l = wallpaper();
+        glass(&mut l, 1, [100.0, 100.0, 1700.0, 1000.0], 18.0);
+        glass(&mut l, 2, [600.0, 400.0, 900.0, 700.0], 18.0);
+        let mut held = HashMap::new();
+        under(&mut held, &l, Damage::Whole, SIZE);
+        for (layer, made) in [(0, [1, 1]), (1, [0, 1]), (2, [0, 0])] {
+            let (d, f) = plan(&mut held, &l, within([700, 500, 20, 20]), &[(layer, [700, 500, 20, 20])], SIZE);
+            assert_eq!([f[0].make.len(), f[1].make.len()], made, "changed in layer {layer}");
+            assert_eq!(d == within([700, 500, 20, 20]), made == [0, 0], "changed in layer {layer}: {d:?}");
+        }
+    }
+
     /// A small change under a large glass is a small part drawn again, with
     /// room around it for the blur to read; one far from any makes none.
     #[test]
     fn a_change_under_a_glass_is_not_all_of_it() {
-        let mut l = DrawList::default();
+        let mut l = wallpaper();
         glass(&mut l, 1, [100.0, 100.0, 1700.0, 1000.0], 18.0);
         let mut held = HashMap::new();
-        let (_, all) = plan(&mut held, &l, Damage::Whole, SIZE);
+        let (_, all) = under(&mut held, &l, Damage::Whole, SIZE);
         assert_eq!(all[0].make.len(), 1);
-        let (d, f) = plan(&mut held, &l, within([800, 500, 20, 20]), SIZE);
+        let (d, f) = under(&mut held, &l, within([800, 500, 20, 20]), SIZE);
         let Damage::Within(r) = d else { panic!("still a part") };
         assert!(r.area() < 400 * 400, "{r:?}");
         assert!(r.covers([700, 400, 220, 220]), "{r:?}");
         let reads = f[0].reads(SIZE).expect("made");
         assert!(r.covers([reads[0] as u32, reads[1] as u32, (reads[2] - reads[0]) as u32, (reads[3] - reads[1]) as u32]), "read only where drawn again");
-        let (d, f) = plan(&mut held, &l, within([1900, 10, 5, 5]), SIZE);
+        let (d, f) = under(&mut held, &l, within([1900, 10, 5, 5]), SIZE);
         assert_eq!((d, f[0].make.len()), (within([1900, 10, 5, 5]), 0));
     }
 
@@ -269,18 +307,18 @@ mod tests {
     #[test]
     fn glasses_that_overlap_are_on_sheets_of_their_own() {
         let list = |x: f32| {
-            let mut l = DrawList::default();
+            let mut l = wallpaper();
             glass(&mut l, 1, [100.0, 100.0, 700.0, 700.0], 18.0);
             glass(&mut l, 2, [x, 400.0, x + 300.0, 900.0], 18.0);
             l
         };
         let mut held = HashMap::new();
-        let (_, f) = plan(&mut held, &list(600.0), Damage::Whole, SIZE);
+        let (_, f) = under(&mut held, &list(600.0), Damage::Whole, SIZE);
         assert_ne!(f[0].slot, f[1].slot);
-        let (_, g) = plan(&mut held, &list(600.0), within([1800, 10, 4, 4]), SIZE);
+        let (_, g) = under(&mut held, &list(600.0), within([1800, 10, 4, 4]), SIZE);
         assert_eq!((g[0].slot, g[1].slot), (f[0].slot, f[1].slot));
         assert!(g.iter().all(|f| f.make.is_empty()));
-        let (_, g) = plan(&mut held, &list(1000.0), within([600, 400, 700, 500]), SIZE);
+        let (_, g) = under(&mut held, &list(1000.0), within([600, 400, 700, 500]), SIZE);
         assert_eq!((g[0].slot, g[1].slot), (0, 0), "apart, they share one");
         assert_eq!(g[1].make, vec![held[&2].shows]);
     }
@@ -289,11 +327,11 @@ mod tests {
     /// target is a wgpu error, and the render thread's end.
     #[test]
     fn a_glass_past_the_edge_grows_the_damage_to_the_edge() {
-        let mut l = DrawList::default();
+        let mut l = wallpaper();
         glass(&mut l, 1, [-30.0, -30.0, 957.0, 1122.0], 18.0);
         glass(&mut l, 2, [-500.0, 0.0, -100.0, 100.0], 18.0);
         let mut held = HashMap::new();
-        let (d, f) = plan(&mut held, &l, within([0, 1070, 10, 10]), SIZE);
+        let (d, f) = under(&mut held, &l, within([0, 1070, 10, 10]), SIZE);
         let Damage::Within(r) = d else { panic!("still a part") };
         let [x, y, w, h] = r.bounds();
         assert!(x + w <= SIZE[0] && y + h <= SIZE[1], "{:?}", r.bounds());
@@ -304,13 +342,13 @@ mod tests {
     /// way) is drawn again wherever it shows.
     #[test]
     fn a_glass_shown_elsewhere_is_drawn_again_there() {
-        let mut l = DrawList::default();
+        let mut l = wallpaper();
         glass(&mut l, 1, [100.0, 100.0, 300.0, 300.0], 18.0);
-        l.images[0].origin = [1200.0, 600.0];
-        l.paint[2][0] = [1200.0, 600.0, 1400.0, 800.0];
+        l.images[1].origin = [1200.0, 600.0];
+        l.paint[2][1] = [1200.0, 600.0, 1400.0, 800.0];
         let mut held = HashMap::new();
-        plan(&mut held, &l, Damage::Whole, SIZE);
-        let (d, f) = plan(&mut held, &l, within([150, 150, 4, 4]), SIZE);
+        under(&mut held, &l, Damage::Whole, SIZE);
+        let (d, f) = under(&mut held, &l, within([150, 150, 4, 4]), SIZE);
         let Damage::Within(r) = d else { panic!("still a part") };
         assert!(r.covers([1200, 600, 200, 200]), "{r:?}");
         assert_eq!(f[0].make, vec![held[&1].shows]);

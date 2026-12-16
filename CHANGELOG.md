@@ -10,6 +10,21 @@ changes what a shell sees.
 
 ### Changed
 
+- `fps` holds everything a node does of itself, on any node: an `orbit`, a
+  `wave`, a `sway`, a filling arc, a `pulse`, particles and a shader's
+  `follow`, where it held a shader's `clock` alone. Up to 60 the frames fall
+  on one beat all surfaces share, so several small motions on a screen cost
+  one redraw of it and not one each. Transitions keep the screen's rate.
+- `genoma tree` says when a shader's numbers are what keeps it drawing.
+- genoma-render: `Renderer::changed` says where a picture differs from the
+  one before it (a client's buffer, by its damage), and only there is it
+  drawn again. Unsaid, the whole picture is, as before.
+- genoma-render: frosted glass is blurred again only for what changes under
+  it: what changes over it, as a window's content over its own glass, left
+  the blur to be made again at every frame.
+- A clip on a rounded shape holding one picture over all of it cuts that
+  picture's own corners, with no texture between
+  (`DrawList::round_off`).
 - genoma-render: a kept target is brought up to date only where its owner's
   frames changed since it was last written, and so is its HDR or ICC
   encoding, which went over the whole screen at every frame. It is written

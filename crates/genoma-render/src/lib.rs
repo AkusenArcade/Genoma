@@ -337,6 +337,121 @@ impl Damage {
     }
 }
 
+/// What changed from one picture of somebody's to the next under another
+/// key (`Renderer::changed`).
+pub(crate) struct Change {
+    pub(crate) before: u64,
+    /// The pictures' size, both.
+    pub(crate) size: [u32; 2],
+    /// Where they differ, in their own pixels; none, nowhere.
+    pub(crate) rects: Option<Rects>,
+}
+
+/// The last changes told, so a client's next picture is drawn again where
+/// it changed and not wherever it lies. One forgotten is a whole picture.
+#[derive(Default)]
+pub(crate) struct News {
+    of: std::collections::HashMap<u64, Change>,
+    order: std::collections::VecDeque<u64>,
+}
+
+impl News {
+    const MOST: usize = 2048;
+    /// How many pictures back it looks: as many as may come between two
+    /// frames that show them.
+    const BACK: usize = 64;
+
+    pub(crate) fn tell(&mut self, key: u64, change: Change) {
+        if self.of.insert(key, change).is_none() {
+            self.order.push_back(key);
+        }
+        if self.order.len() > News::MOST
+            && let Some(old) = self.order.pop_front()
+        {
+            self.of.remove(&old);
+        }
+    }
+
+    /// What changed from the picture `old` to `new`, however many came
+    /// between; `None` when it is not known.
+    fn between(&self, old: u64, new: u64) -> Option<([u32; 2], Option<Rects>)> {
+        let first = self.of.get(&new)?;
+        let (mut at, mut rects) = (new, None::<Rects>);
+        for _ in 0..News::BACK {
+            let c = self.of.get(&at)?;
+            if c.size != first.size {
+                return None;
+            }
+            for r in c.rects.iter().flat_map(|r| r.as_slice()) {
+                match &mut rects {
+                    Some(all) => all.add(*r),
+                    None => rects = Some(Rects::one(*r)),
+                }
+            }
+            at = c.before;
+            if at == old {
+                return Some((first.size, rects));
+            }
+        }
+        None
+    }
+
+    /// Where an image differs from the one before it when all that changed
+    /// is its picture, or the one it is cut to, and how is known: boxes on
+    /// the surface.
+    fn parts(&self, now: &Image, painted: [f32; 4], before: &Image) -> Option<Vec<[f32; 4]>> {
+        if !same_image_but_its_pictures(now, before) {
+            return None;
+        }
+        let mut out = Vec::new();
+        if now.key != before.key {
+            self.parts_of(now.key, before.key, now.uv, now, painted, &mut out)?;
+        }
+        if let (Some(m), Some(b)) = (now.mask, before.mask)
+            && m.key != b.key
+        {
+            self.parts_of(m.key, b.key, m.uv.unwrap_or(now.uv), now, painted, &mut out)?;
+        }
+        Some(out)
+    }
+
+    /// Where the pictures of two keys differ, `uv` of them laid over `on`.
+    fn parts_of(&self, new: u64, old: u64, uv: [f32; 4], on: &Image, painted: [f32; 4], out: &mut Vec<[f32; 4]>) -> Option<()> {
+        let ([w, h], rects) = self.between(old, new)?;
+        let (w, h) = (w as f32, h as f32);
+        let [u0, v0, u1, v1] = uv;
+        // Its pixels to one of the surface's.
+        let (px, py) = ((u1 - u0) * w / on.size[0], (v1 - v0) * h / on.size[1]);
+        if !(px.is_finite() && py.is_finite()) || px <= 0.0 || py <= 0.0 {
+            return None;
+        }
+        // A pixel is mixed with its neighbours where it is not drawn one to
+        // one: as far as theirs reach, and one for the rounding.
+        let (mx, my) = (2.0 + 1.5 / px, 2.0 + 1.5 / py);
+        let x = |v: u32| on.origin[0] + (v as f32 - u0 * w) / px;
+        let y = |v: u32| on.origin[1] + (v as f32 - v0 * h) / py;
+        for r in rects.iter().flat_map(|r| r.as_slice()) {
+            let b = [(x(r[0]) - mx).max(painted[0]), (y(r[1]) - my).max(painted[1]), (x(r[0] + r[2]) + mx).min(painted[2]), (y(r[1] + r[3]) + my).min(painted[3])];
+            if b[0] < b[2] && b[1] < b[3] {
+                out.push(landed(b, &on.transform));
+            }
+        }
+        Some(())
+    }
+}
+
+/// What changed between two frames: the damage, and where each change is
+/// with the layer it is in, which says what lies over it.
+pub(crate) struct Changes {
+    pub(crate) damage: Damage,
+    /// Empty when the damage is the whole surface.
+    pub(crate) at: Vec<(usize, [u32; 4])>,
+}
+
+impl Changes {
+    pub(crate) const WHOLE: Changes = Changes { damage: Damage::Whole, at: Vec::new() };
+}
+
 /// A few rectangles, whole physical pixels (x, y, width, height): changes
 /// far apart stay apart, so two corners moving are not the whole surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,6 +470,15 @@ impl Rects {
         let mut out = Rects { n: 0, r: [[0; 4]; Rects::MOST] };
         out.add(r);
         out
+    }
+
+    /// All of them, as few as are kept; none when there is none.
+    pub fn of(rects: impl IntoIterator<Item = [u32; 4]>) -> Option<Rects> {
+        let mut out = Rects { n: 0, r: [[0; 4]; Rects::MOST] };
+        for r in rects {
+            out.add(r);
+        }
+        (out.n > 0).then_some(out)
     }
 
     pub fn as_slice(&self) -> &[[u32; 4]] {
@@ -470,8 +594,11 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 fn same_image(a: &Image, b: &Image) -> bool {
-    a.key == b.key
-        && a.width == b.width
+    a.key == b.key && a.mask == b.mask && same_image_but_its_pictures(a, b)
+}
+
+fn same_image_but_its_pictures(a: &Image, b: &Image) -> bool {
+    a.width == b.width
         && a.height == b.height
         && a.origin == b.origin
         && a.size == b.size
@@ -482,7 +609,7 @@ fn same_image(a: &Image, b: &Image) -> bool {
         && a.fade == b.fade
         && a.transform == b.transform
         && a.filter == b.filter
-        && a.mask == b.mask
+        && a.mask.map(|m| (m.uv, m.full_at)) == b.mask.map(|m| (m.uv, m.full_at))
         && a.blend == b.blend
 }
 
@@ -759,82 +886,96 @@ impl DrawList {
     /// count of anything, is the whole surface; so is a change over more
     /// than half of it, which a whole frame draws as cheaply.
     pub fn damage(&self, before: &DrawList, viewport: [u32; 2]) -> Damage {
+        self.changes_told(before, viewport, &News::default()).damage
+    }
+
+    /// `damage`, what changed in the pictures of somebody else's told.
+    pub(crate) fn changes_told(&self, before: &DrawList, viewport: [u32; 2], news: &News) -> Changes {
         if self.turn != before.turn || self.part != before.part || self.recolour != before.recolour {
-            return Damage::Whole;
+            return Changes::WHOLE;
         }
-        self.damage_drawn(before, viewport)
+        self.changes(before, viewport, news)
     }
 
     /// `damage` of the upright picture alone: how it is then turned, shown
     /// in part or recoloured is done from it at every frame.
-    pub(crate) fn damage_drawn(&self, before: &DrawList, viewport: [u32; 2]) -> Damage {
+    pub(crate) fn changes(&self, before: &DrawList, viewport: [u32; 2], news: &News) -> Changes {
         let counts = |l: &DrawList| [l.rects.len(), l.paths.len(), l.images.len(), l.shaders.len(), l.emitters.len(), l.texts.len()];
         if counts(self) != counts(before) || self.breaks.len() != before.breaks.len() {
-            return Damage::Whole;
+            return Changes::WHOLE;
         }
         let same_breaks = self.breaks.iter().zip(&before.breaks).all(|(a, b)| {
             a.rects == b.rects && a.paths == b.paths && a.images == b.images && a.shaders == b.shaders && a.emitters == b.emitters && a.texts == b.texts
         });
         if !same_breaks {
-            return Damage::Whole;
+            return Changes::WHOLE;
         }
         // Each change where it was and is, out to whole pixels inside the
         // surface; changes far apart kept apart.
         let (w, h) = (viewport[0] as f32, viewport[1] as f32);
-        let mut rects: Option<Rects> = None;
-        let mut add = |b: [f32; 4]| {
-            let x0 = b[0].floor().clamp(0.0, w);
-            let y0 = b[1].floor().clamp(0.0, h);
-            let x1 = b[2].ceil().clamp(0.0, w);
-            let y1 = b[3].ceil().clamp(0.0, h);
-            if x1 <= x0 || y1 <= y0 {
-                return;
+        let mut at: Vec<(usize, [u32; 4])> = Vec::new();
+        for (l, (from, to)) in self.layers().enumerate() {
+            let mut add = |b: [f32; 4]| {
+                let x0 = b[0].floor().clamp(0.0, w);
+                let y0 = b[1].floor().clamp(0.0, h);
+                let x1 = b[2].ceil().clamp(0.0, w);
+                let y1 = b[3].ceil().clamp(0.0, h);
+                if x1 > x0 && y1 > y0 {
+                    at.push((l, [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]));
+                }
+            };
+            for i in from.images..to.images {
+                let (now, was) = (&self.images[i], &before.images[i]);
+                if same_image(now, was) {
+                    continue;
+                }
+                // Another picture in the same place: where it changed, if told.
+                match news.parts(now, self.paint[2][i], was) {
+                    Some(parts) => parts.into_iter().for_each(&mut add),
+                    None => {
+                        add(self.lands(2, i));
+                        add(before.lands(2, i));
+                    }
+                }
             }
-            let r = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
-            match &mut rects {
-                Some(rs) => rs.add(r),
-                None => rects = Some(Rects::one(r)),
+            let mut changed = |kind: usize, i: usize| {
+                add(self.lands(kind, i));
+                add(before.lands(kind, i));
+            };
+            for i in from.rects..to.rects {
+                if !same_rect(&self.rects[i], &before.rects[i]) {
+                    changed(0, i);
+                }
             }
-        };
-        let mut changed = |kind: usize, i: usize| {
-            add(self.lands(kind, i));
-            add(before.lands(kind, i));
-        };
-        for i in 0..self.rects.len() {
-            if !same_rect(&self.rects[i], &before.rects[i]) {
-                changed(0, i);
+            for i in from.paths..to.paths {
+                if !same_path(&self.paths[i], &before.paths[i]) {
+                    changed(1, i);
+                }
+            }
+            for i in from.shaders..to.shaders {
+                if !same_shader(&self.shaders[i], &before.shaders[i]) {
+                    changed(3, i);
+                }
+            }
+            for i in from.emitters..to.emitters {
+                if !same_emitter(&self.emitters[i], &before.emitters[i]) {
+                    changed(4, i);
+                }
+            }
+            for i in from.texts..to.texts {
+                if !same_text(&self.texts[i], &before.texts[i]) {
+                    changed(5, i);
+                }
             }
         }
-        for i in 0..self.paths.len() {
-            if !same_path(&self.paths[i], &before.paths[i]) {
-                changed(1, i);
-            }
+        let Some(rects) = Rects::of(at.iter().map(|(_, r)| *r)) else { return Changes { damage: Damage::None, at } };
+        // With glass, drawn whole is blurred whole too: worth it only for
+        // nearly all of it.
+        let most = if self.groups.iter().any(|g| g.live) { 0.95 } else { 0.5 };
+        if rects.area() as f32 > most * w * h {
+            return Changes::WHOLE;
         }
-        for i in 0..self.images.len() {
-            if !same_image(&self.images[i], &before.images[i]) {
-                changed(2, i);
-            }
-        }
-        for i in 0..self.shaders.len() {
-            if !same_shader(&self.shaders[i], &before.shaders[i]) {
-                changed(3, i);
-            }
-        }
-        for i in 0..self.emitters.len() {
-            if !same_emitter(&self.emitters[i], &before.emitters[i]) {
-                changed(4, i);
-            }
-        }
-        for i in 0..self.texts.len() {
-            if !same_text(&self.texts[i], &before.texts[i]) {
-                changed(5, i);
-            }
-        }
-        let Some(rects) = rects else { return Damage::None };
-        if rects.area() as f32 > 0.5 * w * h {
-            return Damage::Whole;
-        }
-        Damage::Within(rects)
+        Changes { damage: Damage::Within(rects), at }
     }
 
     /// Only what can leave paint inside `area` (x, y, width, height), in the
@@ -1358,6 +1499,51 @@ impl DrawList {
         })
     }
 
+    /// What was pushed after `mark` kept within the rounded rectangle `c`
+    /// (x0, y0, x1, y1) of corners `radius` by rounding the one image that
+    /// reaches them, which covers it all (a window's picture): no texture
+    /// between. False, and nothing done, when anything else reaches a
+    /// corner.
+    pub fn round_off(&mut self, mark: Layer, c: [f32; 4], radius: f32) -> bool {
+        let at_a_corner = |b: &[f32; 4]| {
+            let (left, right, top, bottom) = (b[0] < c[0] + radius, b[2] > c[2] - radius, b[1] < c[1] + radius, b[3] > c[3] - radius);
+            b[0] < b[2] && b[1] < b[3] && (left || right) && (top || bottom)
+        };
+        let from = [mark.rects, mark.paths, mark.images, mark.shaders, mark.emitters, mark.texts];
+        if (0..6).filter(|k| *k != 2).any(|k| self.paint[k][from[k]..].iter().any(at_a_corner)) {
+            return false;
+        }
+        let mut reach = (mark.images..self.images.len()).filter(|i| {
+            let image = &self.images[*i];
+            let [x, y] = image.origin;
+            at_a_corner(&bounds(image.origin, image.size, image.clip, false)) || image.transform != Rect::IDENTITY && at_a_corner(&self.paint[2][*i]) || !(x.is_finite() && y.is_finite())
+        });
+        let (Some(i), None) = (reach.next(), reach.next()) else { return false };
+        let image = &self.images[i];
+        if image.transform != Rect::IDENTITY || image.radius != 0.0 || image.mask.is_some() || !matches!(image.blend, 0 | Image::OPAQUE) {
+            return false;
+        }
+        // Cut to the rectangle by whole pixels, so its own stay on the
+        // surface's: a picture that covers it, to a pixel.
+        let (mut origin, mut size, mut uv) = (image.origin, image.size, image.uv);
+        for a in 0..2 {
+            let (lo, hi) = ((c[a] - origin[a]).round().max(0.0), (c[a + 2] - origin[a]).round().min(size[a]));
+            if hi <= lo || (origin[a] + lo - c[a]).abs() > 1.0 || (origin[a] + hi - c[a + 2]).abs() > 1.0 {
+                return false;
+            }
+            if (lo, hi) != (0.0, size[a]) {
+                let (u0, u1, all) = (uv[a], uv[a + 2], size[a]);
+                (uv[a], uv[a + 2]) = (u0 + lo / all * (u1 - u0), u0 + hi / all * (u1 - u0));
+                origin[a] += lo;
+                size[a] = hi - lo;
+            }
+        }
+        let image = &mut self.images[i];
+        (image.origin, image.size, image.uv, image.radius) = (origin, size, uv, radius);
+        self.paint[2][i] = bounds([origin[0] - 1.0, origin[1] - 1.0], [size[0] + 2.0, size[1] + 2.0], image.clip, false);
+        true
+    }
+
     /// What was pushed after `mark`, taken out as a list of its own in the
     /// same order; this one is left as it was at the mark, its layer
     /// ended. The groups stay here: they are drawn before everything.
@@ -1435,6 +1621,7 @@ enum Message {
     Destroy { id: SurfaceId, done: Option<std::sync::mpsc::Sender<()>> },
     Bring { buffer: u64, what: external::External, reply: mpsc::Sender<Result<(), String>> },
     Name { key: u64, buffer: u64, before: Option<u64> },
+    Changed { key: u64, change: Change },
     DropBuffer(u64),
     WhenDone(Box<dyn FnOnce() + Send>),
     DrawInto { buffer: external::Dmabuf, list: Box<DrawList>, reply: mpsc::Sender<Result<std::time::Duration, String>> },
@@ -1552,6 +1739,7 @@ impl Renderer {
                         Message::Bring { buffer, what, reply } => {
                             let _ = reply.send(gpu.bring(buffer, what));
                         }
+                        Message::Changed { key, change } => gpu.changed(key, change),
                         Message::Name { key, buffer, before } => {
                             gpu.name(key, buffer, before);
                         }
@@ -1661,6 +1849,15 @@ impl Renderer {
     /// Images of `key` show `buffer` from now on, and `before` nothing.
     pub fn name(&self, key: u64, buffer: u64, before: Option<u64>) {
         let _ = self.tx.send(Message::Name { key, buffer, before });
+    }
+
+    /// The picture of `key`, `size` pixels, differs from the one of `before`
+    /// (as large, decoded the same) only inside `rects`, in its own pixels:
+    /// a frame that shows it where the last showed that one is drawn again
+    /// there alone. Told before the frame; untold, the whole picture is.
+    pub fn changed(&self, key: u64, before: u64, size: [u32; 2], rects: &[[u32; 4]]) {
+        let change = Change { before, size, rects: Rects::of(rects.iter().copied()) };
+        let _ = self.tx.send(Message::Changed { key, change });
     }
 
     pub fn drop_buffer(&self, buffer: u64) {
