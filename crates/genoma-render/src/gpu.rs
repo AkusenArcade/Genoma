@@ -484,15 +484,7 @@ impl Gpu {
         }
         // Every other drawing is an SDR one's.
         self.canvas_now = Encoding::Sdr.canvas_params();
-        let semaphore = if fenced { self.signal_semaphore() } else { None };
-        self.submit(encoder);
-        let fence = match semaphore {
-            Some(sem) => self.export_fence(sem),
-            None => {
-                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                None
-            }
-        };
+        let fence = self.submit_kept(encoder, fenced);
         // As a surface's frame: without it, every group drawn into a buffer
         // stayed, and a blur whose key changes at every frame filled the
         // GPU in a minute (Stroma headless, 2026-12-01: 16 GB, and the
@@ -501,6 +493,57 @@ impl Gpu {
         keep.insert(turned_key(id));
         self.let_go(id, keep);
         Ok(fence)
+    }
+
+    /// `encoder` submitted: with `fenced`, a sync_file of its end at once
+    /// (none if one cannot be had, the GPU then waited for); else waited for.
+    fn submit_kept(&mut self, encoder: wgpu::CommandEncoder, fenced: bool) -> Option<std::os::fd::OwnedFd> {
+        let semaphore = if fenced { self.signal_semaphore() } else { None };
+        self.submit(encoder);
+        match semaphore {
+            Some(sem) => self.export_fence(sem),
+            None => {
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                None
+            }
+        }
+    }
+
+    /// What `list` shows put into the target kept under `key` from a frame
+    /// already drawn, by the first of the owners `from` whose last one is
+    /// of that size and not in HDR; `list` drawn when there is none. Fenced
+    /// as `draw_kept_fenced` is, or waited for. True when it was copied.
+    ///
+    /// The frame copied is the owner's canvas: upright, whole and before
+    /// its encoding, so a screen turned, zoomed, recoloured or with an ICC
+    /// profile is read as sRGB and as it was composed; `list`'s own part,
+    /// and what is above it, are put over it here.
+    pub(crate) fn copy_kept(&mut self, key: u64, from: &[u32], list: &DrawList, fenced: bool) -> Result<(Option<std::os::fd::OwnedFd>, bool), String> {
+        let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
+        let fenced = fenced && self.sync_fd.is_some();
+        let target = [texture.width(), texture.height()];
+        let upright = crate::upright(list.turn, target);
+        let drawn = from.iter().map(|o| owned(*o)).filter(|o| *o != id && !matches!(self.encodings.get(o), Some(Encoding::Pq { .. }))).find_map(|o| self.into_canvas.get(&o).filter(|c| c.0 == upright).cloned());
+        let Some((_, format, canvas, view)) = drawn else {
+            return self.record_into_texture(&texture, id, list, fenced).map(|f| (f, false));
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if list.is_straight() && format == texture.format() {
+            encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width: target[0], height: target[1], depth_or_array_layers: 1 });
+        } else {
+            let cache = &self.text.get_or_insert_with(|| Text::new(&self.device)).cache;
+            let mut viewport = glyphon::Viewport::new(&self.device, cache);
+            viewport.update(&self.queue, glyphon::Resolution { width: target[0], height: target[1] });
+            let out = texture.create_view(&Default::default());
+            self.draw_turned(&mut encoder, &view, upright, id, list, &out, target, texture.format(), &mut viewport);
+        }
+        let fence = self.submit_kept(encoder, fenced);
+        // Nothing of its own to draw with: what it had, from frames drawn
+        // before, goes, and the canvas it read is not held.
+        self.into_canvas.remove(&id);
+        self.chains.remove(&id);
+        self.let_go(id, list.above.iter().map(|i| i.key).collect());
+        Ok((fence, true))
     }
 
     /// A binary semaphore that can be exported as a sync_file, signalled by

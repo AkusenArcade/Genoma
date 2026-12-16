@@ -1365,6 +1365,10 @@ unsafe impl Send for Raw {}
 /// one replaced never calls it.
 pub type Commit = Box<dyn FnOnce(bool) + Send>;
 
+/// What [`Renderer::copy_kept`] calls: the frame's sync_file, if it has
+/// one, and whether it was copied rather than drawn.
+type Copied = Box<dyn FnOnce(Result<(Option<std::os::fd::OwnedFd>, bool), String>) + Send>;
+
 enum Message {
     Create { id: SurfaceId, display: Raw, surface: Raw },
     Offscreen(SurfaceId),
@@ -1384,6 +1388,7 @@ enum Message {
     Trim,
     DrawKept { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<std::time::Duration, String>) + Send> },
     DrawKeptFenced { key: u64, list: Box<DrawList>, done: Box<dyn FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send> },
+    CopyKept { key: u64, from: Vec<u32>, list: Box<DrawList>, fenced: bool, done: Copied },
     Formats(mpsc::Sender<Vec<(u32, u64)>>),
     /// Drawn into a texture of its own and read back: straight RGBA.
     Snapshot { width: u32, height: u32, list: Box<DrawList>, reply: mpsc::Sender<Result<Vec<u8>, String>> },
@@ -1509,6 +1514,7 @@ impl Renderer {
                         Message::Describe { key, colour } => gpu.externals().describe(key, colour),
                         Message::DrawKept { key, list, done } => done(gpu.draw_kept(key, &list)),
                         Message::DrawKeptFenced { key, list, done } => done(gpu.draw_kept_fenced(key, &list)),
+                        Message::CopyKept { key, from, list, fenced, done } => done(gpu.copy_kept(key, &from, &list, fenced)),
                         Message::Formats(reply) => {
                             let _ = reply.send(gpu.formats());
                         }
@@ -1675,6 +1681,18 @@ impl Renderer {
     /// for, as `draw_kept` does).
     pub fn draw_kept_fenced(&self, key: u64, list: DrawList, done: impl FnOnce(Result<Option<std::os::fd::OwnedFd>, String>) + Send + 'static) {
         let _ = self.tx.send(Message::DrawKeptFenced { key, list: Box::new(list), done: Box::new(done) });
+    }
+
+    /// What `list` shows put into the target kept under `key` by copying a
+    /// frame already drawn instead of drawing it again: the last one of the
+    /// first of the owners `from` (`keep_target`) that has one of this size
+    /// and is not in HDR. The caller answers for it being the same picture,
+    /// but for `list`'s part and what is above it, which are its own: a
+    /// screen's cast, copied from the frame the screen was just sent. With
+    /// none to copy `list` is drawn, so it is always whole. `fenced`: as
+    /// `draw_kept_fenced`; else `done` comes once the GPU has finished.
+    pub fn copy_kept(&self, key: u64, from: Vec<u32>, list: DrawList, fenced: bool, done: impl FnOnce(Result<(Option<std::os::fd::OwnedFd>, bool), String>) + Send + 'static) {
+        let _ = self.tx.send(Message::CopyKept { key, from, list: Box::new(list), fenced, done: Box::new(done) });
     }
 
     pub fn destroy_target(&self, id: SurfaceId) {

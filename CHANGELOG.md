@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- genoma-render: `Renderer::copy_kept`, a kept target given a frame already
+  drawn for another owner (a screen's, as it was before its HDR or ICC
+  encoding) instead of drawing it again, for a compositor's screen casts.
+
 ## 0.1.37 — 2026-12-15
 
 ### Added
