@@ -471,7 +471,7 @@ impl Correct {
     }
 
     /// `canvas` written through `profile` into `to`, a buffer of `format`,
-    /// the whole of it.
+    /// the whole of it or, when it holds an older one, only `parts`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn pass(
         &mut self,
@@ -484,6 +484,7 @@ impl Correct {
         canvas: &wgpu::TextureView,
         to: &wgpu::TextureView,
         format: wgpu::TextureFormat,
+        parts: Option<&[[u32; 4]]>,
     ) {
         let (module, layout) = (&self.module, &self.pipeline_layout);
         let pipeline = self.pipelines.entry(format).or_insert_with(|| {
@@ -524,13 +525,20 @@ impl Correct {
                 view: to,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations { load: if parts.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) }, store: wgpu::StoreOp::Store },
             })],
             ..Default::default()
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
+        let Some(parts) = parts else {
+            pass.draw(0..3, 0..1);
+            return;
+        };
+        for &[x, y, w, h] in parts {
+            pass.set_scissor_rect(x, y, w, h);
+            pass.draw(0..3, 0..1);
+        }
     }
 
     /// `owner` gone, or without a profile now: its textures too.

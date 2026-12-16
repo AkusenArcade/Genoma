@@ -8,6 +8,15 @@ changes what a shell sees.
 
 ## Unreleased
 
+### Changed
+
+- genoma-render: a kept target is brought up to date only where its owner's
+  frames changed since it was last written, and so is its HDR or ICC
+  encoding, which went over the whole screen at every frame. It is written
+  whole after `keep_target`, after a change of encoding, and while the frame
+  is turned, zoomed or recoloured. A caller that writes into such a buffer
+  itself keeps it anew (`keep_target`) for the next frame to be whole.
+
 ### Fixed
 
 - genoma-render: what changes on something tilted, turned or scaled by an

@@ -65,7 +65,7 @@ pub(crate) struct Gpu {
     into_canvas: HashMap<SurfaceId, IntoCanvas>,
     /// Buffers of somebody else's drawn into again and again (`keep_target`),
     /// and whose they are: a screen's few buffers are one owner's.
-    kept_targets: HashMap<u64, (wgpu::Texture, SurfaceId)>,
+    kept_targets: HashMap<u64, KeptTarget>,
     /// How each owner's buffers are encoded (`Renderer::encode`): absent,
     /// as drawn.
     encodings: HashMap<SurfaceId, Encoding>,
@@ -366,14 +366,14 @@ impl Gpu {
     /// few buffers, imported once instead of at every frame.
     pub(crate) fn keep_target(&mut self, key: u64, b: external::Dmabuf, owner: u32) -> Result<(), String> {
         let texture = external::import(&self.device, b, true)?;
-        self.kept_targets.insert(key, (texture, owned(owner)));
+        self.kept_targets.insert(key, KeptTarget { texture, owner: owned(owner), behind: Damage::Whole });
         Ok(())
     }
 
     /// Its owner's last buffer gone: what the owner drew with goes too.
     pub(crate) fn forget_target(&mut self, key: u64) {
-        let Some((_, id)) = self.kept_targets.remove(&key) else { return };
-        if !self.kept_targets.values().any(|(_, o)| *o == id) {
+        let Some(KeptTarget { owner: id, .. }) = self.kept_targets.remove(&key) else { return };
+        if !self.kept_targets.values().any(|t| t.owner == id) {
             self.into_canvas.remove(&id);
             self.turned_canvas.remove(&id);
             self.between.remove(&id);
@@ -411,8 +411,10 @@ impl Gpu {
     /// `list` drawn into the target kept under `key`, and waited for here,
     /// on the render thread.
     pub(crate) fn draw_kept(&mut self, key: u64, list: DrawList) -> Result<std::time::Duration, String> {
-        let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
-        self.draw_into_texture(&texture, id, list)
+        let (texture, id) = self.kept_target(key)?;
+        let from = std::time::Instant::now();
+        self.record_into_texture(&texture, id, list, false, Some(key))?;
+        Ok(from.elapsed())
     }
 
     /// `list` drawn into the target kept under `key`, not waited for: a
@@ -420,17 +422,35 @@ impl Gpu {
     /// wait on itself. Without VK_KHR_external_semaphore_fd, waited for
     /// here, and none.
     pub(crate) fn draw_kept_fenced(&mut self, key: u64, list: DrawList) -> Result<Option<std::os::fd::OwnedFd>, String> {
-        let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
-        if self.sync_fd.is_none() {
-            self.draw_into_texture(&texture, id, list)?;
-            return Ok(None);
+        let (texture, id) = self.kept_target(key)?;
+        let fenced = self.sync_fd.is_some();
+        self.record_into_texture(&texture, id, list, fenced, Some(key))
+    }
+
+    fn kept_target(&self, key: u64) -> Result<(wgpu::Texture, SurfaceId), String> {
+        self.kept_targets.get(&key).map(|t| (t.texture.clone(), t.owner)).ok_or_else(|| format!("no target kept as {key:#x}"))
+    }
+
+    /// `owner`'s canvas changed by `damage`: each of its buffers is further
+    /// behind it by as much. The one kept under `key` is the next written:
+    /// how far behind it is now, up to date from here on, or still to be
+    /// written whole when what it gets is not the canvas as it is (`straight`).
+    fn catch_up(&mut self, owner: SurfaceId, key: Option<u64>, damage: Damage, straight: bool) -> Damage {
+        for t in self.kept_targets.values_mut().filter(|t| t.owner == owner) {
+            t.behind = t.behind.and(damage);
         }
-        self.record_into_texture(&texture, id, list, true)
+        let Some(t) = key.and_then(|k| self.kept_targets.get_mut(&k)).filter(|t| t.owner == owner) else { return Damage::Whole };
+        if straight {
+            std::mem::replace(&mut t.behind, Damage::None)
+        } else {
+            t.behind = Damage::Whole;
+            Damage::Whole
+        }
     }
 
     fn draw_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: DrawList) -> Result<std::time::Duration, String> {
         let from = std::time::Instant::now();
-        self.record_into_texture(texture, id, list, false)?;
+        self.record_into_texture(texture, id, list, false, None)?;
         Ok(from.elapsed())
     }
 
@@ -441,10 +461,12 @@ impl Gpu {
     /// another's no longer let go of what the other shows (redrawn at every
     /// frame) nor made the chain again at the other's size.
     /// The canvas keeps the owner's last frame: only what changed since is
-    /// drawn again, as a surface's is (`draw_inner`), and the whole goes to
-    /// the buffer, which held an older one. A screen at rest but for one
-    /// small thing moving drew all its glass at every refresh (2026-12-16).
-    fn record_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: DrawList, fenced: bool) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    /// drawn again, as a surface's is (`draw_inner`). A screen at rest but
+    /// for one small thing moving drew all its glass at every refresh
+    /// (2026-12-16). The buffer, when it is the one kept under `key`, holds
+    /// an older frame: what changed since that one is put in it, encoded
+    /// for an HDR screen or one with a profile; else the whole.
+    fn record_into_texture(&mut self, texture: &wgpu::Texture, id: SurfaceId, list: DrawList, fenced: bool, key: Option<u64>) -> Result<Option<std::os::fd::OwnedFd>, String> {
         let target = [texture.width(), texture.height()];
         // Composed upright: drawn so in the canvas, turned onto the buffer.
         let [width, height] = crate::upright(list.turn, target);
@@ -487,7 +509,15 @@ impl Gpu {
         let (damage, frosts) = self.plan_frosts(id, format, [width, height], &list, damage);
         log::trace!("surface {id}: damage {damage:?}");
         self.render_damage(&mut encoder, &view, format, id, [width, height], &list, &mut viewport, damage, &canvas, &frosts);
-        if encoding.canvas().is_some() {
+        let behind = self.catch_up(id, key, damage, list.is_straight());
+        let parts = match &behind {
+            Damage::Whole => None,
+            Damage::Within(rects) => Some(rects.as_slice()),
+            Damage::None => Some(&[][..]),
+        };
+        if parts.is_some_and(|p| p.is_empty()) {
+            // The frame it holds already.
+        } else if encoding.canvas().is_some() {
             let from = if list.is_straight() {
                 view
             } else {
@@ -514,15 +544,18 @@ impl Gpu {
                 Encoding::Sdr => {}
                 Encoding::Pq { sdr_white, srgb } => {
                     let encode = self.encode.get_or_insert_with(|| encode::Encode::new(&self.device));
-                    encode.pass(&self.device, &self.queue, &mut encoder, id, (*sdr_white, *srgb), &from, &out, texture.format());
+                    encode.pass(&self.device, &self.queue, &mut encoder, id, (*sdr_white, *srgb), &from, &out, texture.format(), parts);
                 }
                 Encoding::Profile { profile, srgb } => {
                     let correct = self.correct.get_or_insert_with(|| icc::Correct::new(&self.device));
-                    correct.pass(&self.device, &self.queue, &mut encoder, id, profile, *srgb, &from, &out, texture.format());
+                    correct.pass(&self.device, &self.queue, &mut encoder, id, profile, *srgb, &from, &out, texture.format(), parts);
                 }
             }
         } else if list.is_straight() {
-            encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+            for &[x, y, width, height] in parts.unwrap_or(&[[0, 0, width, height]]) {
+                let at = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All };
+                encoder.copy_texture_to_texture(at(&canvas), at(texture), wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+            }
         } else {
             let out = texture.create_view(&Default::default());
             self.draw_turned(&mut encoder, &view, [width, height], id, &list, &out, target, format, &mut viewport);
@@ -570,14 +603,18 @@ impl Gpu {
     /// profile is read as sRGB and as it was composed; `list`'s own part,
     /// and what is above it, are put over it here.
     pub(crate) fn copy_kept(&mut self, key: u64, from: &[u32], list: DrawList, fenced: bool) -> Result<(Option<std::os::fd::OwnedFd>, bool), String> {
-        let (texture, id) = self.kept_targets.get(&key).cloned().ok_or_else(|| format!("no target kept as {key:#x}"))?;
+        let (texture, id) = self.kept_target(key)?;
         let fenced = fenced && self.sync_fd.is_some();
         let target = [texture.width(), texture.height()];
         let upright = crate::upright(list.turn, target);
         let drawn = from.iter().map(|o| owned(*o)).filter(|o| *o != id && !matches!(self.encodings.get(o), Some(Encoding::Pq { .. }))).find_map(|o| self.into_canvas.get(&o).filter(|c| c.size == upright).map(|c| (c.format, c.texture.clone(), c.view.clone())));
         let Some((format, canvas, view)) = drawn else {
-            return self.record_into_texture(&texture, id, list, fenced).map(|f| (f, false));
+            return self.record_into_texture(&texture, id, list, fenced, Some(key)).map(|f| (f, false));
         };
+        // Another owner's frame: nothing of its own canvas.
+        if let Some(t) = self.kept_targets.get_mut(&key) {
+            t.behind = Damage::Whole;
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if list.is_straight() && format == texture.format() {
             encoder.copy_texture_to_texture(canvas.as_image_copy(), texture.as_image_copy(), wgpu::Extent3d { width: target[0], height: target[1], depth_or_array_layers: 1 });
@@ -1094,7 +1131,7 @@ impl Gpu {
             view_formats: &[],
         });
         self.set_encoding(OWNER, encoding);
-        let drawn = self.record_into_texture(&texture, id, list.clone(), false);
+        let drawn = self.record_into_texture(&texture, id, list.clone(), false, None);
         self.set_encoding(OWNER, Encoding::Sdr);
         self.into_canvas.remove(&id);
         self.chains.remove(&id);
@@ -1688,6 +1725,15 @@ struct Canvas {
     valid: bool,
 }
 
+/// A buffer of somebody else's kept as a target (`Renderer::keep_target`).
+struct KeptTarget {
+    texture: wgpu::Texture,
+    owner: SurfaceId,
+    /// What its owner's canvas changed since it was last written: a screen's
+    /// buffers take turns, each two or three frames old when it comes back.
+    behind: Damage,
+}
+
 /// An owner's canvas (`keep_target`): its last frame, upright and before its
 /// encoding, with the list it was drawn from, what the next is compared
 /// with. Without one the next is drawn whole.
@@ -1773,13 +1819,17 @@ mod tests {
 
     /// A screen's buffer, as `keep_target` would have imported it.
     fn buffer(gpu: &Gpu) -> wgpu::Texture {
+        buffer_of(gpu, wgpu::TextureFormat::Bgra8Unorm)
+    }
+
+    fn buffer_of(gpu: &Gpu, format: wgpu::TextureFormat) -> wgpu::Texture {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("a screen's buffer"),
             size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8Unorm,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
@@ -1880,12 +1930,12 @@ mod tests {
                 _ => {}
             }
             let to = buffers[n % 2].clone();
-            gpu.record_into_texture(&to, parts, list.clone(), false).expect("drawn");
+            gpu.record_into_texture(&to, parts, list.clone(), false, None).expect("drawn");
             let shown = read(&mut gpu, &to);
             if let Some(c) = gpu.into_canvas.get_mut(&whole) {
                 c.last = None;
             }
-            gpu.record_into_texture(&reference, whole, list, false).expect("drawn");
+            gpu.record_into_texture(&reference, whole, list, false, None).expect("drawn");
             let wanted = read(&mut gpu, &reference);
             let off = shown.chunks_exact(4).zip(wanted.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, b))| (i as u32 % W, i as u32 / W, a.to_vec(), b.to_vec())).collect::<Vec<_>>();
             assert!(off.is_empty(), "frame {n}: {} pixels are not the whole frame's, the first {:?}", off.len(), off[0]);
@@ -1901,6 +1951,104 @@ mod tests {
             gpu.name(b, b, None);
         }
         Some(gpu)
+    }
+
+    /// A screen's three buffers, each written only where its owner's canvas
+    /// changed since it last was, are bit for bit the whole frame: as drawn,
+    /// in HDR and through a profile, whichever buffer comes next, with the
+    /// screen turned or recoloured, its white or its encoding changed, a
+    /// buffer made anew and one given another owner's frame in between.
+    #[test]
+    fn a_buffer_brought_up_to_date_is_the_whole_frame() {
+        let Some(mut gpu) = with_pictures() else { return };
+        let mut wide = moxcms::ColorProfile::new_display_p3();
+        let curve = || Some(moxcms::ToneReprCurve::Parametric(vec![2.3]));
+        (wide.red_trc, wide.green_trc, wide.blue_trc, wide.cicp) = (curve(), curve(), curve(), None);
+        let profile = std::sync::Arc::new(crate::Profile::read(&wide.encode().unwrap()).unwrap());
+        let hdr = |sdr_white| Encoding::Pq { sdr_white, srgb: false };
+        let icc = |srgb| Encoding::Profile { profile: profile.clone(), srgb };
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut pick = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as u32 % n
+        };
+        const FRAMES: usize = 240;
+        // The screen, the reference drawn whole, and what is copied from.
+        let (screen, reference, other) = (1, 2, 3);
+        for (name, format, encodings) in [
+            ("as drawn", wgpu::TextureFormat::Bgra8Unorm, [Encoding::Sdr, Encoding::Sdr]),
+            ("in HDR", wgpu::TextureFormat::Rgb10a2Unorm, [hdr(203.0), hdr(400.0)]),
+            ("with a profile", wgpu::TextureFormat::Bgra8Unorm, [icc(false), icc(true)]),
+            ("in and out of HDR", wgpu::TextureFormat::Rgb10a2Unorm, [Encoding::Sdr, hdr(203.0)]),
+        ] {
+            let keep = |gpu: &mut Gpu, key: u64| {
+                let texture = buffer_of(gpu, format);
+                gpu.kept_targets.insert(key, KeptTarget { texture, owner: owned(screen), behind: Damage::Whole });
+            };
+            for key in 0..3 {
+                keep(&mut gpu, key);
+            }
+            let (whole, from) = (buffer_of(&gpu, format), buffer_of(&gpu, format));
+            let mut now = 0;
+            for owner in [screen, reference] {
+                gpu.set_encoding(owner, encodings[now].clone());
+            }
+            let (mut turned, mut in_part, mut still, mut t) = (0, 0, 0, 0.0);
+            for n in 0..FRAMES {
+                // In turn, as a screen's; now and then one comes sooner.
+                let key = if pick(6) == 0 { u64::from(pick(3)) } else { n as u64 % 3 };
+                match pick(40) {
+                    0 => {
+                        now = 1 - now;
+                        for owner in [screen, reference] {
+                            gpu.set_encoding(owner, encodings[now].clone());
+                        }
+                    }
+                    1 => keep(&mut gpu, key),
+                    2 => turned = 4,
+                    3 => gpu.name(2, u64::from(2 + pick(2)), None),
+                    4 => {
+                        gpu.record_into_texture(&from, owned(other), desktop(3, 50.0), false, None).expect("drawn");
+                        let (_, copied) = gpu.copy_kept(key, &[other], desktop(3, 50.0), false).expect("copied");
+                        assert!(copied, "{name}: a frame of another's to copy");
+                    }
+                    _ => {}
+                }
+                // At rest for a while now and then: nothing changes.
+                if n % 40 < 32 {
+                    t = pick(30) as f32;
+                }
+                let mut list = desktop(3, t);
+                match turned {
+                    3.. => list.turn = 2,
+                    1..3 => list.recolour = Some(crate::Recolour { matrix: [[0.3, 0.6, 0.1]; 3], inverted: true }),
+                    _ => {}
+                }
+                turned = i32::max(turned - 1, 0);
+                let texture = gpu.kept_targets[&key].texture.clone();
+                gpu.record_into_texture(&texture, owned(screen), list.clone(), false, Some(key)).expect("drawn");
+                for k in 0..3 {
+                    match gpu.kept_targets[&k].behind {
+                        Damage::Within(r) if k != key && r.area() < u64::from(W * H) => in_part += 1,
+                        Damage::None if k != key => still += 1,
+                        _ => {}
+                    }
+                }
+                if let Some(c) = gpu.into_canvas.get_mut(&owned(reference)) {
+                    c.last = None;
+                }
+                gpu.record_into_texture(&whole, owned(reference), list, false, None).expect("drawn");
+                let (shown, wanted) = (read(&mut gpu, &texture), read(&mut gpu, &whole));
+                let off = shown.chunks_exact(4).zip(wanted.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, b))| (i as u32 % W, i as u32 / W, a.to_vec(), b.to_vec())).collect::<Vec<_>>();
+                assert!(off.is_empty(), "{name}, frame {n}, buffer {key}: {} pixels are not the whole frame's, the first {:?}", off.len(), off[0]);
+            }
+            assert!(in_part > FRAMES / 2 && still > 10, "{name}: {in_part} buffers behind in part, {still} up to date");
+            for key in 0..3 {
+                gpu.forget_target(key);
+            }
+        }
     }
 
     /// A clip is measured before the item's matrix: what moves behind the
@@ -1920,8 +2068,8 @@ mod tests {
             list.push_image(picture(1, [0.0, 0.0], [W as f32, H as f32]));
             list.split();
             list.push_image(crate::Image { clip: [40.0, 40.0, 140.0, 120.0], transform, ..picture(2, [30.0 + 12.0 * n as f32, 50.0], [40.0, 30.0]) });
-            gpu.record_into_texture(&to, owned(1), list.clone(), false).expect("drawn");
-            gpu.record_into_texture(&reference, owned(10 + n), list, false).expect("drawn");
+            gpu.record_into_texture(&to, owned(1), list.clone(), false, None).expect("drawn");
+            gpu.record_into_texture(&reference, owned(10 + n), list, false, None).expect("drawn");
             let off = read(&mut gpu, &to).chunks_exact(4).zip(read(&mut gpu, &reference).chunks_exact(4)).filter(|(a, b)| a != b).count();
             assert_eq!(off, 0, "frame {n}");
         }
@@ -1946,7 +2094,7 @@ mod tests {
                 list.groups.push(crate::Group { key, list: DrawList::default(), bounds: [x0, y0, x1, y1], sigma, passes: Vec::new(), live: true });
                 list.push_image(picture(key, [x0, y0], [x1 - x0, y1 - y0]));
             }
-            gpu.record_into_texture(&shown, owned(owner), list, false).expect("drawn");
+            gpu.record_into_texture(&shown, owned(owner), list, false, None).expect("drawn");
             read(gpu, &shown)
         };
         let both = frame(&mut gpu, 1, &[0, 1]);
@@ -2051,11 +2199,11 @@ mod tests {
                     in_part += 1;
                 }
             }
-            gpu.record_into_texture(&to, parts, list.clone(), false).expect("drawn");
+            gpu.record_into_texture(&to, parts, list.clone(), false, None).expect("drawn");
             if let Some(c) = gpu.into_canvas.get_mut(&whole) {
                 c.last = None;
             }
-            gpu.record_into_texture(&reference, whole, list, false).expect("drawn");
+            gpu.record_into_texture(&reference, whole, list, false, None).expect("drawn");
             let (shown, wanted) = (read(&mut gpu, &to), read(&mut gpu, &reference));
             let off = shown.chunks_exact(4).zip(wanted.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, b))| (i as u32 % W, i as u32 / W, a.to_vec(), b.to_vec())).collect::<Vec<_>>();
             assert!(off.is_empty(), "frame {n}: {} pixels are not the whole frame's, the first {:?}", off.len(), off[0]);

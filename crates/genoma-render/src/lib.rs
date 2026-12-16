@@ -321,6 +321,22 @@ pub enum Damage {
     Whole,
 }
 
+impl Damage {
+    /// What either changed.
+    pub(crate) fn and(self, other: Damage) -> Damage {
+        match (self, other) {
+            (Damage::None, d) | (d, Damage::None) => d,
+            (Damage::Within(mut a), Damage::Within(b)) => {
+                for r in b.as_slice() {
+                    a.add(*r);
+                }
+                Damage::Within(a)
+            }
+            _ => Damage::Whole,
+        }
+    }
+}
+
 /// A few rectangles, whole physical pixels (x, y, width, height): changes
 /// far apart stay apart, so two corners moving are not the whole surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1669,7 +1685,9 @@ impl Renderer {
     /// under `key`, imported once: `draw_kept` draws into it. `owner` says
     /// whose it is (a screen, a cast; below 2^24): the buffers of one owner
     /// share what it draws with (blur, frosts, groups' sheets, a canvas),
-    /// two owners never do.
+    /// two owners never do. Between two frames it is the renderer's alone to
+    /// write: the next one changes only what is older in it. Written by
+    /// somebody else, it is kept anew.
     pub fn keep_target(&self, key: u64, buffer: external::Dmabuf, owner: u32) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         let _ = self.tx.send(Message::KeepTarget { key, buffer, owner, reply });
