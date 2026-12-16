@@ -6,6 +6,23 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Fixed
+
+- genoma-render: what changes on something tilted, turned or scaled by an
+  `affine` is drawn again where it lands. Its clip was measured before its
+  matrix, so a partial redraw could leave the old picture there.
+- genoma-render: two frosted glasses of different blurs drawn in one frame
+  keep their own: one of them could be read with the other's.
+- A spring on a shader held under 30 frames a second by `fps` keeps its
+  pace: it ran as many times slower as frames were missing.
+- A picture read by several at once (a wallpaper, by its screens and its
+  blurred copy) is always let go once read: now and then it stayed in memory
+  whole, as decoded.
+- `paints` on a simulation is ignored: with no window open it was not drawn,
+  and so not stepped.
+
 ## 0.1.39 — 2026-12-16
 
 ### Changed
