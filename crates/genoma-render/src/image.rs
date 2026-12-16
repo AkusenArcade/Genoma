@@ -256,8 +256,10 @@ pub(crate) struct Pipeline {
     adopted: HashMap<u64, SurfaceId>,
     quads: wgpu::Buffer,
     capacity: usize,
-    /// Each quad's texture, its mask's, and its blend.
-    draws: Vec<(u64, Option<u64>, u8)>,
+    /// Each quad's texture, its mask's, and its blend, one an image of the
+    /// list in its order: a layer names its images by their place. None
+    /// where the picture is not held: nothing is drawn there.
+    draws: Vec<Option<(u64, Option<u64>, u8)>>,
     last_globals: [f32; 4],
     last_quads: Vec<u8>,
 }
@@ -592,6 +594,11 @@ impl Pipeline {
             // again, as the key is no longer resident.
             if !self.ensure(device, queue, image.key, &image.pixels, image.width, image.height) {
                 log::debug!("image {:#x} not held and sent without pixels: not drawn", image.key);
+                // Its place kept: without it every image after it was drawn
+                // a layer early, a window under its own ground where the
+                // scratchpad's lens read it (Akusen, 2026-12-16).
+                quads.push(bytemuck::Zeroable::zeroed());
+                self.draws.push(None);
                 continue;
             }
             for key in std::iter::once(image.key).chain(image.mask.map(|m| m.key)) {
@@ -614,7 +621,7 @@ impl Pipeline {
                 mask_uv: image.mask.and_then(|m| m.uv).unwrap_or(image.uv),
                 mask_full: [image.mask.map_or(1.0, |m| m.full_at), image.filter[3]],
             });
-            self.draws.push((image.key, image.mask.map(|m| m.key), image.blend));
+            self.draws.push(Some((image.key, image.mask.map(|m| m.key), image.blend)));
         }
         let globals = [viewport[0], viewport[1], canvas[0], canvas[1]];
         if globals != self.last_globals {
@@ -636,7 +643,8 @@ impl Pipeline {
         let mut current = u8::MAX;
         pass.set_bind_group(0, &self.globals_group, &[]);
         pass.set_vertex_buffer(0, self.quads.slice(..));
-        for (i, (key, mask, blend)) in self.draws.iter().enumerate() {
+        for (i, drawn) in self.draws.iter().enumerate() {
+            let Some((key, mask, blend)) = drawn else { continue };
             if !only.contains(&i) {
                 continue;
             }

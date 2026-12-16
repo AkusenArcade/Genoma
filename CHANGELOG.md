@@ -27,6 +27,8 @@ changes what a shell sees.
 
 - A shader held to a rate (`fps`) keeps to it while its `clock_rate` or its
   `opacity` is on its way: either was a frame at every refresh.
+- A picture the renderer does not hold no longer moves those after it a layer
+  early: what came after it could be drawn under its own ground.
 
 ## 0.1.37 — 2026-12-15
 
