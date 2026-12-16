@@ -27,6 +27,7 @@ pub mod external;
 mod gpu;
 mod encode;
 mod formats;
+mod frost;
 mod icc;
 mod image;
 pub mod path;

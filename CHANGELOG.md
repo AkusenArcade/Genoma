@@ -6,6 +6,20 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Changed
+
+- genoma-render: a change under frosted glass draws again what the blur
+  reaches around it, not the glass's whole area and every glass that met it.
+  A compositor with see-through windows over something that moves is the one
+  that gains most.
+
+### Fixed
+
+- genoma-render: glasses that overlap keep a frost each. They shared one, and
+  a glass read past its own area what another had left there.
+
 ## 0.1.38 — 2026-12-16
 
 ### Added

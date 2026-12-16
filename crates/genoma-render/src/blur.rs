@@ -4,6 +4,7 @@
 //! the whole and costs a fraction.
 
 use crate::formats::ByFormat;
+use crate::frost::{Area, Frost};
 pub(crate) const SOURCE: &str = r#"
 struct Params {
     // One texel of the source, 0…1 units.
@@ -12,32 +13,24 @@ struct Params {
     direction: vec2<f32>,
     sigma: f32,
     taps: f32,
-    _pad: vec2<f32>,
-    // Where the pass reads in the source, 0…1 units: x, y, width, height of
-    // what the target's viewport covers.
-    region: vec4<f32>,
+    // Texels of the source under one of the target.
+    scale: vec2<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> params: Params;
 
-struct Out {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> Out {
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    var out: Out;
-    out.position = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-    out.uv = vec2<f32>(p.x, 1.0 - p.y);
-    return out;
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
+// Where to read comes from the pixel alone, never from the region it is
+// drawn in: a part made again is, bit for bit, what the whole would be.
 @fragment
-fn fs(in: Out) -> @location(0) vec4<f32> {
-    let uv = params.region.xy + in.uv * params.region.zw;
+fn fs(@builtin(position) at_pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = at_pixel.xy * params.scale * params.texel;
     if (params.taps < 0.5) {
         return textureSample(source, smp, uv);
     }
@@ -63,17 +56,27 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
 /// halved instead.
 const MOST: f32 = 4.0;
 
-/// A pass's parameters: 12 floats, and where the next one starts in the
+/// A pass's parameters: 8 floats, and where the next one starts in the
 /// shared buffer (dynamic offsets go by 256).
-const PARAMS: u64 = 48;
+const PARAMS: u64 = 32;
 const STRIDE: u64 = 256;
 /// Halvings a frost may take: σ up to 64 physical pixels, more than any
 /// glass asks for.
 const LEVELS: usize = 4;
 
-fn params(source: [u32; 2], direction: [f32; 2], sigma: f32, region: [f32; 4]) -> [f32; 12] {
-    let taps = if direction == [0.0, 0.0] { 0.0 } else { (sigma * 3.0).ceil().max(1.0) };
-    [1.0 / source[0] as f32, 1.0 / source[1] as f32, direction[0], direction[1], sigma, taps, 0.0, 0.0, region[0], region[1], region[2], region[3]]
+/// How many texels to each side a pass of `sigma` weighs.
+fn taps(sigma: f32) -> f32 {
+    (sigma * 3.0).ceil().max(1.0)
+}
+
+/// How far a blur of `sigma` reads, in its own texels: its taps go by pairs.
+pub(crate) fn reach(sigma: f32) -> u32 {
+    taps(sigma) as u32 + 1
+}
+
+fn params(source: [u32; 2], direction: [f32; 2], sigma: f32, scale: [f32; 2]) -> [f32; 8] {
+    let taps = if direction == [0.0, 0.0] { 0.0 } else { taps(sigma) };
+    [1.0 / source[0] as f32, 1.0 / source[1] as f32, direction[0], direction[1], sigma, taps, scale[0], scale[1]]
 }
 
 /// How many halvings a blur of `sigma` takes, and its sigma after them.
@@ -86,25 +89,23 @@ pub(crate) fn levels(sigma: f32) -> (usize, f32) {
     (n, s)
 }
 
-/// A glass to frost: its area on the surface (x0, y0, x1, y1, physical
-/// pixels, whole) and its blur.
-#[derive(Clone, Copy)]
-pub(crate) struct Glass {
-    pub area: [u32; 4],
-    pub sigma: f32,
-}
-
 /// The frosted glass of one surface: textures at the surface's size halved,
 /// and the frosts per number of halvings, shared by every glass on it and
 /// written region by region, so a frame makes none, whatever the glasses do.
-/// What a glass shows is `out[level]` where its area is.
+/// What a glass shows is `out[level][slot]` where its area is.
 pub(crate) struct Chain {
     pub size: [u32; 2],
     /// The format its sheets are in: the surface's.
     pub format: wgpu::TextureFormat,
     halves: Vec<Sheet>,
     across: Vec<Option<Sheet>>,
-    pub out: Vec<Option<Sheet>>,
+    /// Per number of halvings, the sheets frosts are kept on: glasses that
+    /// overlap are on one each.
+    out: Vec<Vec<Option<Kept>>>,
+    /// What they hold, by glass.
+    pub held: std::collections::HashMap<u64, crate::frost::Held>,
+    /// Frames drawn.
+    frame: u64,
     params: wgpu::Buffer,
     capacity: u64,
     /// Bindings that read each half, each `across`, and the surface itself.
@@ -112,12 +113,18 @@ pub(crate) struct Chain {
     from_across: Vec<Option<wgpu::BindGroup>>,
     from_surface: Option<(wgpu::Texture, wgpu::BindGroup)>,
     /// Parameters written this frame, at their offsets.
-    written: Vec<[f32; 12]>,
+    written: Vec<[f32; 8]>,
+}
+
+/// A sheet of frosts, with the last frame that had a glass on it.
+struct Kept {
+    sheet: Sheet,
+    used: u64,
 }
 
 impl Chain {
     pub(crate) fn new(pipeline: &Pipeline, device: &wgpu::Device, size: [u32; 2]) -> Chain {
-        let capacity = 256;
+        let capacity = 1024;
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frost params"),
             size: capacity * STRIDE,
@@ -136,7 +143,9 @@ impl Chain {
             format: pipeline.format(),
             halves,
             across: (0..=LEVELS).map(|_| None).collect(),
-            out: (0..=LEVELS).map(|_| None).collect(),
+            out: (0..=LEVELS).map(|_| Vec::new()).collect(),
+            held: Default::default(),
+            frame: 0,
             params,
             capacity,
             from_half,
@@ -150,78 +159,112 @@ impl Chain {
         if level == 0 { self.size } else { self.halves[level - 1].size }
     }
 
-    /// The textures for a frost of `level` halvings, made the first time.
-    /// True when made now (its picture is to be named again).
-    pub(crate) fn ensure(&mut self, pipeline: &Pipeline, device: &wgpu::Device, level: usize) -> bool {
-        if self.out[level].is_some() {
-            return false;
+    /// Frames a sheet with no glass on it is kept.
+    const KEPT: u64 = 240;
+
+    /// What this frame of `list` draws again and makes of its glass, where
+    /// `damage` says what changed (see [`crate::frost::plan`]).
+    pub(crate) fn plan(&mut self, list: &crate::DrawList, damage: crate::Damage) -> (crate::Damage, Vec<Frost>) {
+        let (damage, frosts) = crate::frost::plan(&mut self.held, list, damage, self.size);
+        if damage == crate::Damage::None {
+            return (damage, frosts);
         }
+        self.frame += 1;
+        for f in &frosts {
+            if let Some(Some(k)) = self.out[f.level].get_mut(f.slot) {
+                k.used = self.frame;
+            }
+        }
+        for k in self.out.iter_mut().flatten() {
+            if k.as_ref().is_some_and(|k| self.frame - k.used > Chain::KEPT) {
+                *k = None;
+            }
+        }
+        (damage, frosts)
+    }
+
+    /// The sheet of a frost of `level` halvings on `slot`, made the first
+    /// time. True when made now (its picture is to be named again).
+    pub(crate) fn ensure(&mut self, pipeline: &Pipeline, device: &wgpu::Device, level: usize, slot: usize) -> (&Sheet, bool) {
         let size = self.level_size(level);
-        let across = Sheet::new(device, pipeline.format(), size, "frost across");
-        self.from_across[level] = Some(pipeline.bind_view(device, &across.view, &self.params));
-        self.across[level] = Some(across);
-        self.out[level] = Some(Sheet::new(device, pipeline.format(), size, "frost"));
-        true
+        if self.across[level].is_none() {
+            let across = Sheet::new(device, pipeline.format(), size, "frost across");
+            self.from_across[level] = Some(pipeline.bind_view(device, &across.view, &self.params));
+            self.across[level] = Some(across);
+        }
+        let kept = &mut self.out[level];
+        if kept.len() <= slot {
+            kept.resize_with(slot + 1, || None);
+        }
+        let made = kept[slot].is_none();
+        let frame = self.frame;
+        let kept = kept[slot].get_or_insert_with(|| Kept { sheet: Sheet::new(device, pipeline.format(), size, "frost"), used: frame });
+        (&kept.sheet, made)
     }
 
     /// One pass's parameters, at the next offset.
-    fn param(&mut self, p: [f32; 12]) -> u32 {
+    fn param(&mut self, p: [f32; 8]) -> u32 {
         self.written.push(p);
         ((self.written.len() - 1) as u64 * STRIDE) as u32
     }
 
-    /// The glasses' areas of `surface` (the surface as drawn so far) blurred
-    /// into `out`: each halving, then across and down, one pass each for all
-    /// of them.
-    pub(crate) fn frost(&mut self, pipeline: &Pipeline, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, surface: &wgpu::Texture, glasses: &[Glass]) {
-        if glasses.is_empty() {
+    /// What `frosts` make, blurred from `surface` (the surface as drawn so
+    /// far): each halving, then across and down, one pass each for all of
+    /// them. Every texel is a blur of the surface there and nothing else,
+    /// so parts that share some on the way write the same.
+    pub(crate) fn frost(&mut self, pipeline: &Pipeline, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, surface: &wgpu::Texture, frosts: &[&Frost]) {
+        if frosts.is_empty() {
             return;
         }
         if self.from_surface.as_ref().is_none_or(|(t, _)| t != surface) {
             let view = surface.create_view(&Default::default());
             self.from_surface = Some((surface.clone(), pipeline.bind_view(device, &view, &self.params)));
         }
-        // Each glass's region at each level, halved from the one before, so
-        // a halving reads exactly the texels under it.
-        let plan: Vec<(usize, f32, Vec<[u32; 4]>)> = glasses
-            .iter()
-            .map(|g| {
-                let (n, s) = levels(g.sigma);
-                let mut regions = vec![g.area];
-                for _ in 0..n {
-                    let r = *regions.last().expect("one");
-                    regions.push([r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)]);
-                }
-                (n, s, regions)
-            })
-            .collect();
-        let deepest = plan.iter().map(|p| p.0).max().unwrap_or(0);
-        for level in 1..=deepest {
-            let from = self.level_size(level - 1);
-            let mut draws = Vec::new();
-            for (n, _, regions) in &plan {
-                if *n >= level {
-                    let r = regions[level];
-                    let read = [(2 * r[0]) as f32 / from[0] as f32, (2 * r[1]) as f32 / from[1] as f32, (2 * (r[2] - r[0])) as f32 / from[0] as f32, (2 * (r[3] - r[1])) as f32 / from[1] as f32];
-                    draws.push((r, self.param(params(from, [0.0, 0.0], 0.0, read))));
-                }
+        let parts: Vec<(&Frost, Area)> = frosts.iter().flat_map(|f| f.make.iter().map(|m| (*f, *m))).collect();
+        let inside = |a: Area, size: [u32; 2]| [a[0], a[1], a[2].min(size[0]), a[3].min(size[1])];
+        // The texels each part reads of each half, from its own level up to
+        // the first: twice those of the one after.
+        let mut halvings: Vec<Vec<Area>> = vec![Vec::new(); LEVELS + 1];
+        for (f, m) in &parts {
+            let reach = reach(f.sigma);
+            let mut at = [m[0].saturating_sub(reach), m[1].saturating_sub(reach), m[2] + reach, m[3] + reach];
+            for level in (1..=f.level).rev() {
+                at = inside(at, self.level_size(level));
+                halvings[level].push(at);
+                at = at.map(|v| v * 2);
             }
+        }
+        for (level, at) in halvings.iter().enumerate().skip(1) {
+            let from = self.level_size(level - 1);
+            let draws: Vec<_> = at.iter().map(|r| (*r, self.param(params(from, [0.0, 0.0], 0.0, [2.0, 2.0])))).collect();
             let source = if level == 1 { &self.from_surface.as_ref().expect("bound").1 } else { &self.from_half[level - 2] };
             pipeline.regions(encoder, &self.halves[level - 1].view, source, &draws);
         }
-        for level in 0..=deepest {
-            let at: Vec<&(usize, f32, Vec<[u32; 4]>)> = plan.iter().filter(|p| p.0 == level).collect();
+        for level in 0..=LEVELS {
+            let at: Vec<&(&Frost, Area)> = parts.iter().filter(|p| p.0.level == level).collect();
             if at.is_empty() {
                 continue;
             }
             let size = self.level_size(level);
-            let read = |r: [u32; 4]| [r[0] as f32 / size[0] as f32, r[1] as f32 / size[1] as f32, (r[2] - r[0]) as f32 / size[0] as f32, (r[3] - r[1]) as f32 / size[1] as f32];
-            let across: Vec<_> = at.iter().map(|(_, s, regions)| (regions[level], self.param(params(size, [1.0, 0.0], *s, read(regions[level]))))).collect();
-            let down: Vec<_> = at.iter().map(|(_, s, regions)| (regions[level], self.param(params(size, [0.0, 1.0], *s, read(regions[level]))))).collect();
+            let mut across = Vec::new();
+            let mut down: Vec<(usize, Vec<(Area, u32)>)> = Vec::new();
+            for (f, m) in at {
+                // Down reads what is above and below it, blurred across.
+                let tall = inside([m[0], m[1].saturating_sub(reach(f.sigma)), m[2], m[3] + reach(f.sigma)], size);
+                across.push((tall, self.param(params(size, [1.0, 0.0], f.sigma, [1.0, 1.0]))));
+                let draw = (*m, self.param(params(size, [0.0, 1.0], f.sigma, [1.0, 1.0])));
+                match down.iter_mut().find(|d| d.0 == f.slot) {
+                    Some(d) => d.1.push(draw),
+                    None => down.push((f.slot, vec![draw])),
+                }
+            }
             let source = if level == 0 { &self.from_surface.as_ref().expect("bound").1 } else { &self.from_half[level - 1] };
             pipeline.regions(encoder, &self.across[level].as_ref().expect("ensured").view, source, &across);
             let from_across = self.from_across[level].as_ref().expect("ensured");
-            pipeline.regions(encoder, &self.out[level].as_ref().expect("ensured").view, from_across, &down);
+            for (slot, draws) in &down {
+                let out = self.out[level][*slot].as_ref().expect("ensured");
+                pipeline.regions(encoder, &out.sheet.view, from_across, draws);
+            }
         }
     }
 
@@ -231,6 +274,8 @@ impl Chain {
     pub(crate) fn flush(&mut self, queue: &wgpu::Queue) -> bool {
         if self.written.len() as u64 > self.capacity {
             self.written.clear();
+            // Not made: all of it by the next frame that draws.
+            self.held.clear();
             return false;
         }
         for (i, p) in self.written.drain(..).enumerate() {
@@ -451,7 +496,8 @@ impl Pipeline {
 
     fn pass(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, from: &Sheet, to: &Sheet, direction: [f32; 2], sigma: f32) {
         use wgpu::util::DeviceExt;
-        let params = params(from.size, direction, sigma, [0.0, 0.0, 1.0, 1.0]);
+        let scale = [from.size[0] as f32 / to.size[0] as f32, from.size[1] as f32 / to.size[1] as f32];
+        let params = params(from.size, direction, sigma, scale);
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("blur"),
             contents: bytemuck::cast_slice(&params),
