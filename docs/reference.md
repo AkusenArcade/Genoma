@@ -1019,6 +1019,22 @@ read zoom: { [string]: number }?
 
 The outputs whose picture is shown larger, and how many times ({ ["DP-1"] = 2.5 }); empty when none is, nil where the compositor has no zoom it tells of (only Stroma has).
 
+### `compositor.config`
+
+```luau
+read config: { reloads: number, error: string?, changed: { string } }?
+```
+
+The compositor's configuration as last read: how many times since it started (0: as it started), why the last reading failed, its first line (nil: it worked), and the files whose change it was read for, by name (empty when asked, or at the start). Stroma's; nil elsewhere.
+
+### `compositor.combo`
+
+```luau
+read combo: { n: number, keys: { string } }?
+```
+
+The last combination pressed while the shell shows them (show_keys): n counted since the compositor started, so the same one twice is two; keys the modifiers held (Super, Ctrl, Alt, Shift) then the key's xkb name ("t", "Return"), a button ("MouseLeft") or the wheel ("WheelUp"). Only with Super, Ctrl or Alt held, never while locked. Stroma's; nil elsewhere.
+
 ### `compositor:workspaces`
 
 ```luau
@@ -1100,6 +1116,14 @@ zoom_to: (self: Compositor, times: number, output: string?) -> ()
 ```
 
 compositor:zoom_to(2.5, "DP-1"): the output's picture that many times larger, around the pointer (the pointer's output without one); 1 is out. Stroma's: an error elsewhere.
+
+### `compositor:show_keys`
+
+```luau
+show_keys: (self: Compositor, on: boolean) -> ()
+```
+
+compositor:show_keys(true): the combinations pressed told to the shell (compositor.combo) until show_keys(false). Stroma's: an error elsewhere, and from a program that is not the shell.
 
 ### `compositor:cancel_pick`
 

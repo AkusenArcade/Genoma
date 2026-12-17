@@ -712,6 +712,32 @@ impl UserData for CompositorRef {
             Some(outputs) => Ok(LuaValue::Table(lua.create_table_from(outputs)?)),
             None => Ok(LuaValue::Nil),
         });
+        // compositor.config → { reloads, error, changed } or nil: the
+        // compositor's configuration as last read, how many times since it
+        // started, why the last reading failed (nil: it worked) and the
+        // files whose change it was for. Stroma's.
+        fields.add_field_method_get("config", |lua, this| match this.0.config.get() {
+            Some(read) => {
+                let t = lua.create_table()?;
+                t.set("reloads", read.reloads)?;
+                t.set("error", read.error)?;
+                t.set("changed", read.changed)?;
+                Ok(LuaValue::Table(t))
+            }
+            None => Ok(LuaValue::Nil),
+        });
+        // compositor.combo → { n, keys = { "Super", "t" } } or nil: the last
+        // combination pressed while the shell shows them (show_keys), n
+        // counted so the same one twice is two. Stroma's.
+        fields.add_field_method_get("combo", |lua, this| match this.0.combo.get() {
+            Some((n, keys)) => {
+                let t = lua.create_table()?;
+                t.set("n", n)?;
+                t.set("keys", keys)?;
+                Ok(LuaValue::Table(t))
+            }
+            None => Ok(LuaValue::Nil),
+        });
         // compositor.windows → { { id, title, app_id, workspace, output,
         // minimized, pid, floating, urgent }, … }
         fields.add_field_method_get("windows", |lua, this| {
@@ -770,6 +796,9 @@ impl UserData for CompositorRef {
         // compositor:zoom_to(times, output): the output's picture that many
         // times larger, around the pointer; 1 is out (Stroma).
         methods.add_method("zoom_to", |_, this, (times, output): (f64, Option<String>)| this.0.zoom_to(times, output.as_deref()).map_err(err));
+        // compositor:show_keys(on): the combinations pressed told to the
+        // shell (compositor.combo), or no longer (Stroma).
+        methods.add_method("show_keys", |_, this, on: bool| this.0.show_keys(on).map_err(err));
         // compositor:quit(): the session ends, without the compositor asking.
         methods.add_method("quit", |_, this, ()| this.0.quit().map_err(err));
         // compositor:focused_on("DP-1") → the focused window if it is there.

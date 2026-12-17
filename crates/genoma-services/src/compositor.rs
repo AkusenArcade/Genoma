@@ -196,6 +196,18 @@ pub struct PermissionAsk {
     pub pid: i64,
 }
 
+/// The compositor's configuration as last read ([`Compositor::config`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConfigRead {
+    /// Times read since the compositor started (0: as it started).
+    pub reloads: u64,
+    /// Why the last reading failed, its first line: none, it worked.
+    pub error: Option<String>,
+    /// The files whose change it was read for, by name; none when it was
+    /// asked, or at the start.
+    pub changed: Vec<String>,
+}
+
 /// A program waiting for a source to share, chosen in Stroma's overview.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PickAsk {
@@ -237,6 +249,16 @@ pub struct Compositor {
     /// times: Stroma's zoom, none of them an empty list. None where the
     /// compositor has no zoom it tells of.
     pub zoom: Signal<Option<Vec<(String, f64)>>>,
+    /// The compositor's configuration as last read: how many times since
+    /// it started, why the last reading failed (its first line; none when
+    /// it worked), and the files whose change it was for. Stroma's; none
+    /// elsewhere.
+    pub config: Signal<Option<ConfigRead>>,
+    /// The last combination pressed while the shell shows them
+    /// ([`Compositor::show_keys`]): its number, counted since the
+    /// compositor started, and its keys (`Super`, `Ctrl`, `Alt`, `Shift`,
+    /// then the key's xkb name, a button or the wheel). Stroma's.
+    pub combo: Signal<Option<(u64, Vec<String>)>>,
     /// Hyprland's windows asking for attention, until they are focused:
     /// its clients do not say, only an event.
     hyprland_urgent: RefCell<Vec<String>>,
@@ -304,6 +326,8 @@ impl Compositor {
             permissions: Signal::new(Vec::new()),
             picking: Signal::new(None),
             zoom: Signal::new(None),
+            config: Signal::new(None),
+            combo: Signal::new(None),
             hyprland_urgent: RefCell::new(Vec::new()),
             umbriel_outputs: RefCell::new(HashMap::new()),
             umbriel_windows: RefCell::new(Value::Null),
@@ -957,6 +981,17 @@ impl Compositor {
             if self.zoom.get_untracked().flatten() != now {
                 self.zoom.set(now);
             }
+        } else if let Some(c) = event.get("config") {
+            let changed = c.get("changed").and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect();
+            let now = Some(ConfigRead { reloads: c.get("reloads").and_then(Value::as_u64).unwrap_or(0), error: text(c, "error"), changed });
+            if self.config.get_untracked().flatten() != now {
+                self.config.set(now);
+            }
+        } else if let Some(c) = event.get("combo") {
+            let keys: Vec<String> = c.get("keys").and_then(Value::as_array).into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect();
+            if let Some(n) = c.get("n").and_then(Value::as_u64) {
+                self.combo.set(Some((n, keys)));
+            }
         } else if let Some(asks) = event.get("permissions").and_then(Value::as_array) {
             let list: Vec<PermissionAsk> = asks
                 .iter()
@@ -981,6 +1016,12 @@ impl Compositor {
                 self.gaps.set(gaps);
             }
         }
+    }
+
+    /// The combinations pressed shown, or no longer ([`Compositor::combo`]):
+    /// Stroma tells them to the shell alone, and only while asked.
+    pub fn show_keys(&self, on: bool) -> Result<(), String> {
+        self.stroma_request(serde_json::json!({ "show-keys": on }))
     }
 
     /// A program's question answered: "once", "always" or "deny" (Stroma).
@@ -1527,6 +1568,19 @@ mod tests {
         c.line(r#"{"data":{"current_index":1,"names":["English (US)","Italian"]},"event":"keyboard_layout"}"#);
         let k = c.keyboard.get_untracked().unwrap();
         assert_eq!((k.layouts.len(), k.current, k.name.as_deref()), (2, Some(1), Some("Italian")));
+    }
+
+    #[test]
+    fn stroma_tells_its_configuration_and_the_keys_shown() {
+        let c = Compositor::new(Backend::Stroma { socket: PathBuf::from("/nonexistent") });
+        assert_eq!(c.config.get_untracked().flatten(), None);
+        c.line(r#"{"config":{"reloads":0}}"#);
+        assert_eq!(c.config.get_untracked().flatten(), Some(ConfigRead::default()));
+        c.line(r#"{"config":{"reloads":1,"error":"config.toml: expected `]`.","changed":["config.toml"]}}"#);
+        let read = c.config.get_untracked().flatten().unwrap();
+        assert_eq!((read.reloads, read.error.as_deref(), read.changed), (1, Some("config.toml: expected `]`."), vec!["config.toml".to_owned()]));
+        c.line(r#"{"combo":{"keys":["Super","Shift","f"],"n":7}}"#);
+        assert_eq!(c.combo.get_untracked().flatten(), Some((7, vec!["Super".into(), "Shift".into(), "f".into()])));
     }
 
     #[test]

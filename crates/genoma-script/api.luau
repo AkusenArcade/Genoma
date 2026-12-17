@@ -1018,6 +1018,18 @@ export type Compositor = {
     -- ({ ["DP-1"] = 2.5 }); empty when none is, nil where the compositor
     -- has no zoom it tells of (only Stroma has).
     read zoom: { [string]: number }?,
+    -- The compositor's configuration as last read: how many times since it
+    -- started (0: as it started), why the last reading failed, its first
+    -- line (nil: it worked), and the files whose change it was read for, by
+    -- name (empty when asked, or at the start). Stroma's; nil elsewhere.
+    read config: { reloads: number, error: string?, changed: { string } }?,
+    -- The last combination pressed while the shell shows them (show_keys):
+    -- n counted since the compositor started, so the same one twice is
+    -- two; keys the modifiers held (Super, Ctrl, Alt, Shift) then the key's
+    -- xkb name ("t", "Return"), a button ("MouseLeft") or the wheel
+    -- ("WheelUp"). Only with Super, Ctrl or Alt held, never while locked.
+    -- Stroma's; nil elsewhere.
+    read combo: { n: number, keys: { string } }?,
     -- compositor:workspaces("DP-1"), every output's without one, in order.
     workspaces: (self: Compositor, output: string?) -> { Workspace },
     -- compositor:active("DP-1") → the workspace shown there.
@@ -1043,6 +1055,10 @@ export type Compositor = {
     -- larger, around the pointer (the pointer's output without one); 1 is
     -- out. Stroma's: an error elsewhere.
     zoom_to: (self: Compositor, times: number, output: string?) -> (),
+    -- compositor:show_keys(true): the combinations pressed told to the shell
+    -- (compositor.combo) until show_keys(false). Stroma's: an error
+    -- elsewhere, and from a program that is not the shell.
+    show_keys: (self: Compositor, on: boolean) -> (),
     -- compositor:cancel_pick(): nothing is shared, the choice cancelled.
     cancel_pick: (self: Compositor) -> (),
     -- The workspace delta places down (negative: up) from the one shown on

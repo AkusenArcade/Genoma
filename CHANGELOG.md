@@ -6,6 +6,17 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `compositor.config`: the compositor's configuration as last read, how
+  many times, why the last reading failed and the files whose change it
+  was for (Stroma's; the shell says it).
+- `compositor.combo` and `compositor:show_keys(on)`: the combinations
+  pressed, told to the shell while it shows them (Stroma's: on Wayland only
+  the compositor sees the keys).
+
 ## 0.1.40 — 2026-12-16
 
 ### Changed
