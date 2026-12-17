@@ -6,6 +6,16 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## 0.1.42 — 2026-12-17
+
+### Fixed
+
+- A high-resolution wheel's parts are gathered into whole notches before
+  `on_wheel` hears them (`steps` true is always whole notches now). Each
+  part used to arrive as an eighth of a step flagged as a step, and what
+  reads a step as a notch scrolled eight times as far: lists that snap to
+  their rows, a shell's own wheel handlers, a terminal's lines.
+
 ## 0.1.41 — 2026-12-17
 
 ### Added
