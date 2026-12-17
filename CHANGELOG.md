@@ -6,7 +6,7 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
-## Unreleased
+## 0.1.41 — 2026-12-17
 
 ### Added
 
@@ -16,8 +16,6 @@ changes what a shell sees.
 - `compositor.combo` and `compositor:show_keys(on)`: the combinations
   pressed, told to the shell while it shows them (Stroma's: on Wayland only
   the compositor sees the keys).
-
-## 0.1.40 — 2026-12-16
 
 ### Changed
 
@@ -31,6 +29,10 @@ changes what a shell sees.
 - The application icon lookup (`icons`) lives in genoma-core, so a
   program without the services finds icons as the cells do (Stroma's
   tabs); genoma-services re-exports it.
+
+## 0.1.40 — 2026-12-16
+
+### Changed
 
 - `fps` holds everything a node does of itself, on any node: an `orbit`, a
   `wave`, a `sway`, a filling arc, a `pulse`, particles and a shader's
