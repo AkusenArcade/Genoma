@@ -25,7 +25,8 @@ pub mod drives;
 pub mod archive;
 pub mod files;
 pub mod gamma;
-pub mod icons;
+/// In genoma-core, so a program without the services (Stroma) finds them.
+pub use genoma_core::icons;
 pub mod idle;
 pub mod lock;
 pub mod media;

@@ -21,6 +21,10 @@ changes what a shell sees.
 
 ### Changed
 
+- The application icon lookup (`icons`) lives in genoma-core, so a
+  program without the services finds icons as the cells do (Stroma's
+  tabs); genoma-services re-exports it.
+
 - `fps` holds everything a node does of itself, on any node: an `orbit`, a
   `wave`, a `sway`, a filling arc, a `pulse`, particles and a shader's
   `follow`, where it held a shader's `clock` alone. Up to 60 the frames fall
