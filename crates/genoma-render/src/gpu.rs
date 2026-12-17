@@ -228,7 +228,7 @@ impl Gpu {
         let desc = wgpu::DeviceDescriptor {
             label: Some("genoma"),
             required_features: adapter.features() & wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
-            memory_hints: if std::env::var_os("GENOMA_MEMORY_PERF").is_some() { wgpu::MemoryHints::Performance } else { wgpu::MemoryHints::MemoryUsage },
+            memory_hints: memory_hints(),
             ..Default::default()
         };
         // With VK_KHR_external_semaphore_fd where the GPU has it: a frame
@@ -1817,6 +1817,21 @@ impl Clear {
         pass.set_pipeline(&self.pipeline);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// How GPU memory is taken from the driver: in blocks of 8 MiB, never
+/// larger (host blocks half that), so what one picture larger than a
+/// block takes has a block of its own, given back with it. The allocator
+/// keeps the last block of each kind however empty: grown with a client
+/// that animated (`MemoryUsage` doubles them to 64 MiB, 32 for the host)
+/// that was some 95 MB held after it had gone (Stroma's plan, phase 10).
+/// `GENOMA_MEMORY_PERF` takes wgpu's large blocks instead.
+fn memory_hints() -> wgpu::MemoryHints {
+    const BLOCK: u64 = 8 << 20;
+    if std::env::var_os("GENOMA_MEMORY_PERF").is_some() {
+        return wgpu::MemoryHints::Performance;
+    }
+    wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: BLOCK..BLOCK }
 }
 
 #[cfg(test)]

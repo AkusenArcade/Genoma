@@ -21,6 +21,13 @@ changes what a shell sees.
 
 ### Changed
 
+- GPU memory is taken in blocks of 8 MiB, never larger: a picture larger
+  than a block has one of its own, given back with it. A compositor held
+  some 100 MB more after a client that animated had gone (the last,
+  grown, block of each kind is kept however empty); now some 40, and 7 MB
+  less at rest, the time to draw unchanged. `GENOMA_MEMORY_PERF` still
+  takes wgpu's large blocks.
+
 - The application icon lookup (`icons`) lives in genoma-core, so a
   program without the services finds icons as the cells do (Stroma's
   tabs); genoma-services re-exports it.
