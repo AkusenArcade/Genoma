@@ -262,6 +262,8 @@ struct Surface {
     press_point: (f32, f32),
     /// The touchpad's recent movement: when, and how far, for the fling.
     strokes: Vec<(Instant, f64, f64)>,
+    /// A wheel's 120ths not yet a whole notch, across and down.
+    notches: (i32, i32),
     /// The press under way: drag, long press, speed (gesture.rs).
     press: gesture::Press,
     /// The surface covers its output: a cell is open, or closing.
@@ -364,6 +366,7 @@ impl Surface {
             title_pressed: None,
             typing: false,
             strokes: Vec::new(),
+            notches: (0, 0),
             press: gesture::Press::default(),
             tall: false,
             output_size,
@@ -3977,10 +3980,14 @@ impl PointerHandler for App {
                         strokes.push((now, horizontal.absolute, vertical.absolute));
                         strokes.retain(|s| now.duration_since(s.0) <= Duration::from_millis(200));
                     }
-                    // A wheel speaks in steps of 120; a touchpad in logical
-                    // distance, and only when it speaks at all.
-                    let step = |a: &AxisScroll| if a.value120 != 0 { a.value120 as f64 / 120.0 } else { a.absolute };
-                    let (mut dx, mut dy) = (step(&horizontal), step(&vertical));
+                    // A wheel speaks in steps of 120, told only as whole
+                    // notches; a touchpad in logical distance, and only
+                    // when it speaks at all.
+                    let (nx, rx) = gather_notches(self.surfaces[i].notches.0, horizontal.value120);
+                    let (ny, ry) = gather_notches(self.surfaces[i].notches.1, vertical.value120);
+                    self.surfaces[i].notches = (rx, ry);
+                    let step = |a: &AxisScroll, n: i32| if a.value120 != 0 { f64::from(n) } else { a.absolute };
+                    let (mut dx, mut dy) = (step(&horizontal, nx), step(&vertical, ny));
                     // Shift and a wheel's steps go sideways.
                     if self.modifiers.shift && vertical.value120 != 0 && dx == 0.0 {
                         (dx, dy) = (dy, 0.0);
@@ -3990,7 +3997,10 @@ impl PointerHandler for App {
                         self.deliver(i, node, Input::Wheel(dx, dy, steps));
                     }
                 }
-                K::Leave { .. } => self.surfaces[i].pressed = None,
+                K::Leave { .. } => {
+                    self.surfaces[i].pressed = None;
+                    self.surfaces[i].notches = (0, 0);
+                }
                 _ => {}
             }
         }
@@ -4107,6 +4117,62 @@ mod gesture;
 mod scene_out;
 mod wm;
 smithay_client_toolkit::delegate_dispatch2!(App);
+
+/// A wheel's 120ths gathered into whole notches: a high-resolution wheel
+/// sends a notch in parts (eight of 15 on many), and what read each part as
+/// a notch went eight times as far (a user's mouse in Bioma and Floema,
+/// 2026-12-17). Turned the other way, what was gathered is dropped. The
+/// whole notches, and what is left.
+fn gather_notches(rest: i32, v120: i32) -> (i32, i32) {
+    if v120 == 0 {
+        return (0, rest);
+    }
+    let rest = if rest.signum() == -v120.signum() { 0 } else { rest };
+    let total = rest + v120;
+    (total / 120, total % 120)
+}
+
+#[cfg(test)]
+mod notches {
+    use super::gather_notches;
+
+    /// Eight parts of 15 are one notch, told on the eighth.
+    #[test]
+    fn a_fine_wheels_parts_make_one_notch() {
+        let mut rest = 0;
+        let mut told = Vec::new();
+        for _ in 0..8 {
+            let (n, r) = gather_notches(rest, -15);
+            rest = r;
+            told.push(n);
+        }
+        assert_eq!(told, [0, 0, 0, 0, 0, 0, 0, -1]);
+        assert_eq!(rest, 0);
+    }
+
+    /// A classic wheel's notch is a notch at once; two at once are two.
+    #[test]
+    fn a_classic_wheels_notch_is_told_at_once() {
+        assert_eq!(gather_notches(0, 120), (1, 0));
+        assert_eq!(gather_notches(0, -240), (-2, 0));
+    }
+
+    /// The wheel bouncing back a part after a notch, as the user's did:
+    /// the next notch the other way is not held back by it.
+    #[test]
+    fn a_bounce_the_other_way_is_dropped() {
+        let (_, rest) = gather_notches(0, 15);
+        assert_eq!(rest, 15);
+        let mut rest = rest;
+        let mut told = 0;
+        for _ in 0..8 {
+            let (n, r) = gather_notches(rest, -15);
+            rest = r;
+            told += n;
+        }
+        assert_eq!(told, -1);
+    }
+}
 
 #[cfg(test)]
 mod tests {

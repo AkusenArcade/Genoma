@@ -135,8 +135,8 @@ pub enum Input {
     Change(String),
     /// Return in a field, with its text. Never passed up.
     Submit(String),
-    /// Discrete wheel steps, or touchpad movement in logical units; true
-    /// for steps, so a high-resolution wheel's fractions read as steps.
+    /// Wheel notches, whole (a high-resolution wheel's parts gathered
+    /// first), or touchpad movement in logical units; true for notches.
     Wheel(f64, f64, bool),
     /// The fingers left the touchpad while moving: their speed over the last
     /// moment, logical units a second, for the content to carry on.
