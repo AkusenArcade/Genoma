@@ -2384,7 +2384,9 @@ impl Scene {
                 if n.src.as_deref() != Some(src.as_str()) {
                     n.play_time = 0.0;
                 }
-                n.src = Some(src);
+                // Nothing yet (a video before its first frame): nothing drawn,
+                // nothing read.
+                n.src = (!src.is_empty()).then_some(src);
             }
             Prop::Values => {
                 n.values = take!(numbers);
@@ -3532,6 +3534,42 @@ fn external_part(s: &str) -> Option<[f32; 4]> {
     let mut v = s.split(',').map(|n| n.parse::<f32>().ok().filter(|n| n.is_finite()));
     let uv = [v.next()??, v.next()??, v.next()??, v.next()??];
     v.next().is_none().then_some(uv)
+}
+
+/// "WxH": an external picture's own size, in its pixels.
+fn external_size(s: &str) -> Option<[f32; 2]> {
+    let (w, h) = s.split_once('x')?;
+    let size = [w.parse::<f32>().ok()?, h.parse::<f32>().ok()?];
+    (size[0] > 0.0 && size[1] > 0.0 && size[0].is_finite() && size[1].is_finite()).then_some(size)
+}
+
+/// Where an external picture of its own size `natural` (the part `uv` of
+/// it) is drawn in a box at `at`, `size` large, as `fit` asks: the box
+/// filled and the picture cropped about its centre (cover), the picture
+/// whole and centred in it (contain), or stretched (fill, or no size
+/// known). Contained, the place is kept on whole pixels.
+fn external_fit(at: [f32; 2], size: [f32; 2], uv: [f32; 4], natural: Option<[f32; 2]>, fit: images::Fit) -> ([f32; 2], [f32; 2], [f32; 4]) {
+    let Some([nw, nh]) = natural else { return (at, size, uv) };
+    let (pw, ph) = (nw * (uv[2] - uv[0]), nh * (uv[3] - uv[1]));
+    if size[0] <= 0.0 || size[1] <= 0.0 || pw <= 0.0 || ph <= 0.0 {
+        return (at, size, uv);
+    }
+    match fit {
+        images::Fit::Fill => (at, size, uv),
+        images::Fit::Contain => {
+            let k = (size[0] / pw).min(size[1] / ph);
+            let shown = [(pw * k).round(), (ph * k).round()];
+            let place = [at[0] + ((size[0] - shown[0]) / 2.0).round(), at[1] + ((size[1] - shown[1]) / 2.0).round()];
+            (place, shown, uv)
+        }
+        images::Fit::Cover => {
+            let k = (size[0] / pw).max(size[1] / ph);
+            // The share of the part each way that the box shows.
+            let (fx, fy) = (size[0] / (pw * k), size[1] / (ph * k));
+            let (du, dv) = ((uv[2] - uv[0]) * (1.0 - fx) / 2.0, (uv[3] - uv[1]) * (1.0 - fy) / 2.0);
+            (at, size, [uv[0] + du, uv[1] + dv, uv[2] - du, uv[3] - dv])
+        }
+    }
 }
 
 /// The part of an image on the surface, in its decoded pixels (x, y, w,
@@ -5322,18 +5360,22 @@ fn collect_turned(
             } else if let (Some(rest), true) = (n.src.as_deref().and_then(|s| s.strip_prefix("genoma:external/")), w > 0 && h > 0) {
                 // A picture the renderer was given (`Renderer::bring`):
                 // "key/opaque", or "key/opaque/u0,v0,u1,v1": the part of it
-                // shown, of its whole 0 to 1.
+                // shown, of its whole 0 to 1; then "/WxH", its own size, for
+                // the box's `fit` to place it by (a video's frames).
                 let mut parts = rest.split('/');
                 let key = parts.next().and_then(|k| k.parse().ok()).unwrap_or(0);
                 let opaque = parts.next() == Some("1");
                 let uv = parts.next().and_then(external_part).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                let natural = parts.next().and_then(external_size);
+                let at = [(origin[0] * scale).round(), (origin[1] * scale).round()];
+                let (at, size, uv) = external_fit(at, [w as f32, h as f32], uv, natural, n.fit);
                 out.list.push_image(genoma_render::Image {
                     key,
                     pixels: Arc::default(),
-                    width: w,
-                    height: h,
-                    origin: [(origin[0] * scale).round(), (origin[1] * scale).round()],
-                    size: [w as f32, h as f32],
+                    width: size[0].round().max(1.0) as u32,
+                    height: size[1].round().max(1.0) as u32,
+                    origin: at,
+                    size,
                     uv,
                     radius: n.radius.unwrap_or(0.0) * scale,
                     alpha,
@@ -5879,6 +5921,24 @@ fn painted_now(paints: &[f32], time: f32, origin: [f32; 2], scale: f32, clip: [f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_external_picture_is_placed_as_its_box_fits() {
+        let whole = [0.0, 0.0, 1.0, 1.0];
+        // 640 × 360 in a box 400 × 300 at (10, 20).
+        let natural = Some([640.0, 360.0]);
+        let (at, size, uv) = external_fit([10.0, 20.0], [400.0, 300.0], whole, natural, images::Fit::Contain);
+        assert_eq!((at, size, uv), ([10.0, 58.0], [400.0, 225.0], whole), "whole, centred, letterboxed");
+        let (at, size, uv) = external_fit([10.0, 20.0], [300.0, 300.0], whole, natural, images::Fit::Cover);
+        assert_eq!((at, size), ([10.0, 20.0], [300.0, 300.0]));
+        let side = (1.0 - 360.0 / 640.0) / 2.0;
+        assert!((uv[0] - side).abs() < 1e-5 && (uv[2] - (1.0 - side)).abs() < 1e-5 && uv[1] == 0.0 && uv[3] == 1.0, "cropped about its centre: {uv:?}");
+        assert_eq!(external_fit([0.0, 0.0], [200.0, 300.0], whole, natural, images::Fit::Fill), ([0.0, 0.0], [200.0, 300.0], whole));
+        // No size known (a window's buffer): stretched to the box, as before.
+        assert_eq!(external_fit([0.0, 0.0], [200.0, 300.0], whole, None, images::Fit::Contain), ([0.0, 0.0], [200.0, 300.0], whole));
+        assert_eq!(external_size("640x360"), Some([640.0, 360.0]));
+        assert_eq!(external_size("0x360"), None);
+    }
 
     #[test]
     fn a_fill_without_shape_or_angle_stays_vertical() {

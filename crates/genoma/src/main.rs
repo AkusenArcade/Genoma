@@ -573,9 +573,13 @@ impl Sources {
 }
 
 /// The loop, as the script's building blocks see it (PRD §9.2).
-pub(crate) struct LoopHost<D: 'static>(LoopHandle<'static, D>, Arc<Mutex<FontSystem>>);
+pub(crate) struct LoopHost<D: 'static>(LoopHandle<'static, D>, Arc<Mutex<FontSystem>>, Option<genoma_render::Pictures>);
 
 impl<D: 'static> genoma_script::io::Host for LoopHost<D> {
+    fn pictures(&self) -> Option<genoma_render::Pictures> {
+        self.2.clone()
+    }
+
     fn timer(&self, after: Duration, mut tick: Box<dyn FnMut() -> Option<Duration>>) -> Option<RegistrationToken> {
         self.0
             .insert_source(Timer::from_duration(after), move |_, _, _| match tick() {
@@ -958,10 +962,11 @@ fn run(dir: PathBuf, entry: Option<String>) {
 
     let mut event_loop: EventLoop<'static, wayland::App> = EventLoop::try_new().expect("event loop");
     let handle = event_loop.handle();
+    let pictures = renderer.pictures();
     app.start(renderer, fonts.clone(), handle.clone());
 
     let (services, streams) = services();
-    let host: genoma_script::io::HostRef = Rc::new(LoopHost(handle.clone(), fonts.clone()));
+    let host: genoma_script::io::HostRef = Rc::new(LoopHost(handle.clone(), fonts.clone(), Some(pictures)));
     let script = Rc::new(RefCell::new(Script::new(&dir, services.clone(), host)));
     if let Some(entry) = &entry {
         script.borrow_mut().set_entry(entry);

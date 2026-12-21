@@ -172,7 +172,7 @@ fn snapshot(args: Vec<String>) -> Result<usize, String> {
     let handle = event_loop.handle();
 
     let (services, streams) = crate::services();
-    let host: genoma_script::io::HostRef = Rc::new(crate::LoopHost(handle.clone(), fonts.clone()));
+    let host: genoma_script::io::HostRef = Rc::new(crate::LoopHost(handle.clone(), fonts.clone(), Some(renderer.pictures())));
     let script = Rc::new(RefCell::new(Script::new(&dir, services.clone(), host)));
     if let Some(entry) = &o.entry {
         script.borrow_mut().set_entry(entry);

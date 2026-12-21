@@ -62,7 +62,7 @@ player.position   -- seconds, followed while playing (at most 10 times a second)
 player.duration   -- seconds, nil until known
 player.size       -- { width, height }
 player.state      -- "loading" | "playing" | "paused" | "ended" | "error"
-player.tracks     -- audio and subtitle tracks, later
+player.tracks     -- audio and subtitle tracks, later (phase 3)
 player:seek(seconds, { exact = false })   -- keyframe by default, exact for scrubbing a still
 player:play() player:pause() player:toggle()
 
@@ -77,6 +77,14 @@ stills; a video's poster frame for thumbnails comes from the thumbnail service (
 1. **Software path, end to end.** `g.player` + `g.video` on `videotestsrc` and on files, RGBA
    upload, play/pause/seek/loop/ended, position and duration. Headless test: a snapshot of a
    `videotestsrc` pattern at a known time; Luau API in `api.luau`, reference, CHANGELOG.
+   *Built 2026-12-21* (`crates/genoma-script/src/video.rs`). Found on the way: `playbin`, not
+   `playbin3` (closed while paused, playbin3 1.28 hung in its change to NULL); `videoflip
+   video-direction=auto` as playbin's video filter, or a phone's portrait video lies on its side;
+   frames reach the renderer through `genoma_render::Pictures` (`Host::pictures`), one buffer per
+   player brought again each frame under a new key, the node's `src`
+   `genoma:external/KEY/1/0,0,1,1/WxH` (the size lets `fit` place it). Measured: a 4K 30 fps HEVC
+   file from a phone took about 1.5 cores in the copying path (debug build). Not yet: pausing a
+   video no surface shows (`background`), which comes with phase 2.
 2. **Zero copy.** `vapostproc` → dmabuf → the existing import; render-node matching; the format
    intersection; fallback when VA is missing or refuses. Measured: CPU and GPU for a 4K H.265 file,
    zero copy against the software path, on his desktop (both GPUs) and the laptop (NVIDIA: no VA

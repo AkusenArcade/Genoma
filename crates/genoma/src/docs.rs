@@ -401,6 +401,8 @@ mod tests {
             ("Computed", "Computed"),
             ("Animated", "Animated"),
             ("State", "Signal"),
+            ("PlayerRef", "Player"),
+            ("LocalSendRef", "LocalSend"),
         ]
         .into_iter()
         .collect();

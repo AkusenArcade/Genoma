@@ -28,6 +28,38 @@ export type Stoppable = { stop: (self: Stoppable) -> () }
 
 -- ---- Input and output --------------------------------------------------------
 
+-- A video played (g.player), shown by g.video nodes.
+export type Player = {
+    -- "loading" | "playing" | "paused" | "ended" | "error".
+    read state: string,
+    read playing: boolean,
+    -- Seconds, followed while it plays (ten times a second).
+    read position: number,
+    -- Seconds, nil until known.
+    read duration: number?,
+    -- The frame's size in pixels, turned as the file says; 0 before the first.
+    read width: number,
+    read height: number,
+    -- Why it failed, when state is "error".
+    read error: string,
+    -- What a g.video shows: the newest frame, nil before the first.
+    read frame: string?,
+    muted: boolean,
+    -- 1 is as loud as the file.
+    volume: number,
+    loop: boolean,
+    play: (self: Player) -> (),
+    pause: (self: Player) -> (),
+    toggle: (self: Player) -> (),
+    -- p:seek(seconds, { exact = true }): to the keyframe before by default
+    -- (fast); exact reaches the very frame (scrubbing a still).
+    seek: (self: Player, seconds: number, options: { exact: boolean? }?) -> (),
+    -- p:open(src): another video in the same player.
+    open: (self: Player, src: string) -> (),
+    -- p:close(): stopped and its frames let go; open plays again.
+    close: (self: Player) -> (),
+}
+
 export type Process = {
     read running: boolean,
     -- The exit status once it has ended, else nil.
@@ -498,6 +530,9 @@ export type G = {
     icon: (t: Node) -> Node,
     -- A picture from a file, fitted to its box.
     image: (t: Node) -> Node,
+    -- A g.player's frames (`player`), fitted to its box: `fit` is
+    -- "contain" unless said. One player can be shown by several.
+    video: (t: Node & { player: Player }) -> Node,
     -- A quadratic Bézier with a width, grown along its length.
     thread: (t: Node) -> Node,
     -- Particles born at a rate, toward a heading or to a point.
@@ -585,6 +620,19 @@ export type G = {
         env: { [string]: string }?,
         cwd: string?,
     }) -> Process,
+    -- g.player { src, playing = true, loop, muted, volume, on_ended,
+    -- on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI)
+    -- played by GStreamer with its sound, turned as the file says. Paused,
+    -- its first frame is shown. Stopped with the block that made it.
+    player: (t: {
+        src: string?,
+        playing: boolean?,
+        loop: boolean?,
+        muted: boolean?,
+        volume: number?,
+        on_ended: (() -> ())?,
+        on_error: ((why: string) -> ())?,
+    }) -> Player,
     -- g.file { path, watch = true }: read now and whenever it changes.
     file: (t: { path: string, watch: boolean? }) -> WatchedFile,
     -- g.folder { path, watch = true, hidden = false, details = false }: what

@@ -47,6 +47,11 @@ pub trait Host {
         &self,
         deliver: Box<dyn FnMut(crate::dbus::Delivery)>,
     ) -> Option<calloop::channel::Sender<crate::dbus::Delivery>>;
+    /// The renderer's pictures, for what shows frames made here (a video).
+    /// None where nothing is drawn.
+    fn pictures(&self) -> Option<genoma_render::Pictures> {
+        None
+    }
     /// How wide `text` is set in `style` at `size`, logical units.
     fn measure(&self, text: &str, size: f32, style: &genoma_scene::TextStyle<'_>) -> f32;
     /// How tall `text` is, wrapped within `width`, logical units.

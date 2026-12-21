@@ -15,6 +15,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 genoma-core = { path = "../genoma-core" }
 genoma-scene = { path = "../genoma-scene" }
 genoma-services = { path = "../genoma-services" }
+genoma-render = { path = "../genoma-render" }
 log.workspace = true
 mlua = { version = "0.12", features = ["luau", "serde"] }
 rustix = { version = "1.1", features = ["fs", "process", "event", "pipe", "rand", "pty", "termios"] }
@@ -26,6 +27,7 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "gzip"] }
 zbus = "6"
 zruntime = "0.2.1"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
 
-[dev-dependencies]
-genoma-render = { path = "../genoma-render" }

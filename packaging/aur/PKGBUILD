@@ -23,6 +23,12 @@ depends=(
     'pam'
     # Archives opened and made (@genoma/files extract and compress).
     'libarchive'
+    # Video (g.player): GStreamer and its playbin, the common containers
+    # (MP4, Matroska) and turning a phone's video upright.
+    'gstreamer'
+    'gst-plugins-base-libs'
+    'gst-plugins-base'
+    'gst-plugins-good'
 )
 optdepends=(
     'udisks2: removable drives (@genoma/drives)'
@@ -33,6 +39,9 @@ optdepends=(
     'gvfs-smb: Windows and NAS shares (@genoma/shares)'
     'wl-screenrec: screen recording (@genoma/kit/record)'
     'wf-recorder: screen recording without wl-screenrec'
+    'gst-libav: video in H.264, H.265 and most other codecs (g.player)'
+    'gst-plugin-va: video decoded on the GPU (g.player)'
+    'gst-plugins-bad: AV1 and other video codecs (g.player)'
 )
 makedepends=('cargo' 'clang')
 # libspa builds a small C shim that makepkg's LTO turns into bitcode, which

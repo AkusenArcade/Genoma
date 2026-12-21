@@ -15,6 +15,19 @@ changes what a shell sees.
   picture on screen as the time since the one before, the time from an
   input it took to the first picture after it on screen, and its monitor's
   refresh, in microseconds. Stroma's (from 0.1.0-beta.19).
+- `g.player` and the `g.video` node: video, with its sound, played by
+  GStreamer. A player (`src` a path or a URI; `playing`, `loop`, `muted`,
+  `volume`, `on_ended`, `on_error`) has `state`, `position`, `duration`,
+  `width` and `height`, and `play`, `pause`, `toggle`, `seek` (to the
+  keyframe, or `exact`), `open` and `close`; paused, its first frame shows.
+  A phone's video is turned upright as its file says. A `g.video` shows a
+  player's frames, `fit` contain unless said; one player can be shown by
+  several. Frames are copied from memory for now (decoding on the GPU and
+  drawing without a copy come next). GStreamer and its base and good
+  plugins are now dependencies; gst-libav, gst-plugin-va and
+  gst-plugins-bad optional.
+- An external picture's `src` may end in its own size (`…/WxH`), and is
+  then placed as its box's `fit` says rather than stretched.
 - `@genoma/localsend`: files to and from the devices nearby in
   LocalSend's protocol (v2), with no LocalSend program. `start` serves on
   port 53317 (HTTPS, a self-signed certificate kept in

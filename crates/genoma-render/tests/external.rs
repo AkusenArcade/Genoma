@@ -201,3 +201,21 @@ fn a_frost_masked_by_a_picture_not_drawn_is_shown() {
     let m = &rgba[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 4];
     assert!(m[0] > 60 && m[2] > 60, "the frost, both colours blurred together at the seam: {m:?}");
 }
+
+#[test]
+fn pictures_bring_and_rename_from_another_thread() {
+    let Some(r) = renderer() else { return };
+    // A video player's handle, kept by somebody with no renderer: the same
+    // buffer brought again holds the newer frame, under a new key.
+    let pictures = r.pictures();
+    std::thread::spawn(move || {
+        pictures.bring(3, pixels([0, 0, 255, 255])).expect("bring");
+        pictures.name(9, 3, None);
+        pictures.bring(3, pixels([255, 0, 0, 255])).expect("bring");
+        pictures.name(10, 3, Some(9));
+    })
+    .join()
+    .unwrap();
+    assert_eq!(centre(&r, picture(10, 0)), [0, 0, 255, 255]);
+    assert_eq!(centre(&r, picture(9, 0))[3], 0, "the key before shows nothing");
+}

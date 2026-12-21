@@ -1683,6 +1683,34 @@ fn replaced(id: SurfaceId, waiting: &VecDeque<Message>) -> bool {
     false
 }
 
+/// Pictures handed to the render thread from anywhere: what
+/// [`Renderer::bring`], [`Renderer::name`] and [`Renderer::drop_buffer`] do,
+/// for a part of the program that has no renderer of its own (a video
+/// player's frames, `genoma-script`).
+#[derive(Clone)]
+pub struct Pictures {
+    tx: mpsc::Sender<Message>,
+}
+
+impl Pictures {
+    /// A picture made elsewhere, kept as `buffer` (replacing what it held).
+    pub fn bring(&self, buffer: u64, what: external::External) -> Result<(), String> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Message::Bring { buffer, what, reply });
+        answer.recv().unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// Images of `key` show `buffer` from now on, and `before` nothing.
+    pub fn name(&self, key: u64, buffer: u64, before: Option<u64>) {
+        let _ = self.tx.send(Message::Name { key, buffer, before });
+    }
+
+    /// The buffer is done with, and every key that showed it.
+    pub fn drop_buffer(&self, buffer: u64) {
+        let _ = self.tx.send(Message::DropBuffer(buffer));
+    }
+}
+
 /// The main thread's handle on the render thread.
 pub struct Renderer {
     tx: mpsc::Sender<Message>,
@@ -1837,6 +1865,11 @@ impl Renderer {
         let (reply, answer) = mpsc::channel();
         let _ = self.tx.send(Message::Formats(reply));
         answer.recv().unwrap_or_default()
+    }
+
+    /// A handle that brings and names pictures, for others to keep.
+    pub fn pictures(&self) -> Pictures {
+        Pictures { tx: self.tx.clone() }
     }
 
     /// A picture made elsewhere, kept as `buffer`.
