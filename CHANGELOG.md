@@ -73,6 +73,11 @@ changes what a shell sees.
   transfer in at a time. Port 53317, TCP and UDP, must be open in a
   firewall.
 
+### Fixed
+
+- A frosted glass (`backdrop_blur`) fades with its node: faded out, it no
+  longer leaves its frost on the surface.
+
 ## 0.1.42 — 2026-12-17
 
 ### Fixed

@@ -4050,11 +4050,13 @@ fn collect(
         let ([x, y, w, h], _) = place(tree, node, parent, parent_exact, scale);
         out.under = under_for_shader(node, [x, y, w, h], scale, out);
     }
-    // Frosted: what is drawn so far under its shape, blurred, laid first.
-    if let Some(n) = tree.get_node_context(node).filter(|n| n.present && n.backdrop_blur > 0.0) {
+    // Frosted: what is drawn so far under its shape, blurred, laid first,
+    // as faded as the node: a glass faded out leaves no frost behind.
+    if let Some(n) = tree.get_node_context(node).filter(|n| n.present && n.backdrop_blur > 0.0 && alpha * n.opacity > 0.0) {
         let ([x, y, w, h], _) = place(tree, node, parent, parent_exact, scale);
         let radius = if n.kind == Kind::Capsule { n.radius.unwrap_or(h / 2.0).min(w.min(h) / 2.0) } else { n.radius.unwrap_or(0.0) };
-        backdrop(u64::from(node), [x * scale, y * scale, w * scale, h * scale], radius * scale, n.backdrop_blur * scale, out);
+        let faded = alpha * n.opacity;
+        backdrop(u64::from(node), [x * scale, y * scale, w * scale, h * scale], radius * scale, n.backdrop_blur * scale, faded, out);
     }
     let present = tree.get_node_context(node).is_some_and(|n| n.present);
     let is_mask = present && out.mask.is_some() && tree.get_node_context(node).is_some_and(|n| n.mask);
@@ -4209,7 +4211,7 @@ fn under_for_shader(node: NodeId, rect: [f32; 4], scale: f32, out: &mut Out) -> 
 /// blurred over `sigma` and laid inside the rectangle, its corners rounded
 /// by `radius`: frosted glass. What is under is taken within three spreads
 /// of it, so only a change there blurs again.
-fn backdrop(node: u64, rect: [f32; 4], radius: f32, sigma: f32, out: &mut Out) {
+fn backdrop(node: u64, rect: [f32; 4], radius: f32, sigma: f32, alpha: f32, out: &mut Out) {
     let margin = (sigma * 3.0).ceil();
     let area = [
         (rect[0] - margin).max(0.0).floor(),
@@ -4252,7 +4254,7 @@ fn backdrop(node: u64, rect: [f32; 4], radius: f32, sigma: f32, out: &mut Out) {
             (rect[1] + rect[3] - area[1]) / size[1],
         ],
         radius,
-        alpha: 1.0,
+        alpha,
         clip: out.clip,
         fade: out.fade_of(),
         transform: Rect::IDENTITY,
@@ -7025,6 +7027,14 @@ mod tests {
         assert_eq!(list.rects.len(), 2, "both cards still drawn, the glass over its frost");
         // The glass's own name: the same frame after frame.
         assert_eq!(scene.draw_list(1.0).groups[0].key, g.key);
+        // Faded, its frost fades with it; faded out, none is left behind.
+        assert_eq!(i.alpha, 1.0);
+        scene.set(glass, Prop::Opacity, Value::Number(0.5), None).unwrap();
+        let list = scene.draw_list(1.0);
+        let i = list.images.iter().find(|i| i.key == g.key).expect("the frosted image");
+        assert_eq!(i.alpha, 0.5);
+        scene.set(glass, Prop::Opacity, Value::Number(0.0), None).unwrap();
+        assert!(scene.draw_list(1.0).groups.is_empty());
     }
 
     #[test]
