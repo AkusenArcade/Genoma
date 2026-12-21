@@ -6,6 +6,16 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `g.palette { src, size, colours, on_done(colours, width, height) }`: the
+  colours of a picture, found off the frame by k-means in Oklab (seeded the
+  same way each time, so a picture always gives the same colours), the most
+  used first, each `{ l, a, b, share, colour }`. Read once per picture: a
+  wallpaper's colours to cycle (Bioma's colour cycling) or to theme with.
+
 ## 0.1.44 — 2026-12-21
 
 ### Fixed

@@ -831,6 +831,14 @@ contours: (t: { [string]: any }) -> ()
 
 g.contours { src, size, most, shortest, on_done(lines, width, height) }: the outlines in a picture, found off the frame. Each line is { x1, y1, x2, y2, … } from 0 to 1 of the picture, longest first; width and height its own size in pixels; nil for a picture that cannot be read. Read once per picture: a wallpaper's lines for something to travel along.
 
+### `g.palette`
+
+```luau
+palette: (t: { [string]: any }) -> ()
+```
+
+g.palette { src, size, colours, on_done(colours, width, height) }: the colours of a picture, found off the frame (k-means in Oklab), the most used first, each { l, a, b, share, colour }: Oklab lightness and axes, the share of the picture's pixels nearest to it, "#rrggbb". size is the long side it is read at (256), colours how many at most (16). nil for a picture that cannot be read. Read once per picture: a wallpaper's colours, to cycle them or to theme with them.
+
 ### `g.greetd`
 
 ```luau

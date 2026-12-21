@@ -23,6 +23,7 @@ mod terminal;
 mod keys;
 mod auth;
 mod contours;
+mod palette;
 mod directory;
 mod files;
 mod colour;
@@ -3849,6 +3850,9 @@ impl Script {
         // same channel into the loop.
         let f = get_dbus.clone();
         g.set("contours", lua.create_function(move |_, t: Table| contours::start(&f()?, t))?)?;
+        // g.palette { … }: a picture's colours, the same way.
+        let f = get_dbus.clone();
+        g.set("palette", lua.create_function(move |_, t: Table| palette::start(&f()?, t))?)?;
         // g.pam.start { … }: PAM, through the same channel into the loop.
         let pam_table = lua.create_table()?;
         let f = get_dbus;

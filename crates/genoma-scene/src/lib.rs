@@ -8,6 +8,7 @@
 //! only then.
 
 pub mod contours;
+pub mod palette;
 mod distance;
 pub mod field;
 pub mod grid;

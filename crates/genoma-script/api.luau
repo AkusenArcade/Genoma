@@ -995,6 +995,14 @@ export type G = {
     -- cannot be read. Read once per picture: a wallpaper's lines for
     -- something to travel along.
     contours: (t: { [string]: any }) -> (),
+    -- g.palette { src, size, colours, on_done(colours, width, height) }:
+    -- the colours of a picture, found off the frame (k-means in Oklab), the
+    -- most used first, each { l, a, b, share, colour }: Oklab lightness and
+    -- axes, the share of the picture's pixels nearest to it, "#rrggbb".
+    -- size is the long side it is read at (256), colours how many at most
+    -- (16). nil for a picture that cannot be read. Read once per picture: a
+    -- wallpaper's colours, to cycle them or to theme with them.
+    palette: (t: { [string]: any }) -> (),
     -- g.greetd { on_auth_message(message, kind), on_ready, on_launched,
     -- on_failure(description), on_error }.
     greetd: (t: { [string]: any }) -> Greetd,
