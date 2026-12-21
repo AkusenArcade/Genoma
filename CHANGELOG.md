@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Fixed
+
+- `@genoma/localsend` shows its certificate when it sends: a phone's
+  LocalSend asks for one and ended the handshake without it
+  ("CertificateRequired"), so nothing was sent.
+
 ## 0.1.43 — 2026-12-21
 
 ### Added
