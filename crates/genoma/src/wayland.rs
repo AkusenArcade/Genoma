@@ -149,6 +149,20 @@ enum PopupParent {
     Window(Window),
 }
 
+/// A popup dragged by a `move_window` node. Moved by the pointer's
+/// relative motion where the compositor tells it (`slid`, summed): it does
+/// not depend on where the popup is, which changes under the pointer as it
+/// moves, a configure behind. Without it (a finger), by where the pointer
+/// is over the popup and where the compositor said it put it (`press`,
+/// in the parent's units).
+#[derive(Clone, Copy, Debug)]
+struct PopupDrag {
+    press: (f32, f32),
+    from: (i32, i32),
+    slid: (f64, f64),
+    relative: bool,
+}
+
 /// An open popup's own Wayland objects.
 struct PopupRole {
     popup: Popup,
@@ -303,11 +317,15 @@ struct Surface {
     offset_wish: (i32, i32),
     /// Where the compositor put a popup, from its parent's corner, and how
     /// far the hand has moved it (a `move_window` node dragged), until it
-    /// closes; while it is being moved, where the press was in the
-    /// parent's units and the move it started from.
+    /// closes; the drag while it is being moved.
     popup_at: (i32, i32),
     moved: (i32, i32),
-    moving: Option<((f32, f32), (i32, i32))>,
+    moving: Option<PopupDrag>,
+    /// A popup's reposition sent and not yet answered by a configure (when),
+    /// and whether another is owed once it is: one at a time, else every
+    /// motion of a drag asked again before the last was drawn.
+    relocating: Option<Instant>,
+    relocate_again: bool,
     /// A window's title as its function gives it now.
     title_wish: Option<String>,
     /// Whether a window wants the whole screen, when its description says.
@@ -375,6 +393,8 @@ impl Surface {
             popup_at: (0, 0),
             moved: (0, 0),
             moving: None,
+            relocating: None,
+            relocate_again: false,
             title_wish: None,
             fullscreen_wish: None,
             parent_wish: None,
@@ -425,6 +445,9 @@ pub struct App {
     next_id: SurfaceId,
     handle: Option<LoopHandle<'static, App>>,
     pointer: Option<wl_pointer::WlPointer>,
+    /// zwp_relative_pointer_v1, where offered: a popup dragged by hand.
+    relative: Option<smithay_client_toolkit::seat::relative_pointer::RelativePointerState>,
+    relative_pointer: Option<smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1>,
     /// `wp-cursor-shape`: the pointer's shape by name, drawn by the
     /// compositor in the user's cursor theme. The device is the pointer's.
     cursor_shapes: Option<CursorShapeManager>,
@@ -600,6 +623,8 @@ impl App {
             next_id: 1,
             handle: None,
             pointer: None,
+            relative: Some(smithay_client_toolkit::seat::relative_pointer::RelativePointerState::bind(&globals, &qh)),
+            relative_pointer: None,
             cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
             shortcuts_inhibit: globals.bind(&qh, 1..=1, Ignore).ok(),
             idle_inhibit: globals.bind(&qh, 1..=1, Ignore).ok(),
@@ -1107,6 +1132,8 @@ impl App {
         // Opened again, it opens where its description puts it.
         s.moved = (0, 0);
         s.moving = None;
+        s.relocating = None;
+        s.relocate_again = false;
         let Role::Popup(Some(open)) = std::mem::replace(&mut s.role, Role::Popup(None)) else { return };
         if s.target_made {
             if let Some(renderer) = &self.renderer {
@@ -1177,6 +1204,12 @@ impl App {
             self.close_popup(i);
             return;
         }
+        // One at a time: asked again once the last is answered. A
+        // compositor that never answers is not waited for past a moment.
+        if self.surfaces[i].relocating.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+            self.surfaces[i].relocate_again = true;
+            return;
+        }
         let Some(positioner) = self.positioner(i, anchor) else { return };
         let s = &self.surfaces[i];
         let offset = (s.offset_wish.0 + s.moved.0, s.offset_wish.1 + s.moved.1);
@@ -1186,6 +1219,8 @@ impl App {
             open.offset = offset;
             open.popup.reposition(&positioner, 0);
             open.popup.wl_surface().commit();
+            self.surfaces[i].relocating = Some(Instant::now());
+            self.surfaces[i].relocate_again = false;
         } else {
             // Opened again, at once, where it is now: without the grab.
             self.close_popup(i);
@@ -2878,7 +2913,7 @@ impl App {
             // popup moving under the pointer does not move it again.
             if self.surfaces[i].role.is_popup() {
                 let s = &mut self.surfaces[i];
-                s.moving = Some(((x + s.popup_at.0 as f32, y + s.popup_at.1 as f32), s.moved));
+                s.moving = Some(PopupDrag { press: (x + s.popup_at.0 as f32, y + s.popup_at.1 as f32), from: s.moved, slid: (0.0, 0.0), relative: false });
                 return;
             }
             if self.press_title(i, serial) {
@@ -2949,10 +2984,16 @@ impl App {
 
     /// The pointer or the first finger moving, pressed.
     fn pointer_motion(&mut self, i: usize, x: f32, y: f32) {
-        if let Some(((px, py), (mx, my))) = self.surfaces[i].moving {
+        if let Some(drag) = self.surfaces[i].moving {
+            // The relative motion moves it; this one, measured against a
+            // place that may be a configure behind, only without it, and
+            // not while a move is on its way.
             let s = &mut self.surfaces[i];
+            if drag.relative || s.relocating.is_some() {
+                return;
+            }
             let (gx, gy) = (x + s.popup_at.0 as f32, y + s.popup_at.1 as f32);
-            let moved = (mx + (gx - px).round() as i32, my + (gy - py).round() as i32);
+            let moved = (drag.from.0 + (gx - drag.press.0).round() as i32, drag.from.1 + (gy - drag.press.1).round() as i32);
             if moved != s.moved {
                 s.moved = moved;
                 self.reposition(i);
@@ -3558,6 +3599,12 @@ impl PopupHandler for App {
         // A configure must be answered with a buffer, frame callback or not.
         s.frame_pending = false;
         self.draw(i);
+        // A move answered: the one owed since, if any.
+        let s = &mut self.surfaces[i];
+        let again = s.relocating.take().is_some() && std::mem::take(&mut s.relocate_again);
+        if again {
+            self.reposition(i);
+        }
     }
 
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
@@ -3870,6 +3917,10 @@ impl SeatHandler for App {
             if let (Some(pointer), Some(shapes)) = (&self.pointer, &self.cursor_shapes) {
                 self.cursor_device = Some(shapes.get_shape_device(pointer, qh));
             }
+            // The pointer's motion as such, for a popup dragged by hand.
+            if let (Some(pointer), Some(relative)) = (&self.pointer, &self.relative) {
+                self.relative_pointer = relative.get_relative_pointer(pointer, qh).ok();
+            }
             // The touchpad's pinch, swipe and hold, where the compositor
             // offers them. The objects live as long as the connection.
             if let (Some(pointer), Some(gestures)) = (&self.pointer, &self.pointer_gestures) {
@@ -3935,6 +3986,30 @@ impl KeyboardHandler for App {
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: Modifiers, _: RawModifiers, _: u32) {
         self.modifiers = modifiers;
         self.tell_modifiers(modifiers);
+    }
+}
+
+impl smithay_client_toolkit::seat::relative_pointer::RelativePointerHandler for App {
+    /// The pointer moved, as such: a popup being dragged follows it.
+    fn relative_pointer_motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        _: &wl_pointer::WlPointer,
+        event: smithay_client_toolkit::seat::relative_pointer::RelativeMotionEvent,
+    ) {
+        let Some(i) = self.surfaces.iter().position(|s| s.moving.is_some()) else { return };
+        let s = &mut self.surfaces[i];
+        let Some(drag) = s.moving.as_mut() else { return };
+        drag.relative = true;
+        drag.slid.0 += event.delta.0;
+        drag.slid.1 += event.delta.1;
+        let moved = (drag.from.0 + drag.slid.0.round() as i32, drag.from.1 + drag.slid.1.round() as i32);
+        if moved != s.moved {
+            s.moved = moved;
+            self.reposition(i);
+        }
     }
 }
 

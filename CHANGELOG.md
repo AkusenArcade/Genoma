@@ -19,9 +19,11 @@ changes what a shell sees.
   where its side and alignment put it, along with the compositor's
   `xdg_positioner.set_offset`.
 - `move_window` on a node of a `g.popup`: dragging it moves the popup
-  anywhere on the screen, measured from where the compositor has put it
-  (so the popup moving under the pointer does not move it again), until it
-  closes. A floating preview the hand can put aside (Rizoma's glance).
+  anywhere on the screen, until it closes. A floating preview the hand can
+  put aside (Rizoma's glance). It follows the pointer's relative motion
+  (`zwp_relative_pointer_v1`), which does not depend on where the popup
+  is; a finger, without it, by where it is over the popup. One reposition
+  at a time, the next once the last is configured.
 
 ## 0.1.44 — 2026-12-21
 
