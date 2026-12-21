@@ -37,7 +37,7 @@ mod values;
 pub mod io;
 mod svg;
 mod thumbnails;
-mod video;
+pub mod video;
 
 use genoma_core::{
     reactive::{Effect, Scope, Signal, current_owner, detached, on_cleanup, owned_by},

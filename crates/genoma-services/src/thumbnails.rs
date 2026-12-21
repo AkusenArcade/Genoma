@@ -2,9 +2,10 @@
 //! freedesktop program shares (`~/.cache/thumbnails`): what Nautilus made
 //! is used here, and what is made here by Nautilus.
 //!
-//! PNG, JPEG, WebP, GIF and SVG are made in the process; the rest by the
-//! thumbnailers installed (`/usr/share/thumbnailers`), each shut in a
-//! sandbox of its own where bubblewrap is there: a folder only looked at
+//! PNG, JPEG, WebP, GIF and SVG are made in the process; videos by Genoma
+//! itself (`genoma thumbnail-video`, GStreamer) in another; the rest by the
+//! thumbnailers installed (`/usr/share/thumbnailers`). Each process shut in
+//! a sandbox of its own where bubblewrap is there: a folder only looked at
 //! runs a video decoder over files from anywhere.
 
 use std::{
@@ -101,7 +102,9 @@ impl Thumbnailer {
         let cache = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
-        Thumbnailer::new(cache.join("thumbnails"), installed(&data_dirs()))
+        let mut commands = installed(&data_dirs());
+        commands.extend(own_videos());
+        Thumbnailer::new(cache.join("thumbnails"), commands)
     }
 
     /// Whether files of this type can have one.
@@ -218,6 +221,18 @@ impl Thumbnailer {
                     }
                 }
                 c.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+                // A program outside /usr (Genoma run from where it was built,
+                // for its own videos), seen where it is.
+                if let Some(program) = words.first().map(Path::new).filter(|p| p.is_absolute() && !p.starts_with("/usr") && p.is_file()) {
+                    c.arg("--ro-bind").arg(program).arg(program);
+                }
+                // GStreamer's list of its plugins, read rather than made
+                // again by every thumbnail.
+                let home = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")));
+                if let Some(registry) = home.map(|c| c.join(format!("gstreamer-1.0/registry.{}.bin", std::env::consts::ARCH))).filter(|r| r.is_file()) {
+                    c.arg("--ro-bind").arg(&registry).arg("/tmp/gst-registry.bin");
+                    c.args(["--setenv", "GST_REGISTRY", "/tmp/gst-registry.bin", "--setenv", "GST_REGISTRY_UPDATE", "no"]);
+                }
                 c.arg("--ro-bind").arg(path).arg(&inside);
                 c.arg("--bind").arg(dir).arg(dir);
                 c.args(["--chdir", "/"]);
@@ -261,6 +276,27 @@ impl Thumbnailer {
         let image = limited(image::ImageReader::open(&out).ok()?).decode().ok()?;
         Some(fit(image, size.pixels()))
     }
+}
+
+/// The types of video Genoma pictures itself, in a process of its own
+/// (`genoma thumbnail-video`): before any thumbnailer installed, so a video
+/// looks the same in every Genoma program, upright as its file says, with
+/// nothing else to install.
+const VIDEOS: [&str; 20] = [
+    "video/mp4", "video/x-m4v", "video/matroska", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo",
+    "video/vnd.avi", "video/mpeg", "video/mp2t", "video/ogg", "video/x-ogm+ogg", "video/x-theora+ogg", "video/3gpp",
+    "video/3gpp2", "video/x-flv", "video/x-ms-wmv", "video/vnd.radgamettools.bink", "application/mxf", "video/av1",
+];
+
+/// Genoma's own command for each of `VIDEOS`, when it is the program
+/// running (a path with no space: commands are split on them).
+fn own_videos() -> Vec<(String, String)> {
+    let Ok(exe) = std::env::current_exe() else { return Vec::new() };
+    let exe = exe.to_string_lossy().into_owned();
+    if exe.contains(char::is_whitespace) || !exe.ends_with("/genoma") {
+        return Vec::new();
+    }
+    VIDEOS.iter().map(|m| (m.to_string(), format!("{exe} thumbnail-video %i %o %s"))).collect()
 }
 
 /// The types pictured in the process.

@@ -35,6 +35,11 @@ changes what a shell sees.
   off). GStreamer and its base and good
   plugins are now dependencies; gst-libav, gst-plugin-va and
   gst-plugins-bad optional.
+- Thumbnails of videos (`@genoma/thumbnails`) are Genoma's own: a frame a
+  tenth of the way in, upright as the file says, made by
+  `genoma thumbnail-video` in the same sandbox as other thumbnailers
+  (GStreamer's plugin list read, not made again each time), before any
+  thumbnailer installed. ffmpegthumbnailer is no longer needed for them.
 - An external picture's `src` may end in its own size (`…/WxH`), and is
   then placed as its box's `fit` says rather than stretched.
 - `@genoma/localsend`: files to and from the devices nearby in

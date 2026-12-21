@@ -112,6 +112,11 @@ stills; a video's poster frame for thumbnails comes from the thumbnail service (
 4. **Previews.** The thumbnail service learns videos: a frame at 10% of the length, written to the
    freedesktop thumbnail cache like the others, so Rizoma shows them. Hover-scrub (a frame at the
    pointer's place along the thumbnail) on the same player with exact seeks.
+   *Thumbnails built 2026-12-21:* `genoma thumbnail-video IN OUT SIZE` (`video::still`: playbin,
+   video only, VA ranked out as the sandbox has no GPU, keyframe at 10%, videoflip auto), run by
+   the thumbnail service for 20 video types before installed thumbnailers, in bubblewrap with
+   Genoma's binary (when outside /usr) and GStreamer's registry bound read-only. 4K phone file:
+   0.7 s; without the registry the sandbox rebuilt it each time (seconds).
 5. **Then the app**: Fitocromo, the image and video viewer (its own plan: the simple form for
    Rizoma's Space preview, growing into the full viewer; found in launchers as Media player, Image
    viewer, Video player).

@@ -1182,6 +1182,63 @@ pub fn video(lua: &Lua, t: Table) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// A frame of a video file a tenth of the way in (the keyframe there),
+/// upright, as tight RGBA rows: what its thumbnail shows
+/// (`genoma thumbnail-video`). Decoded in memory: a thumbnailer runs in a
+/// sandbox with no GPU, so VA's decoders are left aside.
+pub fn still(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
+    gst::init().map_err(|e| format!("GStreamer: {e}"))?;
+    for feature in gst::Registry::get().features_by_plugin("va") {
+        feature.set_rank(gst::Rank::NONE);
+    }
+    let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    let uri = gst::glib::filename_to_uri(&path, None).map_err(|e| e.to_string())?;
+    let caps = gst::Caps::builder("video/x-raw").field("format", "RGBA").field("pixel-aspect-ratio", gst::Fraction::new(1, 1)).build();
+    let sink = gst_app::AppSink::builder().caps(&caps).sync(false).build();
+    let playbin = gst::ElementFactory::make("playbin").property("uri", uri.as_str()).build().map_err(|e| format!("no playbin: {e}"))?;
+    playbin.set_property("video-sink", &sink);
+    playbin.set_property_from_str("flags", "video");
+    if let Ok(flip) = gst::ElementFactory::make("videoflip").property_from_str("video-direction", "auto").build() {
+        playbin.set_property("video-filter", &flip);
+    }
+    let bus = playbin.bus().ok_or("no bus")?;
+    let settle = || -> Result<(), String> {
+        match bus.timed_pop_filtered(gst::ClockTime::from_seconds(8), &[gst::MessageType::AsyncDone, gst::MessageType::Error]) {
+            Some(m) => match m.view() {
+                gst::MessageView::Error(e) => Err(e.error().to_string()),
+                _ => Ok(()),
+            },
+            None => Err("no frame in 8 s".into()),
+        }
+    };
+    let result = (|| {
+        playbin.set_state(gst::State::Paused).map_err(|_| "it could not be opened".to_string())?;
+        settle()?;
+        if let Some(length) = playbin.query_duration::<gst::ClockTime>().filter(|d| d.nseconds() > 0) {
+            let at = gst::ClockTime::from_nseconds(length.nseconds() / 10);
+            if playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, at).is_ok() {
+                settle()?;
+            }
+        }
+        let sample = sink.try_pull_preroll(gst::ClockTime::from_seconds(8)).ok_or("no frame")?;
+        let caps = sample.caps().ok_or("no caps")?;
+        let info = gst_video::VideoInfo::from_caps(caps).map_err(|e| e.to_string())?;
+        let buffer = sample.buffer().ok_or("no buffer")?;
+        let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info).map_err(|e| e.to_string())?;
+        let (width, height) = (frame.width(), frame.height());
+        let stride = frame.plane_stride()[0] as usize;
+        let plane = frame.plane_data(0).map_err(|e| e.to_string())?;
+        let row = width as usize * 4;
+        let mut data = Vec::with_capacity(row * height as usize);
+        for y in 0..height as usize {
+            data.extend_from_slice(plane.get(y * stride..y * stride + row).ok_or("short frame")?);
+        }
+        Ok((width, height, data))
+    })();
+    let _ = playbin.set_state(gst::State::Null);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

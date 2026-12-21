@@ -1832,6 +1832,7 @@ export type Thumbnails = {
     -- entry's `modified` and a file that changes is pictured again, and one
     -- that has not is not looked at; its `mime` saves finding it out. Not
     -- made of what is on a network, only shown when it is there already.
+    -- A video's is Genoma's own: a frame a tenth of the way in, upright.
     of: (self: Thumbnails, path: string, options: { size: ("normal" | "large" | "x-large" | "xx-large")?, modified: number?, mime: string? }?) -> string?,
     -- Whether files of a type can have one.
     can: (self: Thumbnails, mime: string) -> boolean,
