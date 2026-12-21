@@ -3206,6 +3206,13 @@ A track of a g.player's sound or subtitles.
 | `title` | `string` |  |
 | `codec` | `string` |  |
 
+### PictureTaken
+
+| Field | Type | |
+|---|---|---|
+| `make` | `string?, model: string?, lens: string?, exposure: number?, aperture: number?` |  |
+| `iso` | `number?, focal: number?, when: string?, latitude: number?, longitude: number?` |  |
+
 ### Picture
 
 A still picture on the GPU (g.picture), shown by g.video nodes: decoded once at its full size (up to the GPU's largest texture, 8192 a side or more), upright and in sRGB, with copies at half, a quarter… down to 512, the one drawn picked by the size it is seen at. Its first frame only, for an animated file (g.image plays them); no SVG (g.image draws them at any size).
@@ -3216,6 +3223,7 @@ A still picture on the GPU (g.picture), shown by g.video nodes: decoded once at 
 | `width` | `number` | Its file's own size, upright and turned, pixels (0 before it is read). |
 | `height` | `number` |  |
 | `reduced` | `boolean` | Larger than a texture may be: decoded smaller than its own size. |
+| `taken` | `PictureTaken?` | How a photograph was taken, from its EXIF: nil when it says nothing. exposure in seconds, focal in millimetres, when as the camera wrote it ("2026:08:08 13:25:27 +02:00"), latitude/longitude in degrees. |
 | `error` | `string` |  |
 | `src` | `string` | The file shown ("" when none). |
 | `frame` | `string?` | What a g.video shows: the largest copy's source, nil before it is read. |
@@ -3250,6 +3258,8 @@ A video played (g.player), shown by g.video nodes.
 | `pause` | `(self: Player) -> ()` |  |
 | `toggle` | `(self: Player) -> ()` |  |
 | `seek` | `(self: Player, seconds: number, options: { exact: boolean? }?) -> ()` | p:seek(seconds, { exact = true }): to the keyframe before by default (fast); exact reaches the very frame (scrubbing a still). |
+| `step` | `(self: Player, n: number?) -> ()` | n frames on (1 by default), or back when negative: paused there. |
+| `still` | `(self: Player, path: string, done: ((why: string?) -> ())?) -> ()` | The frame shown, written to `path` as a PNG (decoded again on a thread); done(why) after, why nil when it was written. |
 | `open` | `(self: Player, src: string, options: { subtitles: string? }?) -> ()` | p:open(src, { subtitles = path }): another video in the same player. |
 | `close` | `(self: Player) -> ()` | p:close(): stopped and its frames let go; open plays again. |
 

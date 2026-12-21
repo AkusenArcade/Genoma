@@ -12,6 +12,9 @@ fn main() {
         Ok(p) => {
             println!("{input}: {}x{} in {:.0} ms, size {:?}", p.width(), p.height(), started.elapsed().as_secs_f64() * 1000.0, genoma_picture::size(std::path::Path::new(input)));
             p.save(output).unwrap();
+            if let Some(t) = genoma_picture::taken(std::path::Path::new(input)) {
+                println!("{t:?}");
+            }
         }
         Err(e) => {
             eprintln!("{input}: {e}");

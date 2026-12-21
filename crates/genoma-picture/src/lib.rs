@@ -223,6 +223,79 @@ fn is_srgb(p: &moxcms::ColorProfile) -> bool {
     near(p.red_colorant, s.red_colorant) && near(p.green_colorant, s.green_colorant) && near(p.blue_colorant, s.blue_colorant)
 }
 
+/// What a photograph's EXIF says of how it was taken: each field when the
+/// file has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Taken {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    /// Seconds.
+    pub exposure: Option<f64>,
+    /// The f-number.
+    pub aperture: Option<f64>,
+    pub iso: Option<u32>,
+    /// Millimetres.
+    pub focal: Option<f64>,
+    /// As the camera wrote it, "2026:08:08 13:25:27", with its offset when
+    /// there is one ("+02:00").
+    pub when: Option<String>,
+    /// Degrees, north and east positive.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+}
+
+/// The EXIF of the picture at `path` (JPEG, TIFF, HEIF, AVIF, PNG, WebP),
+/// or None when it has none.
+pub fn taken(path: &Path) -> Option<Taken> {
+    use exif::{In, Tag, Value};
+    let exif = exif::Reader::new().read_from_container(&mut BufReader::new(File::open(path).ok()?)).ok()?;
+    let field = |tag: Tag| exif.get_field(tag, In::PRIMARY);
+    let text = |tag: Tag| -> Option<String> {
+        match &field(tag)?.value {
+            Value::Ascii(parts) => {
+                let t = parts.iter().map(|p| String::from_utf8_lossy(p).trim().to_owned()).collect::<Vec<_>>().join(" ");
+                (!t.is_empty()).then_some(t)
+            }
+            _ => None,
+        }
+    };
+    let number = |tag: Tag| -> Option<f64> {
+        match &field(tag)?.value {
+            Value::Rational(r) => r.first().filter(|r| r.denom != 0).map(|r| r.to_f64()),
+            Value::SRational(r) => r.first().filter(|r| r.denom != 0).map(|r| r.to_f64()),
+            Value::Short(v) => v.first().map(|v| *v as f64),
+            Value::Long(v) => v.first().map(|v| *v as f64),
+            _ => None,
+        }
+    };
+    let degrees = |tag: Tag, reference: Tag, negative: &str| -> Option<f64> {
+        let Value::Rational(dms) = &field(tag)?.value else { return None };
+        if dms.len() < 3 || dms.iter().any(|r| r.denom == 0) {
+            return None;
+        }
+        let d = dms[0].to_f64() + dms[1].to_f64() / 60.0 + dms[2].to_f64() / 3600.0;
+        Some(if text(reference).is_some_and(|r| r.eq_ignore_ascii_case(negative)) { -d } else { d })
+    };
+    let when = text(Tag::DateTimeOriginal).or_else(|| text(Tag::DateTime)).map(|w| match text(Tag::OffsetTimeOriginal) {
+        Some(offset) => format!("{w} {offset}"),
+        None => w,
+    });
+    let taken = Taken {
+        make: text(Tag::Make),
+        model: text(Tag::Model),
+        lens: text(Tag::LensModel),
+        exposure: number(Tag::ExposureTime),
+        aperture: number(Tag::FNumber),
+        iso: number(Tag::PhotographicSensitivity).map(|v| v as u32),
+        focal: number(Tag::FocalLength),
+        when,
+        latitude: degrees(Tag::GPSLatitude, Tag::GPSLatitudeRef, "S"),
+        longitude: degrees(Tag::GPSLongitude, Tag::GPSLongitudeRef, "W"),
+    };
+    (taken != Taken::default()).then_some(taken)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

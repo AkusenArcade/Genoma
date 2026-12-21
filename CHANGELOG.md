@@ -41,6 +41,10 @@ changes what a shell sees.
   photograph seen whole); `turn` turns the view. `g.video` shows it, and
   takes `view = { x, y, w, h, scale }`: the part seen, so zoom and pan never
   decode again (for a g.player's frames too).
+  `taken` is how a photograph was taken (camera, lens, exposure, aperture,
+  ISO, focal length, date, place), from its EXIF.
+- `player:step(n)`: n frames on or back, paused there; `player:still(path,
+  done)`: the frame shown written as a PNG, decoded again on a thread.
 - Pictures are read by one new crate, `genoma-picture`, for `g.image` and
   for thumbnails: HEIC and AVIF (libheif), JPEG XL, TIFF and BMP besides
   PNG, JPEG, WebP and GIF; each upright as its file says (EXIF orientation,

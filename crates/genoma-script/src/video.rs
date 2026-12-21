@@ -853,6 +853,55 @@ impl Player {
         let _ = p.set_state(if on { gst::State::Playing } else { gst::State::Paused });
     }
 
+    /// The length of one of the video's frames, seconds, from its stream.
+    fn frame_length(&self) -> Option<f64> {
+        let p = self.pipeline.borrow().clone()?;
+        let pad = p.emit_by_name::<Option<gst::Pad>>("get-video-pad", &[&0i32])?;
+        let caps = pad.current_caps()?;
+        let rate = caps.structure(0)?.get::<gst::Fraction>("framerate").ok()?;
+        (rate.numer() > 0 && rate.denom() > 0).then(|| rate.denom() as f64 / rate.numer() as f64)
+    }
+
+    /// `n` frames on (back, when negative), paused there.
+    fn step(self: &Rc<Self>, n: i64) {
+        let Some(length) = self.frame_length() else { return };
+        if self.wanted.get() {
+            self.set_playing(false);
+        }
+        let now = self.position.get_untracked().unwrap_or(0.0);
+        let frame = (now / length).round() + n as f64;
+        // A quarter into the frame: an exact seek shows the one it falls in.
+        self.seek((frame.max(0.0) + 0.25) * length, true);
+    }
+
+    /// The frame shown, written to `path` as a PNG: decoded again in
+    /// memory on a thread (a frame on the GPU cannot be read here), and
+    /// `done` told, with what went wrong if anything did.
+    fn still(&self, path: std::path::PathBuf, done: Option<mlua::Function>) -> mlua::Result<()> {
+        let uri = uri_of(&self.src.borrow()).map_err(err)?;
+        let at = self.position.get_untracked().unwrap_or(0.0);
+        crate::io::off_loop(
+            &self.host,
+            &self.stop,
+            "player-still",
+            move || {
+                let (w, h, data) = frame_at(&uri, Some(at))?;
+                let image = image::RgbaImage::from_raw(w, h, data).ok_or("a frame of the wrong size")?;
+                image.save_with_format(&path, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))
+            },
+            move |result| {
+                if let Err(why) = &result {
+                    log::warn!("g.player still: {why}");
+                }
+                if let Some(f) = done
+                    && let Err(e) = f.call::<()>(result.err())
+                {
+                    log::error!("g.player still: {e}");
+                }
+            },
+        )
+    }
+
     fn seek(&self, at: f64, exact: bool) {
         let Some(p) = self.pipeline.borrow().clone() else { return };
         let at = at.max(0.0);
@@ -1067,6 +1116,14 @@ impl UserData for PlayerRef {
             }
             Ok(())
         });
+        // player:step(n): n frames on, or back, paused there.
+        methods.add_function("step", |_, (ud, n): (mlua::AnyUserData, Option<i64>)| {
+            let this = PlayerRef(ud.borrow::<PlayerRef>()?.0.clone());
+            this.0.step(n.unwrap_or(1));
+            Ok(())
+        });
+        // player:still(path, done): the frame shown, as a PNG; done(why?).
+        methods.add_method("still", |_, this, (path, done): (String, Option<mlua::Function>)| this.0.still(crate::io::expand(&path), done));
         // player:open(src, { subtitles = path }): another video in the same
         // player.
         methods.add_method("open", |_, this, (src, with): (String, Option<Table>)| {
@@ -1253,9 +1310,15 @@ pub fn still(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
     }
     let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
     let uri = gst::glib::filename_to_uri(&path, None).map_err(|e| e.to_string())?;
+    frame_at(uri.as_str(), None)
+}
+
+/// The frame of the video at `uri` shown at `at` seconds (exactly), or a
+/// tenth of the way in (the keyframe there), decoded in memory, upright.
+fn frame_at(uri: &str, at: Option<f64>) -> Result<(u32, u32, Vec<u8>), String> {
     let caps = gst::Caps::builder("video/x-raw").field("format", "RGBA").field("pixel-aspect-ratio", gst::Fraction::new(1, 1)).build();
     let sink = gst_app::AppSink::builder().caps(&caps).sync(false).build();
-    let playbin = gst::ElementFactory::make("playbin").property("uri", uri.as_str()).build().map_err(|e| format!("no playbin: {e}"))?;
+    let playbin = gst::ElementFactory::make("playbin").property("uri", uri).build().map_err(|e| format!("no playbin: {e}"))?;
     playbin.set_property("video-sink", &sink);
     playbin.set_property_from_str("flags", "video");
     if let Ok(flip) = gst::ElementFactory::make("videoflip").property_from_str("video-direction", "auto").build() {
@@ -1274,11 +1337,16 @@ pub fn still(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
     let result = (|| {
         playbin.set_state(gst::State::Paused).map_err(|_| "it could not be opened".to_string())?;
         settle()?;
-        if let Some(length) = playbin.query_duration::<gst::ClockTime>().filter(|d| d.nseconds() > 0) {
-            let at = gst::ClockTime::from_nseconds(length.nseconds() / 10);
-            if playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, at).is_ok() {
-                settle()?;
-            }
+        let length = playbin.query_duration::<gst::ClockTime>().filter(|d| d.nseconds() > 0);
+        let (to, flags) = match (at, length) {
+            (Some(at), _) => (Some(gst::ClockTime::from_nseconds((at.max(0.0) * 1e9) as u64)), gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE),
+            (None, Some(length)) => (Some(gst::ClockTime::from_nseconds(length.nseconds() / 10)), gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT),
+            (None, None) => (None, gst::SeekFlags::empty()),
+        };
+        if let Some(to) = to
+            && playbin.seek_simple(flags, to).is_ok()
+        {
+            settle()?;
         }
         let sample = sink.try_pull_preroll(gst::ClockTime::from_seconds(8)).ok_or("no frame")?;
         let caps = sample.caps().ok_or("no caps")?;

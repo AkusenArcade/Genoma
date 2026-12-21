@@ -12,3 +12,4 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 jxl-oxide = { version = "0.12", features = ["image"] }
 libheif-rs = { version = "3", default-features = false, features = ["v1_17"] }
 moxcms = "0.8"
+kamadak-exif = "0.6"

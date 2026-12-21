@@ -35,6 +35,11 @@ export type VideoView = { x: number?, y: number?, w: number?, h: number?, scale:
 -- A track of a g.player's sound or subtitles.
 export type PlayerTrack = { index: number, language: string, title: string, codec: string }
 
+export type PictureTaken = {
+    make: string?, model: string?, lens: string?, exposure: number?, aperture: number?,
+    iso: number?, focal: number?, when: string?, latitude: number?, longitude: number?,
+}
+
 -- A still picture on the GPU (g.picture), shown by g.video nodes: decoded
 -- once at its full size (up to the GPU's largest texture, 8192 a side or
 -- more), upright and in sRGB, with copies at half, a quarter… down to 512,
@@ -48,6 +53,10 @@ export type Picture = {
     read height: number,
     -- Larger than a texture may be: decoded smaller than its own size.
     read reduced: boolean,
+    -- How a photograph was taken, from its EXIF: nil when it says nothing.
+    -- exposure in seconds, focal in millimetres, when as the camera wrote
+    -- it ("2026:08:08 13:25:27 +02:00"), latitude/longitude in degrees.
+    read taken: PictureTaken?,
     read error: string,
     -- The file shown ("" when none).
     read src: string,
@@ -100,6 +109,11 @@ export type Player = {
     -- p:seek(seconds, { exact = true }): to the keyframe before by default
     -- (fast); exact reaches the very frame (scrubbing a still).
     seek: (self: Player, seconds: number, options: { exact: boolean? }?) -> (),
+    -- n frames on (1 by default), or back when negative: paused there.
+    step: (self: Player, n: number?) -> (),
+    -- The frame shown, written to `path` as a PNG (decoded again on a
+    -- thread); done(why) after, why nil when it was written.
+    still: (self: Player, path: string, done: ((why: string?) -> ())?) -> (),
     -- p:open(src, { subtitles = path }): another video in the same player.
     open: (self: Player, src: string, options: { subtitles: string? }?) -> (),
     -- p:close(): stopped and its frames let go; open plays again.
