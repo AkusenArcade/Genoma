@@ -28,8 +28,38 @@ export type Stoppable = { stop: (self: Stoppable) -> () }
 
 -- ---- Input and output --------------------------------------------------------
 
+-- The part of a picture a g.video shows: fractions of it, and how many of
+-- the screen's pixels one of its own takes there.
+export type VideoView = { x: number?, y: number?, w: number?, h: number?, scale: number? }
+
 -- A track of a g.player's sound or subtitles.
 export type PlayerTrack = { index: number, language: string, title: string, codec: string }
+
+-- A still picture on the GPU (g.picture), shown by g.video nodes: decoded
+-- once at its full size (up to the GPU's largest texture, 8192 a side or
+-- more), upright and in sRGB, with copies at half, a quarter… down to 512,
+-- the one drawn picked by the size it is seen at. Its first frame only, for an animated file (g.image plays
+-- them); no SVG (g.image draws them at any size).
+export type Picture = {
+    -- "empty" | "loading" | "ready" | "error".
+    read state: string,
+    -- Its file's own size, upright and turned, pixels (0 before it is read).
+    read width: number,
+    read height: number,
+    -- Larger than a texture may be: decoded smaller than its own size.
+    read reduced: boolean,
+    read error: string,
+    -- The file shown ("" when none).
+    read src: string,
+    -- What a g.video shows: the largest copy's source, nil before it is read.
+    read frame: string?,
+    -- Quarter turns clockwise, 0 to 3, of the view only: the file is not
+    -- touched. Set, it is decoded again turned. `open` puts it back to 0.
+    turn: number,
+    -- Another file, or "" for none.
+    open: (self: Picture, src: string) -> (),
+    close: (self: Picture) -> (),
+}
 
 -- A video played (g.player), shown by g.video nodes.
 export type Player = {
@@ -546,9 +576,14 @@ export type G = {
     icon: (t: Node) -> Node,
     -- A picture from a file, fitted to its box.
     image: (t: Node) -> Node,
-    -- A g.player's frames (`player`), fitted to its box: `fit` is
-    -- "contain" unless said. One player can be shown by several.
-    video: (t: Node & { player: Player }) -> Node,
+    -- A g.player's frames or a g.picture (`player`), fitted to its box:
+    -- `fit` is "contain" unless said. One can be shown by several. `view`
+    -- (a table, or a function giving one) is the part seen, fractions of
+    -- the picture (x, y, w, h; the whole by default): zoom and pan are a
+    -- view, never decoded again. Its `scale`, how many of the screen's
+    -- pixels one of the picture's takes, picks a g.picture's copy; without
+    -- it, a box of numbers says it.
+    video: (t: Node & { player: Player | Picture, view: (VideoView | () -> VideoView)? }) -> Node,
     -- A quadratic Bézier with a width, grown along its length.
     thread: (t: Node) -> Node,
     -- Particles born at a rate, toward a heading or to a point.
@@ -644,6 +679,11 @@ export type G = {
     -- g.video shows it, it rests where it was (its state unchanged) unless
     -- `background` keeps it playing for its sound. Stopped with the block
     -- that made it.
+    -- g.picture { src, turn }: a still picture on the GPU, decoded on a
+    -- thread of its own (a path, `~/` and `$NAME/` expanded, or a file://
+    -- URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF. Let go
+    -- with the block that made it.
+    picture: (t: { src: string?, turn: number? }) -> Picture,
     player: (t: {
         src: string?,
         playing: boolean?,

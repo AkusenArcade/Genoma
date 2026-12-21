@@ -138,6 +138,16 @@ pub(crate) struct Externals {
 impl Externals {
     pub(crate) fn bring(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, buffer: u64, what: External) -> Result<(), String> {
         self.swapped.remove(&buffer);
+        // Past the device's limit wgpu would end the render thread (a
+        // client's buffer as much as a picture's): refused instead.
+        let largest = device.limits().max_texture_dimension_2d;
+        let (w, h) = match &what {
+            External::Dmabuf(b) => (b.width, b.height),
+            External::Pixels { width, height, .. } => (*width, *height),
+        };
+        if w == 0 || h == 0 || w > largest || h > largest {
+            return Err(format!("a picture of {w}x{h}: textures go from 1 to {largest} a side"));
+        }
         let texture = match what {
             External::Dmabuf(b) => {
                 if swapped(b.fourcc) {

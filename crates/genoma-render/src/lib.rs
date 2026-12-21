@@ -1692,6 +1692,7 @@ pub struct Pictures {
     tx: mpsc::Sender<Message>,
     /// The PCI bus id of the GPU that draws ("0000:03:00.0"), if known.
     pci: String,
+    largest: u32,
 }
 
 impl Pictures {
@@ -1699,6 +1700,12 @@ impl Pictures {
     /// (a video decoder) should be on the same one.
     pub fn pci(&self) -> &str {
         &self.pci
+    }
+
+    /// The longest side a picture brought may have: past it, `bring`
+    /// refuses it.
+    pub fn largest(&self) -> u32 {
+        self.largest
     }
 
     /// The (DRM format, modifier) pairs `bring` takes as dmabufs.
@@ -1730,6 +1737,8 @@ impl Pictures {
 pub struct Renderer {
     tx: mpsc::Sender<Message>,
     info: wgpu::AdapterInfo,
+    /// The longest side a texture may have.
+    largest: u32,
     stats: SharedStats,
 }
 
@@ -1746,7 +1755,7 @@ impl Renderer {
             .spawn(move || {
                 let mut gpu = match gpu::Gpu::new(pci_bus_id.as_deref(), fonts, shared) {
                     Ok(gpu) => {
-                        let _ = ready_tx.send(Ok(gpu.adapter_info()));
+                        let _ = ready_tx.send(Ok((gpu.adapter_info(), gpu.largest_texture())));
                         gpu
                     }
                     Err(e) => {
@@ -1820,8 +1829,8 @@ impl Renderer {
                 }
             })
             .map_err(|_| Error::Thread)?;
-        let info = ready_rx.recv().map_err(|_| Error::Thread)??;
-        Ok(Renderer { tx, info, stats })
+        let (info, largest) = ready_rx.recv().map_err(|_| Error::Thread)??;
+        Ok(Renderer { tx, info, largest, stats })
     }
 
     /// What the render thread last measured, for the profiling overlay.
@@ -1884,7 +1893,7 @@ impl Renderer {
 
     /// A handle that brings and names pictures, for others to keep.
     pub fn pictures(&self) -> Pictures {
-        Pictures { tx: self.tx.clone(), pci: self.info.device_pci_bus_id.clone() }
+        Pictures { tx: self.tx.clone(), pci: self.info.device_pci_bus_id.clone(), largest: self.largest }
     }
 
     /// A picture made elsewhere, kept as `buffer`.

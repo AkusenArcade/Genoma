@@ -37,6 +37,7 @@ mod values;
 pub mod io;
 mod svg;
 mod thumbnails;
+mod picture;
 pub mod video;
 
 use genoma_core::{
@@ -3505,6 +3506,8 @@ impl Script {
         let video_host = self.host.clone();
         g.set("player", lua.create_function(move |_, t: Table| video::player(&video_host, t))?)?;
         g.set("video", lua.create_function(video::video)?)?;
+        let picture_host = self.host.clone();
+        g.set("picture", lua.create_function(move |_, t: Table| picture::picture(&picture_host, t))?)?;
         // A relative path is the interface's own: `../config/default.json`
         // from Bioma's genoma/ directory.
         let (host, dir) = (self.host.clone(), self.dir.clone());

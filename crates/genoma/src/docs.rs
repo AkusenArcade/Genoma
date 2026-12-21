@@ -402,6 +402,7 @@ mod tests {
             ("Animated", "Animated"),
             ("State", "Signal"),
             ("PlayerRef", "Player"),
+            ("PictureRef", "Picture"),
             ("LocalSendRef", "LocalSend"),
         ]
         .into_iter()

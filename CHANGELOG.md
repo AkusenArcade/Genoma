@@ -35,6 +35,12 @@ changes what a shell sees.
   off). GStreamer and its base and good
   plugins are now dependencies; gst-libav, gst-plugin-va and
   gst-plugins-bad optional.
+- `g.picture { src }`: a still picture on the GPU for a viewer, decoded
+  once at full size on a thread, with copies halved down to 512 so the one
+  drawn is the one nearest the size it is seen at (no shimmer from a 50 MP
+  photograph seen whole); `turn` turns the view. `g.video` shows it, and
+  takes `view = { x, y, w, h, scale }`: the part seen, so zoom and pan never
+  decode again (for a g.player's frames too).
 - Pictures are read by one new crate, `genoma-picture`, for `g.image` and
   for thumbnails: HEIC and AVIF (libheif), JPEG XL, TIFF and BMP besides
   PNG, JPEG, WebP and GIF; each upright as its file says (EXIF orientation,

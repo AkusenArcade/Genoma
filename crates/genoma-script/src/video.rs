@@ -45,7 +45,7 @@ thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(0) };
 }
 
-fn next_id() -> u64 {
+pub(crate) fn next_id() -> u64 {
     NEXT.with(|n| {
         n.set(n.get() + 1);
         BASE | n.get()
@@ -1165,21 +1165,81 @@ pub fn player(host: &HostRef, t: Table) -> mlua::Result<PlayerRef> {
     Ok(PlayerRef(player))
 }
 
-/// `g.video { player = p, fit = "contain", … }`: an image node showing a
-/// player's frames. `fit` is contain unless said.
+/// `g.video { player = p, fit = "contain", view = { x, y, w, h, scale }, … }`:
+/// an image node showing a player's frames or a g.picture. `fit` is contain
+/// unless said. `view` (a table, or a function giving one) is the part
+/// seen, fractions of the picture, and `scale` how many of the screen's
+/// pixels one of the picture's takes there, which picks a g.picture's copy;
+/// without it a box of numbers says it.
 pub fn video(lua: &Lua, t: Table) -> mlua::Result<Table> {
-    let p: mlua::AnyUserData = t.get("player").map_err(|_| err("g.video: player = g.player { … } is needed"))?;
-    if !p.is::<PlayerRef>() {
-        return Err(err("g.video: player is not a g.player"));
+    let p: mlua::AnyUserData = t.get("player").map_err(|_| err("g.video: player = g.player { … } or g.picture { … } is needed"))?;
+    let still = p.is::<crate::picture::PictureRef>();
+    if !still && !p.is::<PlayerRef>() {
+        return Err(err("g.video: player is neither a g.player nor a g.picture"));
     }
     t.set("player", mlua::Value::Nil)?;
-    let frame = lua.create_function(move |_, ()| Ok(p.borrow::<PlayerRef>()?.0.frame.get()))?;
+    let view: mlua::Value = t.get("view")?;
+    t.set("view", mlua::Value::Nil)?;
+    // A box of numbers: the scale it shows the whole picture at.
+    let boxed = match (t.get::<mlua::Value>("width")?, t.get::<mlua::Value>("height")?) {
+        (mlua::Value::Number(w), mlua::Value::Number(h)) => Some((w, h)),
+        (mlua::Value::Integer(w), mlua::Value::Integer(h)) => Some((w as f64, h as f64)),
+        _ => None,
+    };
+    let frame = lua.create_function(move |_, ()| {
+        let (part, scale) = match &view {
+            mlua::Value::Table(v) => seen(v)?,
+            mlua::Value::Function(f) => match f.call::<mlua::Value>(())? {
+                mlua::Value::Table(v) => seen(&v)?,
+                _ => ([0.0, 0.0, 1.0, 1.0], None),
+            },
+            _ => ([0.0, 0.0, 1.0, 1.0], None),
+        };
+        if still {
+            let picture = p.borrow::<crate::picture::PictureRef>()?.0.clone();
+            let scale = scale.or_else(|| {
+                let (w, h) = boxed?;
+                let (pw, ph) = (picture.size_untracked().0 as f64 * part[2], picture.size_untracked().1 as f64 * part[3]);
+                (pw > 0.0 && ph > 0.0).then(|| (w / pw).min(h / ph))
+            });
+            return Ok(picture.source(part, scale));
+        }
+        let frame = p.borrow::<PlayerRef>()?.0.frame.get();
+        Ok(frame.map(|f| if part == [0.0, 0.0, 1.0, 1.0] { f } else { cropped(&f, part) }))
+    })?;
     t.set("src", frame)?;
     if t.get::<mlua::Value>("fit")?.is_nil() {
         t.set("fit", "contain")?;
     }
     t.set("__kind", "image")?;
     Ok(t)
+}
+
+/// A view's part (x, y, w, h, kept inside the picture) and its scale.
+fn seen(v: &Table) -> mlua::Result<([f64; 4], Option<f64>)> {
+    let n = |k: &str, d: f64| -> mlua::Result<f64> { Ok(v.get::<Option<f64>>(k)?.filter(|x| x.is_finite()).unwrap_or(d)) };
+    let w = n("w", 1.0)?.clamp(1e-6, 1.0);
+    let h = n("h", 1.0)?.clamp(1e-6, 1.0);
+    let x = n("x", 0.0)?.clamp(0.0, 1.0 - w);
+    let y = n("y", 0.0)?.clamp(0.0, 1.0 - h);
+    Ok(([x, y, w, h], v.get::<Option<f64>>("scale")?.filter(|s| s.is_finite() && *s > 0.0)))
+}
+
+/// A frame's source string cut to `part`: its corners and its size.
+fn cropped(frame: &str, part: [f64; 4]) -> String {
+    let mut pieces: Vec<&str> = frame.split('/').collect();
+    let n = pieces.len();
+    let Some((w, h)) = pieces.last().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))) else {
+        return frame.to_owned();
+    };
+    let [x, y, pw, ph] = part;
+    let corners = format!("{x},{y},{},{}", x + pw, y + ph);
+    let size = format!("{}x{}", (w * pw).round().max(1.0), (h * ph).round().max(1.0));
+    if n >= 2 {
+        pieces[n - 2] = &corners;
+        pieces[n - 1] = &size;
+    }
+    pieces.join("/")
 }
 
 /// A frame of a video file a tenth of the way in (the keyframe there),

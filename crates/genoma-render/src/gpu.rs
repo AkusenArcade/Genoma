@@ -710,6 +710,11 @@ impl Gpu {
         self.adapter.get_info()
     }
 
+    /// The longest side a texture may have on the device opened.
+    pub(crate) fn largest_texture(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
     /// # Safety
     /// See [`crate::Renderer::create_target`].
     pub(crate) unsafe fn create_target(

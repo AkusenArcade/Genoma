@@ -16,6 +16,8 @@ genoma-core = { path = "../genoma-core" }
 genoma-scene = { path = "../genoma-scene" }
 genoma-services = { path = "../genoma-services" }
 genoma-render = { path = "../genoma-render" }
+genoma-picture = { path = "../genoma-picture" }
+image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
 mlua = { version = "0.12", features = ["luau", "serde"] }
 rustix = { version = "1.1", features = ["fs", "process", "event", "pipe", "rand", "pty", "termios"] }
