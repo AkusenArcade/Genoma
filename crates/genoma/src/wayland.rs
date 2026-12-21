@@ -4014,6 +4014,13 @@ impl App {
         if self.cursor_shape == Some(name) {
             return;
         }
+        // Hidden: no picture at all, until a shape is asked again.
+        if name == "none" {
+            let Some(pointer) = &self.pointer else { return };
+            pointer.set_cursor(self.cursor_serial, None, 0, 0);
+            self.cursor_shape = Some(name);
+            return;
+        }
         let Some(device) = &self.cursor_device else { return };
         let shape = match name {
             "pointer" => Shape::Pointer,

@@ -239,7 +239,7 @@ const fn p(name: &'static str, prop: Prop, ty: Ty, animatable: bool, doc: &'stat
 
 /// The pointer shapes a node can ask for; the first is the compositor's
 /// default, which a node names nothing to get.
-pub const CURSORS: [&str; 7] = ["default", "pointer", "crosshair", "text", "grab", "grabbing", "not-allowed"];
+pub const CURSORS: [&str; 8] = ["default", "pointer", "crosshair", "text", "grab", "grabbing", "not-allowed", "none"];
 
 pub const PROPS: &[PropInfo] = &[
     p("width", Prop::Width, Ty::Number, true, "Fixed width, logical units."),
@@ -390,7 +390,7 @@ pub const PROPS: &[PropInfo] = &[
     p("blend", Prop::Blend, Ty::Choice(&["normal", "multiply", "screen", "add", "overlay"]), false, "How the node and what it holds meet what is drawn under them: `multiply` darkens (a shadow's colour, a stain), `screen` lightens, `add` makes light (a glow), `overlay` multiplies where what is under is dark and screens where it is light (a texture over a picture). Drawn as a group, kept while it rests; `overlay` also reads what is under it."),
     p("soften", Prop::Soften, Ty::Number, false, "An image blurred once, as it is decoded, by this radius in logical units: a backdrop behind niri's overview. Nothing is spent on it per frame; a decode smaller than the box blurs it further as it is drawn up."),
     p("raised", Prop::Raised, Ty::Bool, false, "Drawn after everything else on its surface, text included, with what lies under its shape erased first: a list a dropdown opened over the capsules beyond it."),
-    p("cursor", Prop::Cursor, Ty::Choice(&CURSORS), false, "The pointer's shape over this node and what it holds, unless a node inside names its own."),
+    p("cursor", Prop::Cursor, Ty::Choice(&CURSORS), false, "The pointer's shape over this node and what it holds, unless a node inside names its own; \"none\" hides it (a video playing with its controls gone)."),
     p("inhibit_shortcuts", Prop::InhibitShortcuts, Ty::Bool, false, "While true on a catching surface, the compositor's own shortcuts stand aside and their keys reach on_key: a field recording a key combination."),
     p("inhibit_idle", Prop::InhibitIdle, Ty::Bool, false, "While true on a node that is shown (present and given a size), the session does not go idle: no blanking, no lock for idleness, while the compositor sees its surface. A video, a presentation, a timer being watched."),
     p("placeholder", Prop::Placeholder, Ty::Text, false, "Shown in a field while it is empty."),

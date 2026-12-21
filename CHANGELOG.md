@@ -10,6 +10,9 @@ changes what a shell sees.
 
 ### Added
 
+- `cursor = "none"`: the pointer hidden over a node, until it leaves it or
+  the node asks for a shape again (a video playing with its controls gone).
+
 - `compositor.frames` and `compositor:watch_frames(id)`: a window's
   pictures followed (a game's), told to the shell once a second: each new
   picture on screen as the time since the one before, the time from an
