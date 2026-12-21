@@ -1315,6 +1315,7 @@ dependencies = [
  "libheif-rs",
  "log",
  "moxcms",
+ "resvg",
 ]
 
 [[package]]

@@ -41,6 +41,9 @@ changes what a shell sees.
   photograph seen whole); `turn` turns the view. `g.video` shows it, and
   takes `view = { x, y, w, h, scale }`: the part seen, so zoom and pan never
   decode again (for a g.player's frames too).
+  An SVG is drawn 4096 on its longest side; `animated` says a GIF, WebP
+  or APNG has more than one frame (shown first frame only: g.image plays
+  them).
   `taken` is how a photograph was taken (camera, lens, exposure, aperture,
   ISO, focal length, date, place), from its EXIF.
 - `player:step(n)`: n frames on or back, paused there; `player:still(path,

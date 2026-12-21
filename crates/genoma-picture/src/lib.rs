@@ -68,9 +68,13 @@ fn kind_of(head: &[u8], path: &Path) -> Option<Kind> {
 /// The most a picture may take to decode: a 16384 square, RGBA.
 const MOST_BYTES: u64 = 1 << 30;
 
+/// The longest side an SVG is drawn at when `most` does not say: sharp for
+/// a zoom of several times on a large screen.
+const SVG_SIDE: u32 = 4096;
+
 /// The picture at `path`, upright and in sRGB. `most`, when given, is the
-/// longest side it is brought down to (never up). SVG is not read here:
-/// it is drawn, at the size asked, by whoever shows it.
+/// longest side it is brought down to (never up). An SVG is drawn with its
+/// longest side `most` (4096 without it).
 pub fn read(path: &Path, most: Option<u32>) -> Result<RgbaImage, String> {
     open(path, most).map(DynamicImage::into_rgba8)
 }
@@ -93,7 +97,7 @@ pub fn open(path: &Path, most: Option<u32>) -> Result<DynamicImage, String> {
             from_decoder(decoder, false, most)
         }
         Some(Kind::Heif) => heif(path, most),
-        Some(Kind::Svg) => Err("an SVG is drawn, not read".into()),
+        Some(Kind::Svg) => svg(path, most.unwrap_or(SVG_SIDE).min(SVG_SIDE)).map(DynamicImage::ImageRgba8),
         None => Err("not a picture".into()),
     }
 }
@@ -118,9 +122,57 @@ pub fn size(path: &Path) -> Option<(u32, u32)> {
             let handle = context.primary_image_handle().ok()?;
             (handle.width(), handle.height(), false)
         }
-        Kind::Svg => return None,
+        Kind::Svg => {
+            let size = svg_tree(path).ok()?.size();
+            (size.width().ceil() as u32, size.height().ceil() as u32, false)
+        }
     };
     Some(if turned { (h, w) } else { (w, h) })
+}
+
+fn svg_tree(path: &Path) -> Result<resvg::usvg::Tree, String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let options = resvg::usvg::Options { resources_dir: path.parent().map(Path::to_path_buf), ..Default::default() };
+    resvg::usvg::Tree::from_data(&data, &options).map_err(|e| e.to_string())
+}
+
+/// An SVG drawn with its longest side `side`, as straight RGBA.
+fn svg(path: &Path, side: u32) -> Result<RgbaImage, String> {
+    use resvg::tiny_skia;
+    let tree = svg_tree(path)?;
+    let size = tree.size();
+    let scale = side as f32 / size.width().max(size.height()).max(1.0);
+    let (w, h) = (((size.width() * scale).ceil() as u32).max(1), ((size.height() * scale).ceil() as u32).max(1));
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or("an SVG of no size")?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    let mut raw = pixmap.take();
+    // tiny-skia's pixels are premultiplied; these are straight.
+    for px in raw.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    RgbaImage::from_raw(w, h, raw).ok_or_else(|| "an SVG of the wrong size".into())
+}
+
+/// Whether the file at `path` is an animation (a GIF, WebP or PNG of more
+/// than one frame): `read` gives its first frame only.
+pub fn animated(path: &Path) -> bool {
+    use image::AnimationDecoder;
+    let open = || File::open(path).ok().map(BufReader::new);
+    match kind(path) {
+        Some(Kind::Image(image::ImageFormat::Gif)) => open()
+            .and_then(|f| image::codecs::gif::GifDecoder::new(f).ok())
+            .is_some_and(|d| d.into_frames().take(2).count() > 1),
+        Some(Kind::Image(image::ImageFormat::WebP)) => open().and_then(|f| image::codecs::webp::WebPDecoder::new(f).ok()).is_some_and(|d| d.has_animation()),
+        Some(Kind::Image(image::ImageFormat::Png)) => open()
+            .and_then(|f| image::codecs::png::PngDecoder::new(f).ok())
+            .is_some_and(|d| d.is_apng().unwrap_or(false)),
+        _ => false,
+    }
 }
 
 fn turns_sideways(o: Orientation) -> bool {
@@ -335,6 +387,10 @@ mod tests {
         let p = read(&file, Some(1000)).unwrap();
         assert_eq!(p.dimensions(), (400, 100));
         assert_eq!(size(&file), Some((400, 100)));
+        let drawing = dir.join("a.svg");
+        std::fs::write(&drawing, r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#).unwrap();
+        assert_eq!(size(&drawing), Some((40, 20)));
+        assert_eq!(read(&drawing, Some(400)).unwrap().dimensions(), (400, 200));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

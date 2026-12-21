@@ -7,7 +7,8 @@
 //! which shimmers).
 //!
 //! What it does not do: animation (an animated GIF or WebP shows its first
-//! frame; `g.image` plays them), SVG (drawn by `g.image` at any size).
+//! frame, and says `animated`; `g.image` plays them). An SVG is drawn once,
+//! 4096 on its longest side.
 
 use std::{
     cell::{Cell, RefCell},
@@ -44,6 +45,7 @@ struct Decoded {
     natural: (u32, u32),
     reduced: bool,
     taken: Option<genoma_picture::Taken>,
+    animated: bool,
 }
 
 pub struct Picture {
@@ -59,6 +61,7 @@ pub struct Picture {
     size: Signal<(u32, u32)>,
     reduced: Signal<bool>,
     taken: Signal<Option<genoma_picture::Taken>>,
+    animated: Signal<bool>,
     error: Signal<String>,
     /// The largest copy's source string: what a node reading it follows.
     frame: Signal<Option<String>>,
@@ -139,6 +142,7 @@ impl Picture {
         self.size.set(decoded.natural);
         self.reduced.set(decoded.reduced);
         self.taken.set(decoded.taken);
+        self.animated.set(decoded.animated);
         self.frame.set(Some(format!("genoma:external/{}/{}/0,0,1,1/{}x{}", first.key, u8::from(decoded.opaque), first.width, first.height)));
         self.state.set("ready");
     }
@@ -153,6 +157,7 @@ impl Picture {
         self.size.set((0, 0));
         self.reduced.set(false);
         self.taken.set(None);
+        self.animated.set(false);
     }
 
     /// The source string of the part `view` (x, y, w, h, fractions of the
@@ -212,7 +217,7 @@ fn decode(path: &std::path::Path, turn: u8, largest: u32) -> Result<Decoded, Str
             None => break,
         }
     }
-    Ok(Decoded { levels, opaque, natural, reduced, taken: genoma_picture::taken(path) })
+    Ok(Decoded { levels, opaque, natural, reduced, taken: genoma_picture::taken(path), animated: genoma_picture::animated(path) })
 }
 
 /// RGBA rows to premultiplied BGRA, in place.
@@ -234,6 +239,7 @@ impl UserData for PictureRef {
         fields.add_field_method_get("width", |_, this| Ok(this.0.size.get().0));
         fields.add_field_method_get("height", |_, this| Ok(this.0.size.get().1));
         fields.add_field_method_get("reduced", |_, this| Ok(this.0.reduced.get()));
+        fields.add_field_method_get("animated", |_, this| Ok(this.0.animated.get()));
         fields.add_field_method_get("error", |_, this| Ok(this.0.error.get()));
         fields.add_field_method_get("taken", |lua, this| {
             let Some(t) = this.0.taken.get() else { return Ok(mlua::Value::Nil) };
@@ -296,6 +302,7 @@ pub fn picture(host: &HostRef, t: Table) -> mlua::Result<PictureRef> {
         size: Signal::new((0, 0)),
         reduced: Signal::new(false),
         taken: Signal::new(None),
+        animated: Signal::new(false),
         error: Signal::new(String::new()),
         frame: Signal::new(None),
     });

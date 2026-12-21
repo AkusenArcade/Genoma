@@ -475,7 +475,7 @@ g.process { command, on_line, on_error_line, on_exit, env, cwd }.
 picture: (t: { src: string?, turn: number? }) -> Picture
 ```
 
-g.player { src, playing = true, loop, muted, volume, rate, subtitles, background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Decoded on the GPU that draws and read there without a copy where VA can; else copied. Paused, its first frame is shown. While no g.video shows it, it rests where it was (its state unchanged) unless `background` keeps it playing for its sound. Stopped with the block that made it. g.picture { src, turn }: a still picture on the GPU, decoded on a thread of its own (a path, `~/` and `$NAME/` expanded, or a file:// URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF. Let go with the block that made it.
+g.player { src, playing = true, loop, muted, volume, rate, subtitles, background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Decoded on the GPU that draws and read there without a copy where VA can; else copied. Paused, its first frame is shown. While no g.video shows it, it rests where it was (its state unchanged) unless `background` keeps it playing for its sound. Stopped with the block that made it. g.picture { src, turn }: a still picture on the GPU, decoded on a thread of its own (a path, `~/` and `$NAME/` expanded, or a file:// URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF, SVG. Let go with the block that made it.
 
 ### `g.player`
 
@@ -3215,7 +3215,7 @@ A track of a g.player's sound or subtitles.
 
 ### Picture
 
-A still picture on the GPU (g.picture), shown by g.video nodes: decoded once at its full size (up to the GPU's largest texture, 8192 a side or more), upright and in sRGB, with copies at half, a quarter… down to 512, the one drawn picked by the size it is seen at. Its first frame only, for an animated file (g.image plays them); no SVG (g.image draws them at any size).
+A still picture on the GPU (g.picture), shown by g.video nodes: decoded once at its full size (up to the GPU's largest texture, 8192 a side or more), upright and in sRGB, with copies at half, a quarter… down to 512, the one drawn picked by the size it is seen at. Its first frame only, for an animated file (g.image plays them); an SVG drawn 4096 on its longest side.
 
 | Field | Type | |
 |---|---|---|
@@ -3223,6 +3223,7 @@ A still picture on the GPU (g.picture), shown by g.video nodes: decoded once at 
 | `width` | `number` | Its file's own size, upright and turned, pixels (0 before it is read). |
 | `height` | `number` |  |
 | `reduced` | `boolean` | Larger than a texture may be: decoded smaller than its own size. |
+| `animated` | `boolean` | More than one frame (GIF, WebP, APNG): only the first is shown here; g.image plays them. |
 | `taken` | `PictureTaken?` | How a photograph was taken, from its EXIF: nil when it says nothing. exposure in seconds, focal in millimetres, when as the camera wrote it ("2026:08:08 13:25:27 +02:00"), latitude/longitude in degrees. |
 | `error` | `string` |  |
 | `src` | `string` | The file shown ("" when none). |
