@@ -2,8 +2,9 @@
 //! freedesktop program shares (`~/.cache/thumbnails`): what Nautilus made
 //! is used here, and what is made here by Nautilus.
 //!
-//! PNG, JPEG, WebP, GIF and SVG are made in the process; videos by Genoma
-//! itself (`genoma thumbnail-video`, GStreamer) in another; the rest by the
+//! PNG, JPEG, WebP, GIF and SVG are made in the process; videos and the
+//! other pictures Genoma reads (HEIC, AVIF, JPEG XL, TIFF, BMP) by Genoma
+//! itself (`genoma thumbnail`) in another; the rest by the
 //! thumbnailers installed (`/usr/share/thumbnailers`). Each process shut in
 //! a sandbox of its own where bubblewrap is there: a folder only looked at
 //! runs a video decoder over files from anywhere.
@@ -103,7 +104,7 @@ impl Thumbnailer {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
         let mut commands = installed(&data_dirs());
-        commands.extend(own_videos());
+        commands.extend(own_elsewhere());
         Thumbnailer::new(cache.join("thumbnails"), commands)
     }
 
@@ -278,25 +279,27 @@ impl Thumbnailer {
     }
 }
 
-/// The types of video Genoma pictures itself, in a process of its own
-/// (`genoma thumbnail-video`): before any thumbnailer installed, so a video
-/// looks the same in every Genoma program, upright as its file says, with
-/// nothing else to install.
-const VIDEOS: [&str; 20] = [
+/// The types Genoma pictures itself, in a process of its own
+/// (`genoma thumbnail`): before any thumbnailer installed, so they look the
+/// same in every Genoma program, upright as their files say, with nothing
+/// else to install. Videos, then pictures decoded by C libraries (libheif),
+/// kept out of this process.
+const OWN_ELSEWHERE: [&str; 29] = [
+    "image/heif", "image/heic", "image/heif-sequence", "image/heic-sequence", "image/avif", "image/jxl", "image/tiff", "image/bmp", "image/x-ms-bmp",
     "video/mp4", "video/x-m4v", "video/matroska", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo",
     "video/vnd.avi", "video/mpeg", "video/mp2t", "video/ogg", "video/x-ogm+ogg", "video/x-theora+ogg", "video/3gpp",
     "video/3gpp2", "video/x-flv", "video/x-ms-wmv", "video/vnd.radgamettools.bink", "application/mxf", "video/av1",
 ];
 
-/// Genoma's own command for each of `VIDEOS`, when it is the program
+/// Genoma's own command for each of `OWN_ELSEWHERE`, when it is the program
 /// running (a path with no space: commands are split on them).
-fn own_videos() -> Vec<(String, String)> {
+fn own_elsewhere() -> Vec<(String, String)> {
     let Ok(exe) = std::env::current_exe() else { return Vec::new() };
     let exe = exe.to_string_lossy().into_owned();
     if exe.contains(char::is_whitespace) || !exe.ends_with("/genoma") {
         return Vec::new();
     }
-    VIDEOS.iter().map(|m| (m.to_string(), format!("{exe} thumbnail-video %i %o %s"))).collect()
+    OWN_ELSEWHERE.iter().map(|m| (m.to_string(), format!("{exe} thumbnail %i %o %s"))).collect()
 }
 
 /// The types pictured in the process.
@@ -312,18 +315,18 @@ fn limited<R: std::io::BufRead + std::io::Seek>(mut reader: image::ImageReader<R
 }
 
 /// `path`'s picture within a square of the size asked for, turned as its
-/// camera says.
+/// camera says and in sRGB (genoma-picture).
 fn decode(path: &Path, mime: &str, size: Size) -> Option<image::RgbaImage> {
-    use image::ImageDecoder;
     if mime.starts_with("image/svg") {
         return svg(path, size.pixels());
     }
-    let reader = limited(image::ImageReader::new(BufReader::new(File::open(path).ok()?))).with_guessed_format().ok()?;
-    let mut decoder = reader.into_decoder().ok()?;
-    let turned = decoder.orientation().ok()?;
-    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(turned);
-    Some(fit(image, size.pixels()))
+    match genoma_picture::open(path, Some(size.pixels())) {
+        Ok(image) => Some(fit(image, size.pixels())),
+        Err(e) => {
+            log::debug!("thumbnail of {}: {e}", path.display());
+            None
+        }
+    }
 }
 
 /// `image` within a square of `side`, never made larger.

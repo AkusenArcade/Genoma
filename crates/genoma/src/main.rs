@@ -67,19 +67,25 @@ fn bound_malloc_arenas() {
     }
 }
 
-/// `genoma thumbnail-video IN OUT SIZE`: a video's thumbnail, a frame a
-/// tenth of the way in fitted into SIZE pixels, written to OUT as a PNG.
-/// What `@genoma/thumbnails` runs, sandboxed, for videos.
-fn thumbnail_video(args: Vec<String>) {
-    let [input, output, size] = args.as_slice() else { fail("genoma thumbnail-video <video> <out.png> <size>") };
+/// `genoma thumbnail IN OUT SIZE`: the thumbnail of a video (a frame a
+/// tenth of the way in) or of a picture Genoma reads (HEIC, AVIF, JPEG XL,
+/// TIFF…), upright, fitted into SIZE pixels and written to OUT as a PNG.
+/// What `@genoma/thumbnails` runs, sandboxed, for those types.
+fn thumbnail(args: Vec<String>) {
+    let [input, output, size] = args.as_slice() else { fail("genoma thumbnail <file> <out.png> <size>") };
     let side: u32 = size.parse().unwrap_or(256).clamp(16, 2048);
-    let (w, h, data) = genoma_script::video::still(std::path::Path::new(input)).unwrap_or_else(|e| fail(&format!("genoma thumbnail-video {input}: {e}")));
-    let image = image::RgbaImage::from_raw(w, h, data).unwrap_or_else(|| fail("genoma thumbnail-video: a frame of the wrong size"));
-    let k = (side as f32 / w.max(h) as f32).min(1.0);
-    let (tw, th) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
-    let small = image::imageops::thumbnail(&image, tw, th);
-    if let Err(e) = small.save_with_format(output, image::ImageFormat::Png) {
-        fail(&format!("genoma thumbnail-video {output}: {e}"));
+    let path = std::path::Path::new(input);
+    let image = if genoma_picture::kind(path).is_some_and(|k| !matches!(k, genoma_picture::Kind::Svg)) {
+        genoma_picture::read(path, Some(side)).unwrap_or_else(|e| fail(&format!("genoma thumbnail {input}: {e}")))
+    } else {
+        let (w, h, data) = genoma_script::video::still(path).unwrap_or_else(|e| fail(&format!("genoma thumbnail {input}: {e}")));
+        let frame = image::RgbaImage::from_raw(w, h, data).unwrap_or_else(|| fail("genoma thumbnail: a frame of the wrong size"));
+        let k = (side as f32 / w.max(h) as f32).min(1.0);
+        let (tw, th) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+        image::imageops::thumbnail(&frame, tw, th)
+    };
+    if let Err(e) = image.save_with_format(output, image::ImageFormat::Png) {
+        fail(&format!("genoma thumbnail {output}: {e}"));
     }
 }
 
@@ -107,7 +113,7 @@ fn main() {
         Some("check") => std::process::exit(check::run(std::env::args().nth(2).map(PathBuf::from).as_deref())),
         Some("spectrum") => spectrum_command(std::env::args().skip(2).collect()),
         Some("probe") => probe(),
-        Some("thumbnail-video") => thumbnail_video(std::env::args().skip(2).collect()),
+        Some("thumbnail") => thumbnail(std::env::args().skip(2).collect()),
         Some("pam") => pam_check(std::env::args().nth(2), std::env::args().nth(3)),
         Some("polkit-test") => polkit_test(),
         Some("ipc") => ipc::call(std::env::args().skip(2).collect()),

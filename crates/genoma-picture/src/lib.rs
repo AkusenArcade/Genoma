@@ -1,0 +1,267 @@
+//! Pictures from files: PNG, JPEG, WebP, GIF, TIFF, BMP (the `image`
+//! crate), JPEG XL (jxl-oxide), HEIC and AVIF (libheif). Each comes upright,
+//! as its file says it is to be seen (EXIF orientation, HEIF's own turns),
+//! and in sRGB, its embedded colour profile undone, as 8-bit RGBA rows.
+//!
+//! What `g.image`, `g.picture` and the thumbnail service read. Decoding is
+//! in this process: a picture shown is one the user chose, or one a
+//! thumbnailer's sandbox reads (`genoma thumbnail`).
+
+use std::{
+    fs::File,
+    io::{BufReader, Read},
+    path::Path,
+};
+
+use image::{DynamicImage, ImageDecoder, RgbaImage, metadata::Orientation};
+
+/// What a file is, by its first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// One the `image` crate reads.
+    Image(image::ImageFormat),
+    JpegXl,
+    /// HEIC or AVIF: both are HEIF, read by libheif.
+    Heif,
+    Svg,
+}
+
+/// The kind of the file at `path`, or None when it is no picture read here.
+pub fn kind(path: &Path) -> Option<Kind> {
+    let mut head = [0u8; 64];
+    let n = File::open(path).and_then(|mut f| read_up_to(&mut f, &mut head)).ok()?;
+    kind_of(&head[..n], path)
+}
+
+fn read_up_to(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+fn kind_of(head: &[u8], path: &Path) -> Option<Kind> {
+    if head.starts_with(&[0xFF, 0x0A]) || head.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A]) {
+        return Some(Kind::JpegXl);
+    }
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        // The major brand, then the compatible ones, to the box's end.
+        let size = (u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize).clamp(16, head.len());
+        let brands = std::iter::once(&head[8..12]).chain(head[16..size].chunks_exact(4));
+        for brand in brands {
+            if matches!(brand, b"avif" | b"avis" | b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1") {
+                return Some(Kind::Heif);
+            }
+        }
+    }
+    if let Ok(format) = image::guess_format(head) {
+        return Some(Kind::Image(format));
+    }
+    let svg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"));
+    svg.then_some(Kind::Svg)
+}
+
+/// The most a picture may take to decode: a 16384 square, RGBA.
+const MOST_BYTES: u64 = 1 << 30;
+
+/// The picture at `path`, upright and in sRGB. `most`, when given, is the
+/// longest side it is brought down to (never up). SVG is not read here:
+/// it is drawn, at the size asked, by whoever shows it.
+pub fn read(path: &Path, most: Option<u32>) -> Result<RgbaImage, String> {
+    open(path, most).map(DynamicImage::into_rgba8)
+}
+
+/// As `read`, in the layout it was decoded in where its colours allow
+/// (a photograph's three channels are not widened to four at full size).
+pub fn open(path: &Path, most: Option<u32>) -> Result<DynamicImage, String> {
+    match kind(path) {
+        Some(Kind::Image(format)) => {
+            let mut reader = image::ImageReader::new(BufReader::new(File::open(path).map_err(|e| e.to_string())?));
+            reader.set_format(format);
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(MOST_BYTES);
+            reader.limits(limits);
+            from_decoder(reader.into_decoder().map_err(|e| e.to_string())?, true, most)
+        }
+        Some(Kind::JpegXl) => {
+            let decoder = jxl_oxide::integration::JxlDecoder::new(BufReader::new(File::open(path).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
+            // Turned already as its own header says; its EXIF is not asked.
+            from_decoder(decoder, false, most)
+        }
+        Some(Kind::Heif) => heif(path, most),
+        Some(Kind::Svg) => Err("an SVG is drawn, not read".into()),
+        None => Err("not a picture".into()),
+    }
+}
+
+/// The size `path` is seen at, upright, read from its header only.
+pub fn size(path: &Path) -> Option<(u32, u32)> {
+    let (w, h, turned) = match kind(path)? {
+        Kind::Image(format) => {
+            let mut reader = image::ImageReader::new(BufReader::new(File::open(path).ok()?));
+            reader.set_format(format);
+            let mut decoder = reader.into_decoder().ok()?;
+            let (w, h) = decoder.dimensions();
+            (w, h, decoder.orientation().map(turns_sideways).unwrap_or(false))
+        }
+        Kind::JpegXl => {
+            let decoder = jxl_oxide::integration::JxlDecoder::new(BufReader::new(File::open(path).ok()?)).ok()?;
+            let (w, h) = decoder.dimensions();
+            (w, h, false)
+        }
+        Kind::Heif => {
+            let context = libheif_rs::HeifContext::read_from_file(path.to_str()?).ok()?;
+            let handle = context.primary_image_handle().ok()?;
+            (handle.width(), handle.height(), false)
+        }
+        Kind::Svg => return None,
+    };
+    Some(if turned { (h, w) } else { (w, h) })
+}
+
+fn turns_sideways(o: Orientation) -> bool {
+    matches!(o, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH)
+}
+
+fn from_decoder(mut decoder: impl ImageDecoder, orient: bool, most: Option<u32>) -> Result<DynamicImage, String> {
+    let orientation = if orient { decoder.orientation().unwrap_or(Orientation::NoTransforms) } else { Orientation::NoTransforms };
+    let profile = decoder.icc_profile().ok().flatten();
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    picture = smaller(picture, most);
+    picture.apply_orientation(orientation);
+    Ok(match profile {
+        Some(profile) => in_srgb(picture, &profile),
+        None => picture,
+    })
+}
+
+/// `picture` in sRGB: three channels or four kept, anything else made four.
+fn in_srgb(picture: DynamicImage, profile: &[u8]) -> DynamicImage {
+    match picture {
+        DynamicImage::ImageRgb8(mut rgb) => {
+            to_srgb(rgb.as_mut(), profile, moxcms::Layout::Rgb);
+            DynamicImage::ImageRgb8(rgb)
+        }
+        other => {
+            let mut rgba = other.into_rgba8();
+            to_srgb(rgba.as_mut(), profile, moxcms::Layout::Rgba);
+            DynamicImage::ImageRgba8(rgba)
+        }
+    }
+}
+
+/// Brought down so its longest side is `most` at most.
+fn smaller(picture: DynamicImage, most: Option<u32>) -> DynamicImage {
+    match most {
+        Some(most) if picture.width().max(picture.height()) > most => {
+            let k = most as f64 / picture.width().max(picture.height()) as f64;
+            let w = ((picture.width() as f64 * k).round() as u32).max(1);
+            let h = ((picture.height() as f64 * k).round() as u32).max(1);
+            picture.resize_exact(w, h, image::imageops::FilterType::Triangle)
+        }
+        _ => picture,
+    }
+}
+
+fn heif(path: &Path, most: Option<u32>) -> Result<DynamicImage, String> {
+    use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
+    let name = path.to_str().ok_or("a name that is not UTF-8")?;
+    let context = HeifContext::read_from_file(name).map_err(|e| e.to_string())?;
+    let handle = context.primary_image_handle().map_err(|e| e.to_string())?;
+    let profile = handle.color_profile_raw().map(|p| p.data);
+    // libheif turns and mirrors it as the file says (irot, imir).
+    let decoded = LibHeif::new().decode(&handle, ColorSpace::Rgb(RgbChroma::Rgba), None).map_err(|e| e.to_string())?;
+    let planes = decoded.planes();
+    let plane = planes.interleaved.ok_or("no interleaved plane")?;
+    let (w, h) = (plane.width, plane.height);
+    let row = w as usize * 4;
+    let mut data = Vec::with_capacity(row * h as usize);
+    for y in 0..h as usize {
+        data.extend_from_slice(plane.data.get(y * plane.stride..y * plane.stride + row).ok_or("a short plane")?);
+    }
+    let picture = RgbaImage::from_raw(w, h, data).ok_or("a plane of the wrong size")?;
+    let picture = smaller(DynamicImage::ImageRgba8(picture), most);
+    Ok(match profile {
+        Some(profile) => in_srgb(picture, &profile),
+        None => picture,
+    })
+}
+
+/// The pixels, in the colours `profile` gives them, turned to sRGB in
+/// place. A profile that cannot be read leaves them as they are; one that is
+/// sRGB already is not applied.
+fn to_srgb(pixels: &mut [u8], profile: &[u8], layout: moxcms::Layout) {
+    use moxcms::{ColorProfile, DataColorSpace, TransformOptions};
+    let Ok(from) = ColorProfile::new_from_slice(profile) else {
+        log::debug!("a colour profile that could not be read: left as it is");
+        return;
+    };
+    if from.color_space != DataColorSpace::Rgb || is_srgb(&from) {
+        return;
+    }
+    let to = ColorProfile::new_srgb();
+    let Ok(transform) = from.create_transform_8bit(layout, &to, layout, TransformOptions::default()) else {
+        log::debug!("a colour profile with no way to sRGB: left as it is");
+        return;
+    };
+    let source = pixels.to_vec();
+    if let Err(e) = transform.transform(&source, pixels) {
+        log::debug!("colour profile: {e:?}");
+    }
+}
+
+/// Whether a profile is sRGB, or near enough that converting would change
+/// nothing seen: its primaries and white the same to a few thousandths
+/// (profiles round them differently). Its curves are taken to be sRGB's.
+fn is_srgb(p: &moxcms::ColorProfile) -> bool {
+    let s = moxcms::ColorProfile::new_srgb();
+    let near = |a: moxcms::Xyzd, b: moxcms::Xyzd| (a.x - b.x).abs() < 0.003 && (a.y - b.y).abs() < 0.003 && (a.z - b.z).abs() < 0.003;
+    near(p.red_colorant, s.red_colorant) && near(p.green_colorant, s.green_colorant) && near(p.blue_colorant, s.blue_colorant)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("genoma-picture-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn kinds_are_known_by_their_first_bytes() {
+        let p = Path::new("x");
+        assert_eq!(kind_of(&[0xFF, 0x0A, 0, 0], p), Some(Kind::JpegXl));
+        let mut heic = [0u8; 32];
+        heic[..4].copy_from_slice(&24u32.to_be_bytes());
+        heic[4..8].copy_from_slice(b"ftyp");
+        heic[8..12].copy_from_slice(b"heic");
+        assert_eq!(kind_of(&heic, p), Some(Kind::Heif));
+        heic[8..12].copy_from_slice(b"isom");
+        heic[16..20].copy_from_slice(b"avif");
+        assert_eq!(kind_of(&heic, p), Some(Kind::Heif));
+        heic[16..20].copy_from_slice(b"mp42");
+        assert_ne!(kind_of(&heic, p), Some(Kind::Heif));
+        assert_eq!(kind_of(b"\x89PNG\r\n\x1a\n", p), Some(Kind::Image(image::ImageFormat::Png)));
+        assert_eq!(kind_of(b"<svg", Path::new("a.svg")), Some(Kind::Svg));
+        assert_eq!(kind_of(b"hello", p), None);
+    }
+
+    #[test]
+    fn a_picture_is_brought_down_not_up() {
+        let dir = scratch("down");
+        let file = dir.join("a.png");
+        RgbaImage::from_pixel(400, 100, image::Rgba([10, 20, 30, 255])).save(&file).unwrap();
+        let p = read(&file, Some(200)).unwrap();
+        assert_eq!(p.dimensions(), (200, 50));
+        let p = read(&file, Some(1000)).unwrap();
+        assert_eq!(p.dimensions(), (400, 100));
+        assert_eq!(size(&file), Some((400, 100)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

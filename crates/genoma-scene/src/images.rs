@@ -218,7 +218,7 @@ impl Images {
     /// A picture's own size in pixels, from its header (once per file);
     /// `None` for one that cannot be read, or an SVG.
     pub fn size_of(&mut self, source: &str) -> Option<(u32, u32)> {
-        *self.sizes.entry(source.to_owned()).or_insert_with(|| image::image_dimensions(source).ok())
+        *self.sizes.entry(source.to_owned()).or_insert_with(|| genoma_picture::size(Path::new(source)))
     }
 
     /// Whether something is still being decoded.
@@ -367,7 +367,16 @@ static PICTURES: Mutex<Option<HashMap<(String, u64), Shared>>> = Mutex::new(None
 pub(crate) fn picture(source: &str) -> Option<Arc<image::DynamicImage>> {
     let key = (source.to_owned(), times_changed(source));
     let shared = PICTURES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().entry(key.clone()).or_default().clone();
-    let image = shared.get_or_init(|| image::ImageReader::open(source).ok()?.with_guessed_format().ok()?.decode().ok().map(Arc::new)).clone();
+    // Upright and in sRGB, whatever its format (genoma-picture).
+    let image = shared
+        .get_or_init(|| match genoma_picture::open(Path::new(source), None) {
+            Ok(p) => Some(Arc::new(p)),
+            Err(e) => {
+                log::debug!("g.image {source}: {e}");
+                None
+            }
+        })
+        .clone();
     let mut all = PICTURES.lock().unwrap_or_else(|e| e.into_inner());
     // The table's and this one's: nobody else waits on it.
     if Arc::strong_count(&shared) == 2

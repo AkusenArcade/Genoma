@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 env_logger.workspace = true
 genoma-core = { path = "../genoma-core" }
+genoma-picture = { path = "../genoma-picture" }
 genoma-render = { path = "../genoma-render" }
 genoma-scene = { path = "../genoma-scene" }
 genoma-script = { path = "../genoma-script" }

@@ -29,6 +29,7 @@ depends=(
     'gst-plugins-base-libs'
     'gst-plugins-base'
     'gst-plugins-good'
+    'libheif'
 )
 optdepends=(
     'udisks2: removable drives (@genoma/drives)'

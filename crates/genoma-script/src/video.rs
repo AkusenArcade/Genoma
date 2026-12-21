@@ -1184,7 +1184,7 @@ pub fn video(lua: &Lua, t: Table) -> mlua::Result<Table> {
 
 /// A frame of a video file a tenth of the way in (the keyframe there),
 /// upright, as tight RGBA rows: what its thumbnail shows
-/// (`genoma thumbnail-video`). Decoded in memory: a thumbnailer runs in a
+/// (`genoma thumbnail`). Decoded in memory: a thumbnailer runs in a
 /// sandbox with no GPU, so VA's decoders are left aside.
 pub fn still(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
     gst::init().map_err(|e| format!("GStreamer: {e}"))?;

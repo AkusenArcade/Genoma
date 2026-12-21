@@ -35,9 +35,15 @@ changes what a shell sees.
   off). GStreamer and its base and good
   plugins are now dependencies; gst-libav, gst-plugin-va and
   gst-plugins-bad optional.
-- Thumbnails of videos (`@genoma/thumbnails`) are Genoma's own: a frame a
-  tenth of the way in, upright as the file says, made by
-  `genoma thumbnail-video` in the same sandbox as other thumbnailers
+- Pictures are read by one new crate, `genoma-picture`, for `g.image` and
+  for thumbnails: HEIC and AVIF (libheif), JPEG XL, TIFF and BMP besides
+  PNG, JPEG, WebP and GIF; each upright as its file says (EXIF orientation,
+  HEIF's own turns) and in sRGB, its embedded colour profile undone (a
+  Display P3 photograph no longer looks washed out or too strong).
+- Thumbnails of videos and of HEIC, AVIF, JPEG XL, TIFF and BMP pictures
+  (`@genoma/thumbnails`) are Genoma's own: for a video a frame a tenth of
+  the way in, upright as the file says, made by
+  `genoma thumbnail` in the same sandbox as other thumbnailers
   (GStreamer's plugin list read, not made again each time), before any
   thumbnailer installed. ffmpegthumbnailer is no longer needed for them.
 - An external picture's `src` may end in its own size (`…/WxH`), and is
