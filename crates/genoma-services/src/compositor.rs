@@ -211,6 +211,10 @@ pub struct WindowFrames {
     pub inputs: Vec<u32>,
     /// The refresh interval of the monitor it is on, in microseconds.
     pub refresh: u32,
+    /// Each of its new pictures as it came, shown or not, as the time
+    /// since the one before, in microseconds: the rate the program makes
+    /// them at (an in-game counter's). Empty from a Stroma before it.
+    pub made: Vec<u32>,
 }
 
 /// The compositor's configuration as last read ([`Compositor::config`]).
@@ -1015,7 +1019,7 @@ impl Compositor {
             if let Some(window) = f.get("window").and_then(Value::as_u64) {
                 let n = self.frames.get_untracked().flatten().map_or(1, |f| f.n + 1);
                 let refresh = f.get("refresh").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
-                self.frames.set(Some(WindowFrames { n, window: window.to_string(), frames: list("frames"), inputs: list("inputs"), refresh }));
+                self.frames.set(Some(WindowFrames { n, window: window.to_string(), frames: list("frames"), inputs: list("inputs"), refresh, made: list("made") }));
             }
         } else if let Some(c) = event.get("combo") {
             let keys: Vec<String> = c.get("keys").and_then(Value::as_array).into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect();
@@ -1630,13 +1634,16 @@ mod tests {
     fn stroma_tells_a_followed_windows_frames_each_second() {
         let c = Compositor::new(Backend::Stroma { socket: PathBuf::from("/nonexistent") });
         assert_eq!(c.frames.get_untracked().flatten(), None);
-        let second = r#"{"window-frames":{"window":12,"frames":[16667,16666,33333],"inputs":[21000],"refresh":16666}}"#;
+        let second = r#"{"window-frames":{"window":12,"frames":[16667,16666,33333],"inputs":[21000],"refresh":16666,"made":[8000,8667,16000]}}"#;
         c.line(second);
         let f = c.frames.get_untracked().flatten().unwrap();
-        assert_eq!((f.n, f.window.as_str(), f.frames, f.inputs, f.refresh), (1, "12", vec![16667, 16666, 33333], vec![21000], 16666));
+        assert_eq!((f.n, f.window.as_str(), f.frames, f.inputs, f.refresh, f.made), (1, "12", vec![16667, 16666, 33333], vec![21000], 16666, vec![8000, 8667, 16000]));
+        // A Stroma before `made`: none.
+        c.line(r#"{"window-frames":{"window":12,"frames":[],"inputs":[],"refresh":16666}}"#);
+        assert_eq!(c.frames.get_untracked().flatten().map(|f| f.made), Some(vec![]));
         // The same figures again are another second.
         c.line(second);
-        assert_eq!(c.frames.get_untracked().flatten().map(|f| f.n), Some(2));
+        assert_eq!(c.frames.get_untracked().flatten().map(|f| f.n), Some(3));
         assert!(c.watch_frames(Some("not-a-number")).is_err());
     }
 

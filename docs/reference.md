@@ -1054,10 +1054,10 @@ The last combination pressed while the shell shows them (show_keys): n counted s
 ### `compositor.frames`
 
 ```luau
-read frames: { n: number, window: string, frames: { number }, inputs: { number }, refresh: number }?
+read frames: { n: number, window: string, frames: { number }, inputs: { number }, refresh: number, made: { number } }?
 ```
 
-The second just gone of the window followed (watch_frames), told once a second: n counted so each second is heard; frames each of its new pictures on screen as the time since the one before, inputs the time from an input it took to the first picture after it on screen (a floor: device and panel not counted; controllers never seen), refresh its monitor's interval; all in microseconds. Stroma's; nil elsewhere.
+The second just gone of the window followed (watch_frames), told once a second: n counted so each second is heard; frames each of its new pictures on screen as the time since the one before, inputs the time from an input it took to the first picture after it on screen (a floor: device and panel not counted; controllers never seen), refresh its monitor's interval, made each of its new pictures as it came, shown or not (the rate it makes them at, as an in-game counter reads it; empty from a Stroma before it); all in microseconds. Stroma's; nil elsewhere.
 
 ### `compositor:workspaces`
 

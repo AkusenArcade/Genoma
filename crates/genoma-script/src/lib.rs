@@ -744,7 +744,7 @@ impl UserData for CompositorRef {
             None => Ok(LuaValue::Nil),
         });
         // compositor.frames → { n, window, frames = { µs, … }, inputs =
-        // { µs, … }, refresh = µs } or nil: the second just gone of the
+        // { µs, … }, refresh = µs, made = { µs, … } } or nil: the second just gone of the
         // window followed (watch_frames), n counted so each second is
         // heard. Stroma's.
         fields.add_field_method_get("frames", |lua, this| match this.0.frames.get() {
@@ -755,6 +755,7 @@ impl UserData for CompositorRef {
                 t.set("frames", f.frames)?;
                 t.set("inputs", f.inputs)?;
                 t.set("refresh", f.refresh)?;
+                t.set("made", f.made)?;
                 Ok(LuaValue::Table(t))
             }
             None => Ok(LuaValue::Nil),

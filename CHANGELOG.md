@@ -16,8 +16,10 @@ changes what a shell sees.
 - `compositor.frames` and `compositor:watch_frames(id)`: a window's
   pictures followed (a game's), told to the shell once a second: each new
   picture on screen as the time since the one before, the time from an
-  input it took to the first picture after it on screen, and its monitor's
-  refresh, in microseconds. Stroma's (from 0.1.0-beta.19).
+  input it took to the first picture after it on screen, its monitor's
+  refresh, and each new picture as it came, shown or not (`made`: the rate
+  the game makes them at, as MangoHud reads it), in microseconds. Stroma's
+  (from 0.1.0-beta.19).
 - `g.player` and the `g.video` node: video, with its sound, played by
   GStreamer. A player (`src` a path or a URI; `playing`, `loop`, `muted`,
   `volume`, `on_ended`, `on_error`) has `state`, `position`, `duration`,

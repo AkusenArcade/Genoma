@@ -1164,8 +1164,11 @@ export type Compositor = {
     -- pictures on screen as the time since the one before, inputs the time
     -- from an input it took to the first picture after it on screen (a
     -- floor: device and panel not counted; controllers never seen), refresh
-    -- its monitor's interval; all in microseconds. Stroma's; nil elsewhere.
-    read frames: { n: number, window: string, frames: { number }, inputs: { number }, refresh: number }?,
+    -- its monitor's interval, made each of its new pictures as it came,
+    -- shown or not (the rate it makes them at, as an in-game counter
+    -- reads it; empty from a Stroma before it); all in microseconds.
+    -- Stroma's; nil elsewhere.
+    read frames: { n: number, window: string, frames: { number }, inputs: { number }, refresh: number, made: { number } }?,
     -- compositor:workspaces("DP-1"), every output's without one, in order.
     workspaces: (self: Compositor, output: string?) -> { Workspace },
     -- compositor:active("DP-1") → the workspace shown there.
