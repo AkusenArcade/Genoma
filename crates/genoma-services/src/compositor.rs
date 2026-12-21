@@ -196,6 +196,23 @@ pub struct PermissionAsk {
     pub pid: i64,
 }
 
+/// A followed window's second ([`Compositor::frames`]): Stroma's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowFrames {
+    /// Counted since the following began here: the same figures twice
+    /// are two seconds.
+    pub n: u64,
+    pub window: String,
+    /// Each of its new pictures that reached the screen, as the time since
+    /// the one before, in microseconds; empty: none shown.
+    pub frames: Vec<u32>,
+    /// From an input it took to the first of its new pictures after it on
+    /// screen, in microseconds: a floor (device and panel not counted).
+    pub inputs: Vec<u32>,
+    /// The refresh interval of the monitor it is on, in microseconds.
+    pub refresh: u32,
+}
+
 /// The compositor's configuration as last read ([`Compositor::config`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConfigRead {
@@ -259,6 +276,9 @@ pub struct Compositor {
     /// compositor started, and its keys (`Super`, `Ctrl`, `Alt`, `Shift`,
     /// then the key's xkb name, a button or the wheel). Stroma's.
     pub combo: Signal<Option<(u64, Vec<String>)>>,
+    /// The second just gone of the window followed
+    /// ([`Compositor::watch_frames`]), told once a second. Stroma's.
+    pub frames: Signal<Option<WindowFrames>>,
     /// Hyprland's windows asking for attention, until they are focused:
     /// its clients do not say, only an event.
     hyprland_urgent: RefCell<Vec<String>>,
@@ -328,6 +348,7 @@ impl Compositor {
             zoom: Signal::new(None),
             config: Signal::new(None),
             combo: Signal::new(None),
+            frames: Signal::new(None),
             hyprland_urgent: RefCell::new(Vec::new()),
             umbriel_outputs: RefCell::new(HashMap::new()),
             umbriel_windows: RefCell::new(Value::Null),
@@ -987,6 +1008,15 @@ impl Compositor {
             if self.config.get_untracked().flatten() != now {
                 self.config.set(now);
             }
+        } else if let Some(f) = event.get("window-frames") {
+            let list = |key: &str| -> Vec<u32> {
+                f.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_u64().and_then(|v| u32::try_from(v).ok())).collect()
+            };
+            if let Some(window) = f.get("window").and_then(Value::as_u64) {
+                let n = self.frames.get_untracked().flatten().map_or(1, |f| f.n + 1);
+                let refresh = f.get("refresh").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+                self.frames.set(Some(WindowFrames { n, window: window.to_string(), frames: list("frames"), inputs: list("inputs"), refresh }));
+            }
         } else if let Some(c) = event.get("combo") {
             let keys: Vec<String> = c.get("keys").and_then(Value::as_array).into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect();
             if let Some(n) = c.get("n").and_then(Value::as_u64) {
@@ -1022,6 +1052,19 @@ impl Compositor {
     /// Stroma tells them to the shell alone, and only while asked.
     pub fn show_keys(&self, on: bool) -> Result<(), String> {
         self.stroma_request(serde_json::json!({ "show-keys": on }))
+    }
+
+    /// A window's pictures followed ([`Compositor::frames`]), or none:
+    /// Stroma tells the shell alone, once a second, while asked.
+    pub fn watch_frames(&self, window: Option<&str>) -> Result<(), String> {
+        let id = match window {
+            Some(w) => Some(w.parse::<u64>().map_err(|_| format!("`{w}`: not a Stroma window id"))?),
+            None => None,
+        };
+        if id.is_none() {
+            self.frames.set(None);
+        }
+        self.stroma_request(serde_json::json!({ "watch-frames": id }))
     }
 
     /// A program's question answered: "once", "always" or "deny" (Stroma).
@@ -1581,6 +1624,20 @@ mod tests {
         assert_eq!((read.reloads, read.error.as_deref(), read.changed), (1, Some("config.toml: expected `]`."), vec!["config.toml".to_owned()]));
         c.line(r#"{"combo":{"keys":["Super","Shift","f"],"n":7}}"#);
         assert_eq!(c.combo.get_untracked().flatten(), Some((7, vec!["Super".into(), "Shift".into(), "f".into()])));
+    }
+
+    #[test]
+    fn stroma_tells_a_followed_windows_frames_each_second() {
+        let c = Compositor::new(Backend::Stroma { socket: PathBuf::from("/nonexistent") });
+        assert_eq!(c.frames.get_untracked().flatten(), None);
+        let second = r#"{"window-frames":{"window":12,"frames":[16667,16666,33333],"inputs":[21000],"refresh":16666}}"#;
+        c.line(second);
+        let f = c.frames.get_untracked().flatten().unwrap();
+        assert_eq!((f.n, f.window.as_str(), f.frames, f.inputs, f.refresh), (1, "12", vec![16667, 16666, 33333], vec![21000], 16666));
+        // The same figures again are another second.
+        c.line(second);
+        assert_eq!(c.frames.get_untracked().flatten().map(|f| f.n), Some(2));
+        assert!(c.watch_frames(Some("not-a-number")).is_err());
     }
 
     #[test]

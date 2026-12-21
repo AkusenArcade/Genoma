@@ -738,6 +738,22 @@ impl UserData for CompositorRef {
             }
             None => Ok(LuaValue::Nil),
         });
+        // compositor.frames → { n, window, frames = { µs, … }, inputs =
+        // { µs, … }, refresh = µs } or nil: the second just gone of the
+        // window followed (watch_frames), n counted so each second is
+        // heard. Stroma's.
+        fields.add_field_method_get("frames", |lua, this| match this.0.frames.get() {
+            Some(f) => {
+                let t = lua.create_table()?;
+                t.set("n", f.n)?;
+                t.set("window", f.window)?;
+                t.set("frames", f.frames)?;
+                t.set("inputs", f.inputs)?;
+                t.set("refresh", f.refresh)?;
+                Ok(LuaValue::Table(t))
+            }
+            None => Ok(LuaValue::Nil),
+        });
         // compositor.windows → { { id, title, app_id, workspace, output,
         // minimized, pid, floating, urgent }, … }
         fields.add_field_method_get("windows", |lua, this| {
@@ -799,6 +815,9 @@ impl UserData for CompositorRef {
         // compositor:show_keys(on): the combinations pressed told to the
         // shell (compositor.combo), or no longer (Stroma).
         methods.add_method("show_keys", |_, this, on: bool| this.0.show_keys(on).map_err(err));
+        // compositor:watch_frames(id or nil): a window's pictures told to
+        // the shell once a second (compositor.frames), or none (Stroma).
+        methods.add_method("watch_frames", |_, this, window: Option<String>| this.0.watch_frames(window.as_deref()).map_err(err));
         // compositor:quit(): the session ends, without the compositor asking.
         methods.add_method("quit", |_, this, ()| this.0.quit().map_err(err));
         // compositor:focused_on("DP-1") → the focused window if it is there.

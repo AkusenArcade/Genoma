@@ -1035,6 +1035,14 @@ read combo: { n: number, keys: { string } }?
 
 The last combination pressed while the shell shows them (show_keys): n counted since the compositor started, so the same one twice is two; keys the modifiers held (Super, Ctrl, Alt, Shift) then the key's xkb name ("t", "Return"), a button ("MouseLeft") or the wheel ("WheelUp"). Only with Super, Ctrl or Alt held, never while locked. Stroma's; nil elsewhere.
 
+### `compositor.frames`
+
+```luau
+read frames: { n: number, window: string, frames: { number }, inputs: { number }, refresh: number }?
+```
+
+The second just gone of the window followed (watch_frames), told once a second: n counted so each second is heard; frames each of its new pictures on screen as the time since the one before, inputs the time from an input it took to the first picture after it on screen (a floor: device and panel not counted; controllers never seen), refresh its monitor's interval; all in microseconds. Stroma's; nil elsewhere.
+
 ### `compositor:workspaces`
 
 ```luau
@@ -1124,6 +1132,14 @@ show_keys: (self: Compositor, on: boolean) -> ()
 ```
 
 compositor:show_keys(true): the combinations pressed told to the shell (compositor.combo) until show_keys(false). Stroma's: an error elsewhere, and from a program that is not the shell.
+
+### `compositor:watch_frames`
+
+```luau
+watch_frames: (self: Compositor, id: string?) -> ()
+```
+
+compositor:watch_frames(id): the window's pictures told to the shell once a second (compositor.frames) until watch_frames(nil); another id follows that window instead. Stroma's: an error elsewhere, and from a program that is not the shell.
 
 ### `compositor:cancel_pick`
 

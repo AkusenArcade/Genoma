@@ -1030,6 +1030,13 @@ export type Compositor = {
     -- ("WheelUp"). Only with Super, Ctrl or Alt held, never while locked.
     -- Stroma's; nil elsewhere.
     read combo: { n: number, keys: { string } }?,
+    -- The second just gone of the window followed (watch_frames), told once
+    -- a second: n counted so each second is heard; frames each of its new
+    -- pictures on screen as the time since the one before, inputs the time
+    -- from an input it took to the first picture after it on screen (a
+    -- floor: device and panel not counted; controllers never seen), refresh
+    -- its monitor's interval; all in microseconds. Stroma's; nil elsewhere.
+    read frames: { n: number, window: string, frames: { number }, inputs: { number }, refresh: number }?,
     -- compositor:workspaces("DP-1"), every output's without one, in order.
     workspaces: (self: Compositor, output: string?) -> { Workspace },
     -- compositor:active("DP-1") → the workspace shown there.
@@ -1059,6 +1066,11 @@ export type Compositor = {
     -- (compositor.combo) until show_keys(false). Stroma's: an error
     -- elsewhere, and from a program that is not the shell.
     show_keys: (self: Compositor, on: boolean) -> (),
+    -- compositor:watch_frames(id): the window's pictures told to the shell
+    -- once a second (compositor.frames) until watch_frames(nil); another
+    -- id follows that window instead. Stroma's: an error elsewhere, and
+    -- from a program that is not the shell.
+    watch_frames: (self: Compositor, id: string?) -> (),
     -- compositor:cancel_pick(): nothing is shared, the choice cancelled.
     cancel_pick: (self: Compositor) -> (),
     -- The workspace delta places down (negative: up) from the one shown on

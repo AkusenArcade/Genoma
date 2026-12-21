@@ -6,6 +6,16 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `compositor.frames` and `compositor:watch_frames(id)`: a window's
+  pictures followed (a game's), told to the shell once a second: each new
+  picture on screen as the time since the one before, the time from an
+  input it took to the first picture after it on screen, and its monitor's
+  refresh, in microseconds. Stroma's (from 0.1.0-beta.19).
+
 ## 0.1.42 — 2026-12-17
 
 ### Fixed
