@@ -15,6 +15,13 @@ changes what a shell sees.
   same way each time, so a picture always gives the same colours), the most
   used first, each `{ l, a, b, share, colour }`. Read once per picture: a
   wallpaper's colours to cycle (Bioma's colour cycling) or to theme with.
+- `g.popup` takes `offset = { x, y }` (or a function giving it): moved from
+  where its side and alignment put it, along with the compositor's
+  `xdg_positioner.set_offset`.
+- `move_window` on a node of a `g.popup`: dragging it moves the popup
+  anywhere on the screen, measured from where the compositor has put it
+  (so the popup moving under the pointer does not move it again), until it
+  closes. A floating preview the hand can put aside (Rizoma's glance).
 
 ## 0.1.44 — 2026-12-21
 

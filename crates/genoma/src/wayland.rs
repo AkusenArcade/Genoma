@@ -157,6 +157,8 @@ struct PopupRole {
     /// as the positioner was last given it.
     parent: SurfaceId,
     anchor: [i32; 4],
+    /// The offset the positioner was last given.
+    offset: (i32, i32),
 }
 
 impl Role {
@@ -297,6 +299,15 @@ struct Surface {
     dismissed: bool,
     /// A popup's anchor as its function gives it now.
     anchor_wish: Option<String>,
+    /// A popup's offset from its place, as its function gives it now.
+    offset_wish: (i32, i32),
+    /// Where the compositor put a popup, from its parent's corner, and how
+    /// far the hand has moved it (a `move_window` node dragged), until it
+    /// closes; while it is being moved, where the press was in the
+    /// parent's units and the move it started from.
+    popup_at: (i32, i32),
+    moved: (i32, i32),
+    moving: Option<((f32, f32), (i32, i32))>,
     /// A window's title as its function gives it now.
     title_wish: Option<String>,
     /// Whether a window wants the whole screen, when its description says.
@@ -360,6 +371,10 @@ impl Surface {
             reserve_wish: None,
             dismissed: false,
             anchor_wish: None,
+            offset_wish: (0, 0),
+            popup_at: (0, 0),
+            moved: (0, 0),
+            moving: None,
             title_wish: None,
             fullscreen_wish: None,
             parent_wish: None,
@@ -927,8 +942,9 @@ impl App {
                 (Role::Popup(None), true) => self.open_popup(i),
                 (Role::Popup(Some(_)), false) => self.close_popup(i),
                 (Role::Popup(Some(p)), true) => {
-                    let (parent, anchor) = (p.parent, p.anchor);
-                    if self.anchor_of(i).is_some_and(|(j, _, rect)| self.surfaces[j].id == parent && rect != anchor) {
+                    let (parent, anchor, offset) = (p.parent, p.anchor, p.offset);
+                    let moved = offset != (s.offset_wish.0 + s.moved.0, s.offset_wish.1 + s.moved.1);
+                    if self.anchor_of(i).is_some_and(|(j, _, rect)| self.surfaces[j].id == parent && (rect != anchor || moved)) {
                         self.reposition(i);
                     }
                 }
@@ -1004,6 +1020,11 @@ impl App {
         } else {
             C::FlipX | C::SlideX | C::SlideY
         });
+        let s = &self.surfaces[i];
+        let (ox, oy) = (s.offset_wish.0 + s.moved.0, s.offset_wish.1 + s.moved.1);
+        if ox != 0 || oy != 0 {
+            positioner.set_offset(ox, oy);
+        }
         if positioner.version() >= 3 {
             positioner.set_reactive();
         }
@@ -1061,10 +1082,11 @@ impl App {
             popup.xdg_popup().grab(&seat, self.input_serial);
         }
         popup.wl_surface().commit();
+        let offset = (self.surfaces[i].offset_wish.0 + self.surfaces[i].moved.0, self.surfaces[i].offset_wish.1 + self.surfaces[i].moved.1);
         let scale = self.surfaces[j].scale;
         let parent = self.surfaces[j].id;
         let s = &mut self.surfaces[i];
-        s.role = Role::Popup(Some(PopupRole { popup, fraction, parent, anchor }));
+        s.role = Role::Popup(Some(PopupRole { popup, fraction, parent, anchor, offset }));
         s.viewport = viewport;
         s.effect = effect;
         s.scale = scale;
@@ -1082,6 +1104,9 @@ impl App {
     /// objects, its scene and tree staying for the next opening.
     fn close_popup(&mut self, i: usize) {
         let s = &mut self.surfaces[i];
+        // Opened again, it opens where its description puts it.
+        s.moved = (0, 0);
+        s.moving = None;
         let Role::Popup(Some(open)) = std::mem::replace(&mut s.role, Role::Popup(None)) else { return };
         if s.target_made {
             if let Some(renderer) = &self.renderer {
@@ -1153,9 +1178,12 @@ impl App {
             return;
         }
         let Some(positioner) = self.positioner(i, anchor) else { return };
+        let s = &self.surfaces[i];
+        let offset = (s.offset_wish.0 + s.moved.0, s.offset_wish.1 + s.moved.1);
         let Role::Popup(Some(open)) = &mut self.surfaces[i].role else { return };
         if open.popup.xdg_popup().version() >= 3 {
             open.anchor = anchor;
+            open.offset = offset;
             open.popup.reposition(&positioner, 0);
             open.popup.wl_surface().commit();
         } else {
@@ -2372,6 +2400,7 @@ impl App {
             let asleep = !wish.present;
             // A popup's anchor moves it at the next batch (sync_popups).
             s.anchor_wish = wish.anchor.clone();
+            s.offset_wish = wish.offset.unwrap_or((0, 0));
             // A window's title and whether it wants the whole screen are
             // asked for at the next batch (sync_window).
             s.title_wish = wish.title.clone();
@@ -2843,9 +2872,18 @@ impl App {
         if button == 0x110
             && let Some(node) = hit
             && scene.borrow().moves_window(node)
-            && self.press_title(i, serial)
         {
-            return;
+            // A popup's is ours: it follows the pointer in its parent's
+            // units, measured from where the compositor has put it, so the
+            // popup moving under the pointer does not move it again.
+            if self.surfaces[i].role.is_popup() {
+                let s = &mut self.surfaces[i];
+                s.moving = Some(((x + s.popup_at.0 as f32, y + s.popup_at.1 as f32), s.moved));
+                return;
+            }
+            if self.press_title(i, serial) {
+                return;
+            }
         }
         self.cancel_long_press(i);
         self.surfaces[i].pressed = hit;
@@ -2911,6 +2949,16 @@ impl App {
 
     /// The pointer or the first finger moving, pressed.
     fn pointer_motion(&mut self, i: usize, x: f32, y: f32) {
+        if let Some(((px, py), (mx, my))) = self.surfaces[i].moving {
+            let s = &mut self.surfaces[i];
+            let (gx, gy) = (x + s.popup_at.0 as f32, y + s.popup_at.1 as f32);
+            let moved = (mx + (gx - px).round() as i32, my + (gy - py).round() as i32);
+            if moved != s.moved {
+                s.moved = moved;
+                self.reposition(i);
+            }
+            return;
+        }
         let Some(node) = self.surfaces[i].pressed else { return };
         if self.pan(i, node, x, y) {
             return;
@@ -2983,6 +3031,9 @@ impl App {
 
     /// The pointer's button or the first finger let go.
     fn pointer_release(&mut self, i: usize, hit: Option<NodeId>, x: f32, y: f32, button: u32) {
+        if self.surfaces[i].moving.take().is_some() {
+            return;
+        }
         self.cancel_long_press(i);
         // A finger that was moving a list lifts: it carries on at the
         // finger's speed. The press was let go when the pan began.
@@ -3502,6 +3553,7 @@ impl PopupHandler for App {
         let Some(i) = self.by_wl(popup.wl_surface()) else { return };
         let s = &mut self.surfaces[i];
         s.logical = (config.width.max(1) as u32, config.height.max(1) as u32);
+        s.popup_at = config.position;
         s.configured = true;
         // A configure must be answered with a buffer, frame callback or not.
         s.frame_pending = false;

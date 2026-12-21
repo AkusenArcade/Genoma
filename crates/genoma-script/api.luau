@@ -490,6 +490,10 @@ export type Popup = {
     gap: number?,
     -- Whether it takes the keyboard and closes on a press outside.
     grab: boolean?,
+    -- Moved from where its side and alignment put it, { x, y } logical
+    -- units right and down (or a function giving it). A `move_window`
+    -- node inside lets the hand drag it further, until it closes.
+    offset: ({ x: number, y: number } | () -> { x: number, y: number })?,
     present: (() -> boolean)?,
     -- A press outside, or the compositor closing it.
     on_dismiss: (() -> ())?,

@@ -2744,11 +2744,14 @@ pub struct Wish {
     /// the window opens, so one window can belong to a different program
     /// each time it is shown (a portal's dialog).
     pub parent: Option<Option<String>>,
+    /// A popup moved from where its side and alignment put it, logical
+    /// units right and down, when its description gave `offset`.
+    pub offset: Option<(i32, i32)>,
 }
 
 impl Default for Wish {
     fn default() -> Self {
-        Wish { present: true, reserve: None, anchor: None, title: None, fullscreen: None, parent: None }
+        Wish { present: true, reserve: None, anchor: None, title: None, fullscreen: None, parent: None, offset: None }
     }
 }
 
@@ -3223,6 +3226,12 @@ impl Script {
                     LuaValue::Function(f) if surface.get::<Option<bool>>("__window")? == Some(true) => Some(f),
                     _ => None,
                 };
+                // offset = { x, y } or a function giving it: a popup moved
+                // from its place (dragged by its content).
+                let offset = match surface.get::<LuaValue>("offset")? {
+                    v @ (LuaValue::Function(_) | LuaValue::Table(_)) if surface.get::<Option<bool>>("__popup")? == Some(true) => Some(v),
+                    _ => None,
+                };
                 let fullscreen = match surface.get::<LuaValue>("fullscreen")? {
                     v @ (LuaValue::Function(_) | LuaValue::Boolean(_)) if surface.get::<Option<bool>>("__window")? == Some(true) => Some(v),
                     _ => None,
@@ -3231,7 +3240,7 @@ impl Script {
                     LuaValue::Function(f) if surface.get::<Option<bool>>("__window")? == Some(true) => Some(f),
                     _ => None,
                 };
-                if present.is_none() && reserve.is_none() && anchor.is_none() && title.is_none() && fullscreen.is_none() && parent.is_none() {
+                if present.is_none() && reserve.is_none() && anchor.is_none() && title.is_none() && fullscreen.is_none() && parent.is_none() && offset.is_none() {
                     continue;
                 }
                 let (wishes, changed, output) = (wishes.clone(), wishes_changed.clone(), output.clone());
@@ -3280,7 +3289,24 @@ impl Script {
                             None
                         }
                     });
-                    let wish = Wish { present: is_present, reserve: reserving, anchor: anchoring, title: titled, fullscreen: whole, parent: parented };
+                    let moved = offset.as_ref().and_then(|v| {
+                        let t = match v {
+                            LuaValue::Function(f) => match f.call::<Option<Table>>(output.clone()) {
+                                Ok(t) => t,
+                                Err(e) => {
+                                    log::error!("g.popup offset: {e}");
+                                    None
+                                }
+                            },
+                            LuaValue::Table(t) => Some(t.clone()),
+                            _ => None,
+                        }?;
+                        let at = |k: &str, i: i64| -> f64 {
+                            t.get::<Option<f64>>(k).ok().flatten().or_else(|| t.get::<Option<f64>>(i).ok().flatten()).unwrap_or(0.0)
+                        };
+                        Some((at("x", 1).round() as i32, at("y", 2).round() as i32))
+                    });
+                    let wish = Wish { present: is_present, reserve: reserving, anchor: anchoring, title: titled, fullscreen: whole, parent: parented, offset: moved };
                     let mut all = wishes.borrow_mut();
                     if let Some(w) = all.get_mut(index) {
                         if *w != wish {

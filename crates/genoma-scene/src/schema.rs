@@ -440,7 +440,7 @@ pub const PROPS: &[PropInfo] = &[
     p("drag_text", Prop::DragText, Ty::Text, false, "Dragged from, it gives this text to the program it is dropped on."),
     p("drag_actions", Prop::DragActions, Ty::Choice(&["copy", "move", "both"]), false, "What the program it is dropped on may do with what is dragged: `copy` (the default), `move` or either. The moving is the other's to do."),
     p("drop_action", Prop::DropAction, Ty::Choice(&["copy", "move"]), false, "What an `on_drop` node would do with what is over it, for the pointer and the other program to say: `copy` (the default), or `move` where the other allows it. The drop says what was agreed, `action`."),
-    p("move_window", Prop::MoveWindow, Ty::Bool, false, "In a g.window, pressing it moves the window, as a title bar does, and pressing it twice maximizes the window or gives back its size. A button inside it keeps its own press."),
+    p("move_window", Prop::MoveWindow, Ty::Bool, false, "In a g.window, pressing it moves the window, as a title bar does, and pressing it twice maximizes the window or gives back its size. In a g.popup, dragging it moves the popup, until it closes (with the compositor's xdg_popup.reposition). A button inside it keeps its own press."),
     p("combine_soft", Prop::CombineSoft, Ty::Number, true, "How softly `combine` meets the other shape, logical units: 0 is a sharp edge; a union this soft grows a neck between shapes that come close."),
 ];
 

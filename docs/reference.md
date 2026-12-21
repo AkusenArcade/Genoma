@@ -262,7 +262,7 @@ Each takes the properties below; a property given a function is a binding, re-ru
 | `drag_text` | string |  | Dragged from, it gives this text to the program it is dropped on. |
 | `drag_actions` | "copy" \| "move" \| "both" |  | What the program it is dropped on may do with what is dragged: `copy` (the default), `move` or either. The moving is the other's to do. |
 | `drop_action` | "copy" \| "move" |  | What an `on_drop` node would do with what is over it, for the pointer and the other program to say: `copy` (the default), or `move` where the other allows it. The drop says what was agreed, `action`. |
-| `move_window` | boolean |  | In a g.window, pressing it moves the window, as a title bar does, and pressing it twice maximizes the window or gives back its size. A button inside it keeps its own press. |
+| `move_window` | boolean |  | In a g.window, pressing it moves the window, as a title bar does, and pressing it twice maximizes the window or gives back its size. In a g.popup, dragging it moves the popup, until it closes (with the compositor's xdg_popup.reposition). A button inside it keeps its own press. |
 | `combine_soft` | number | yes | How softly `combine` meets the other shape, logical units: 0 is a sharp edge; a union this soft grows a neck between shapes that come close. |
 
 Every node also takes `role`, `name` (for assistive technology), `id` (what a popup's anchor or `combine_with` names it by) and `transition` (property → timing name).
@@ -3551,6 +3551,7 @@ g.popup { … }: a surface beside a node of another one, over everything. Writte
 | `align` | `string?` | "start", "center" (the default) or "end". |
 | `gap` | `number?` |  |
 | `grab` | `boolean?` | Whether it takes the keyboard and closes on a press outside. |
+| `offset` | `({ x: number, y: number } \| () -> { x: number, y: number })?` | Moved from where its side and alignment put it, { x, y } logical units right and down (or a function giving it). A `move_window` node inside lets the hand drag it further, until it closes. |
 | `present` | `(() -> boolean)?` |  |
 | `on_dismiss` | `(() -> ())?` | A press outside, or the compositor closing it. |
 | `[number]` | `any` |  |
