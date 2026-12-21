@@ -117,6 +117,8 @@ stills; a video's poster frame for thumbnails comes from the thumbnail service (
    the thumbnail service for 20 video types before installed thumbnailers, in bubblewrap with
    Genoma's binary (when outside /usr) and GStreamer's registry bound read-only. 4K phone file:
    0.7 s; without the registry the sandbox rebuilt it each time (seconds).
+   *Hover-scrub built 2026-12-21* in Rizoma (`ui/entry.luau`): one muted paused g.player per window,
+   opened on hover, exact seeks spaced 80 ms, a primary line for the place; thumbnails >= 64 px.
 5. **Then the app**: Fitocromo, the image and video viewer (its own plan: the simple form for
    Rizoma's Space preview, growing into the full viewer; found in launchers as Media player, Image
    viewer, Video player).
