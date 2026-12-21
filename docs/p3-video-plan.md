@@ -101,6 +101,14 @@ stills; a video's poster frame for thumbnails comes from the thumbnail service (
    file is HLG and is shown as SDR without tone mapping, on both paths).
 3. **Sound and control.** Audio through PipeWire (`autoaudiosink`), volume and mute; exact seek for
    scrubbing; rate; tracks (audio, subtitles) as far as the viewer needs.
+   *Built 2026-12-21.* Sound was there from phase 1 (playbin's `autoaudiosink`, PipeWire);
+   `rate` seeks again at the new rate (scaletempo keeps voices' pitch); audio and subtitle tracks
+   from playbin's `n-audio`/`n-text` and their tags; subtitles through an appsink as `text-sink`,
+   their markup taken off, handed to Luau as `subtitle` (playbin's overlay draws in memory and would
+   take the frames off the GPU); a `.srt`/`.vtt`/`.ass` beside the video is loaded by itself. A
+   setter must let go of the player's userdata before it sets a signal: the effects it wakes read
+   the player again ("error borrowing userdata"). Measured, 4K file: 1× 2.08 s in 2 s, 2× 4.11 s.
+   Not heard by a person yet (tests muted).
 4. **Previews.** The thumbnail service learns videos: a frame at 10% of the length, written to the
    freedesktop thumbnail cache like the others, so Rizoma shows them. Hover-scrub (a frame at the
    pointer's place along the thumbnail) on the same player with exact seeks.

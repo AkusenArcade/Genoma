@@ -28,6 +28,9 @@ export type Stoppable = { stop: (self: Stoppable) -> () }
 
 -- ---- Input and output --------------------------------------------------------
 
+-- A track of a g.player's sound or subtitles.
+export type PlayerTrack = { index: number, language: string, title: string, codec: string }
+
 -- A video played (g.player), shown by g.video nodes.
 export type Player = {
     -- "loading" | "playing" | "paused" | "ended" | "error".
@@ -48,14 +51,27 @@ export type Player = {
     -- 1 is as loud as the file.
     volume: number,
     loop: boolean,
+    -- 0.25 to 4; voices keep their pitch.
+    rate: number,
+    -- The tracks of sound, as their tags name them (from 1), and the one
+    -- heard (0 before any is known).
+    read audio_tracks: { PlayerTrack },
+    audio_track: number,
+    -- Subtitles: the file's own, or a file beside it named as it is
+    -- (film.mkv, film.srt), or `subtitles` given; subtitle_track 0 is off.
+    read subtitle_tracks: { PlayerTrack },
+    subtitle_track: number,
+    -- The subtitle line due now, as text ("" between lines): drawn by the
+    -- interface, in its own type, over the picture.
+    read subtitle: string,
     play: (self: Player) -> (),
     pause: (self: Player) -> (),
     toggle: (self: Player) -> (),
     -- p:seek(seconds, { exact = true }): to the keyframe before by default
     -- (fast); exact reaches the very frame (scrubbing a still).
     seek: (self: Player, seconds: number, options: { exact: boolean? }?) -> (),
-    -- p:open(src): another video in the same player.
-    open: (self: Player, src: string) -> (),
+    -- p:open(src, { subtitles = path }): another video in the same player.
+    open: (self: Player, src: string, options: { subtitles: string? }?) -> (),
     -- p:close(): stopped and its frames let go; open plays again.
     close: (self: Player) -> (),
 }
@@ -620,8 +636,8 @@ export type G = {
         env: { [string]: string }?,
         cwd: string?,
     }) -> Process,
-    -- g.player { src, playing = true, loop, muted, volume, background,
-    -- on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or
+    -- g.player { src, playing = true, loop, muted, volume, rate, subtitles,
+    -- background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or
     -- a URI) played by GStreamer with its sound, turned as the file says.
     -- Decoded on the GPU that draws and read there without a copy where
     -- VA can; else copied. Paused, its first frame is shown. While no
@@ -634,6 +650,8 @@ export type G = {
         loop: boolean?,
         muted: boolean?,
         volume: number?,
+        rate: number?,
+        subtitles: string?,
         background: boolean?,
         on_ended: (() -> ())?,
         on_error: ((why: string) -> ())?,

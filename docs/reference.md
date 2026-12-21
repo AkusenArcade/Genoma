@@ -472,10 +472,10 @@ g.process { command, on_line, on_error_line, on_exit, env, cwd }.
 ### `g.player`
 
 ```luau
-player: (t: { src: string?, playing: boolean?, loop: boolean?, muted: boolean?, volume: number?, background: boolean?, on_ended: (() -> ())?, on_error: ((why: string) -> ())? }) -> Player
+player: (t: { src: string?, playing: boolean?, loop: boolean?, muted: boolean?, volume: number?, rate: number?, subtitles: string?, background: boolean?, on_ended: (() -> ())?, on_error: ((why: string) -> ())? }) -> Player
 ```
 
-g.player { src, playing = true, loop, muted, volume, background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Decoded on the GPU that draws and read there without a copy where VA can; else copied. Paused, its first frame is shown. While no g.video shows it, it rests where it was (its state unchanged) unless `background` keeps it playing for its sound. Stopped with the block that made it.
+g.player { src, playing = true, loop, muted, volume, rate, subtitles, background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Decoded on the GPU that draws and read there without a copy where VA can; else copied. Paused, its first frame is shown. While no g.video shows it, it rests where it was (its state unchanged) unless `background` keeps it playing for its sound. Stopped with the block that made it.
 
 ### `g.file`
 
@@ -3177,6 +3177,17 @@ Something running that can be stopped: a timer, a watch.
 |---|---|---|
 | `stop` | `(self: Stoppable) -> ()` |  |
 
+### PlayerTrack
+
+A track of a g.player's sound or subtitles.
+
+| Field | Type | |
+|---|---|---|
+| `index` | `number` |  |
+| `language` | `string` |  |
+| `title` | `string` |  |
+| `codec` | `string` |  |
+
 ### Player
 
 A video played (g.player), shown by g.video nodes.
@@ -3194,11 +3205,17 @@ A video played (g.player), shown by g.video nodes.
 | `muted` | `boolean` |  |
 | `volume` | `number` | 1 is as loud as the file. |
 | `loop` | `boolean` |  |
+| `rate` | `number` | 0.25 to 4; voices keep their pitch. |
+| `audio_tracks` | `{ PlayerTrack }` | The tracks of sound, as their tags name them (from 1), and the one heard (0 before any is known). |
+| `audio_track` | `number` |  |
+| `subtitle_tracks` | `{ PlayerTrack }` | Subtitles: the file's own, or a file beside it named as it is (film.mkv, film.srt), or `subtitles` given; subtitle_track 0 is off. |
+| `subtitle_track` | `number` |  |
+| `subtitle` | `string` | The subtitle line due now, as text ("" between lines): drawn by the interface, in its own type, over the picture. |
 | `play` | `(self: Player) -> ()` |  |
 | `pause` | `(self: Player) -> ()` |  |
 | `toggle` | `(self: Player) -> ()` |  |
 | `seek` | `(self: Player, seconds: number, options: { exact: boolean? }?) -> ()` | p:seek(seconds, { exact = true }): to the keyframe before by default (fast); exact reaches the very frame (scrubbing a still). |
-| `open` | `(self: Player, src: string) -> ()` | p:open(src): another video in the same player. |
+| `open` | `(self: Player, src: string, options: { subtitles: string? }?) -> ()` | p:open(src, { subtitles = path }): another video in the same player. |
 | `close` | `(self: Player) -> ()` | p:close(): stopped and its frames let go; open plays again. |
 
 ### Process

@@ -27,7 +27,12 @@ changes what a shell sees.
   4K phone video: about 2% of a core, against 180% copied); elsewhere, or
   if that fails before the first frame, they are copied. While no
   `g.video` shows a player it rests where it was, unless `background`
-  keeps it playing for its sound. GStreamer and its base and good
+  keeps it playing for its sound. `rate` plays it faster or slower (0.25
+  to 4, voices keeping their pitch); `audio_tracks` and `audio_track`
+  choose its sound; subtitles, the file's own or a file beside it named as
+  it is (or `subtitles`), come as text in `subtitle`, for the interface to
+  draw in its own type, with `subtitle_tracks` and `subtitle_track` (0
+  off). GStreamer and its base and good
   plugins are now dependencies; gst-libav, gst-plugin-va and
   gst-plugins-bad optional.
 - An external picture's `src` may end in its own size (`…/WxH`), and is

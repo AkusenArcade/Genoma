@@ -76,6 +76,8 @@ struct Inbox {
     errors: Vec<String>,
     /// The pipeline's own state changed, or it learned its length.
     changed: bool,
+    /// A subtitle line now due, and for how long (None: until the next).
+    subtitle: Option<(String, Option<f64>)>,
 }
 
 struct Shared {
@@ -145,6 +147,21 @@ struct Player {
     /// stopped, when one does. Its `state` stays what was asked.
     idle: Cell<bool>,
     idle_check: RefCell<Option<calloop::RegistrationToken>>,
+    /// Frames read where they lie (VA's way): playbin's flags differ.
+    gpu: Cell<bool>,
+    /// Subtitles asked for (playbin's `text` flag).
+    text_on: Cell<bool>,
+    /// A subtitle file asked for (else one beside the video is looked for).
+    subtitles: RefCell<Option<String>>,
+    rate: Signal<f64>,
+    audio_tracks: Signal<Vec<Track>>,
+    /// 0-based, as playbin counts; -1 none.
+    audio_track: Signal<i32>,
+    text_tracks: Signal<Vec<Track>>,
+    /// -1: subtitles off.
+    text_track: Signal<i32>,
+    subtitle: Signal<String>,
+    subtitle_clear: RefCell<Option<calloop::RegistrationToken>>,
     /// Kept while it plays: `position` followed.
     ticking: RefCell<Option<calloop::RegistrationToken>>,
     on_ended: Option<Function>,
@@ -157,6 +174,68 @@ struct Player {
     error: Signal<String>,
     muted: Signal<bool>,
     volume: Signal<f64>,
+}
+
+/// A track of sound or of subtitles, as its tags name it.
+#[derive(Clone, PartialEq, Debug, Default)]
+struct Track {
+    language: String,
+    title: String,
+    codec: String,
+}
+
+/// The tracks of one kind ("audio", "text") playbin has found.
+fn tracks_of(p: &gst::Element, kind: &str) -> Vec<Track> {
+    let n: i32 = p.property(&format!("n-{kind}"));
+    (0..n.max(0))
+        .map(|i| {
+            let tags = p.emit_by_name::<Option<gst::TagList>>(&format!("get-{kind}-tags"), &[&i]);
+            let mut t = Track::default();
+            if let Some(tags) = tags {
+                if let Some(v) = tags.get::<gst::tags::LanguageCode>() {
+                    t.language = v.get().to_string();
+                } else if let Some(v) = tags.get::<gst::tags::LanguageName>() {
+                    t.language = v.get().to_string();
+                }
+                if let Some(v) = tags.get::<gst::tags::Title>() {
+                    t.title = v.get().to_string();
+                }
+                let codec = if kind == "audio" { tags.get::<gst::tags::AudioCodec>() } else { tags.get::<gst::tags::SubtitleCodec>() };
+                if let Some(v) = codec {
+                    t.codec = v.get().to_string();
+                }
+            }
+            t
+        })
+        .collect()
+}
+
+/// A subtitle line as text: Pango's markup (subparse's) taken off.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut inside = false;
+    for c in text.chars() {
+        match c {
+            '<' => inside = true,
+            '>' if inside => inside = false,
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&").trim().to_string()
+}
+
+/// A subtitle file beside a video, named as it is (`film.mkv`,
+/// `film.srt`), as a URI.
+fn subtitles_beside(src: &str) -> Option<String> {
+    if src.contains("://") {
+        return None;
+    }
+    let path = expand(src);
+    ["srt", "vtt", "ass", "ssa", "sub"].iter().find_map(|ext| {
+        let s = path.with_extension(ext);
+        s.is_file().then(|| gst::glib::filename_to_uri(&s, None).ok().map(|u| u.to_string())).flatten()
+    })
 }
 
 fn seconds(t: gst::ClockTime) -> f64 {
@@ -321,9 +400,6 @@ impl Player {
         match zero_copy {
             Some((bin, _)) => {
                 playbin.set_property("video-sink", &bin);
-                // No converter of playbin's own before the sink: it works in
-                // memory, and frames would leave the GPU to come back.
-                playbin.set_property_from_str("flags", "video+audio+soft-volume+native-video");
             }
             None => {
                 playbin.set_property("video-sink", &sink);
@@ -334,6 +410,36 @@ impl Player {
                     playbin.set_property("video-filter", &flip);
                 }
             }
+        }
+        self.gpu.set(!copying);
+        playbin.set_property_from_str("flags", &self.flags(self.text_on.get()));
+        // Subtitles come to the interface as text (`subtitle`), drawn in its
+        // own type over the picture: playbin's overlay draws in memory, and
+        // would take the frames off the GPU.
+        let text = gst_app::AppSink::builder().caps(&gst::Caps::builder("text/x-raw").build()).sync(true).build();
+        let shared = self.shared.clone();
+        text.set_callbacks(
+            gst_app::AppSinkCallbacks::builder()
+                .new_sample(move |sink| {
+                    let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    if let Some(buffer) = sample.buffer()
+                        && let Ok(map) = buffer.map_readable()
+                    {
+                        let line = plain(&String::from_utf8_lossy(map.as_slice()));
+                        let lasts = buffer.duration().map(seconds);
+                        shared.post(|i| i.subtitle = Some((line, lasts)));
+                    }
+                    Ok(gst::FlowSuccess::Ok)
+                })
+                .build(),
+        );
+        playbin.set_property("text-sink", &text);
+        if let Some(uri) = self.subtitles.borrow().as_deref().and_then(|s| uri_of(s).ok()).or_else(|| subtitles_beside(src)) {
+            playbin.set_property("suburi", &uri);
+        }
+        // Faster or slower, voices keep their pitch.
+        if let Ok(tempo) = gst::ElementFactory::make("scaletempo").build() {
+            playbin.set_property("audio-filter", &tempo);
         }
         playbin.set_property("mute", self.muted.get_untracked().unwrap_or(false));
         playbin.set_property("volume", self.volume.get_untracked().unwrap_or(1.0).clamp(0.0, 10.0));
@@ -368,6 +474,11 @@ impl Player {
         self.error.set(String::new());
         self.position.set(0.0);
         self.duration.set(None);
+        self.audio_tracks.set(Vec::new());
+        self.audio_track.set(-1);
+        self.text_tracks.set(Vec::new());
+        self.text_track.set(-1);
+        self.clear_subtitle();
         let target = if self.wanted.get() { gst::State::Playing } else { gst::State::Paused };
         playbin.set_state(target).map_err(|_| format!("{src}: could not be played"))?;
         *self.pipeline.borrow_mut() = Some(playbin);
@@ -458,6 +569,9 @@ impl Player {
             Ok(mut i) => std::mem::take(&mut *i),
             Err(_) => return,
         };
+        if let Some((line, lasts)) = inbox.subtitle {
+            self.show_subtitle(line, lasts);
+        }
         let shown = inbox.frame.is_some();
         match inbox.frame {
             Some(Picture::Pixels(frame)) => self.show(frame),
@@ -650,6 +764,16 @@ impl Player {
     /// The pipeline's state and length, read again.
     fn learn(self: &Rc<Self>) {
         let Some(p) = self.pipeline.borrow().clone() else { return };
+        let audio = tracks_of(&p, "audio");
+        if self.audio_tracks.get_untracked().as_ref() != Some(&audio) {
+            self.audio_tracks.set(audio);
+        }
+        self.audio_track.set(p.property::<i32>("current-audio"));
+        let text = tracks_of(&p, "text");
+        if self.text_tracks.get_untracked().as_ref() != Some(&text) {
+            self.text_tracks.set(text);
+        }
+        self.text_track.set(if self.text_on.get() { p.property::<i32>("current-text") } else { -1 });
         if self.duration.get_untracked().flatten().is_none()
             && let Some(d) = p.query_duration::<gst::ClockTime>()
         {
@@ -734,13 +858,124 @@ impl Player {
         let at = at.max(0.0);
         let at = self.duration.get_untracked().flatten().map_or(at, |d| at.min(d));
         let flags = gst::SeekFlags::FLUSH | if exact { gst::SeekFlags::ACCURATE } else { gst::SeekFlags::KEY_UNIT };
-        if p.seek_simple(flags, gst::ClockTime::from_nseconds((at * 1e9) as u64)).is_ok() {
+        let rate = self.rate.get_untracked().unwrap_or(1.0);
+        let to = gst::ClockTime::from_nseconds((at * 1e9) as u64);
+        if p.seek(rate, flags, gst::SeekType::Set, to, gst::SeekType::None, gst::ClockTime::NONE).is_ok() {
+            self.clear_subtitle();
             if self.state.get_untracked() == Some(State::Ended) {
                 self.state.set(if self.wanted.get() { State::Playing } else { State::Paused });
             }
             self.position.set(at);
         }
     }
+}
+
+impl Player {
+    /// playbin's flags: subtitles (`text`) or none; on the GPU's way no
+    /// converter of playbin's own before the sink (it works in memory, and
+    /// frames would leave the GPU to come back).
+    fn flags(&self, text: bool) -> String {
+        let mut f = String::from("video+audio+soft-volume");
+        if text {
+            f.push_str("+text");
+        }
+        f.push_str(if self.gpu.get() { "+native-video" } else { "+deinterlace" });
+        f
+    }
+
+    fn set_rate(&self, rate: f64) {
+        let rate = if rate.is_finite() { rate.clamp(0.25, 4.0) } else { 1.0 };
+        if self.rate.get_untracked() == Some(rate) {
+            return;
+        }
+        self.rate.set(rate);
+        let at = self.position.get_untracked().unwrap_or(0.0);
+        if self.pipeline.borrow().is_some() {
+            // Read again from where it is, at the new rate.
+            if let Some(p) = self.pipeline.borrow().as_ref()
+                && let Some(t) = p.query_position::<gst::ClockTime>()
+            {
+                self.seek(seconds(t), true);
+                return;
+            }
+            self.seek(at, true);
+        }
+    }
+
+    fn set_audio_track(&self, index: i32) {
+        let Some(p) = self.pipeline.borrow().clone() else { return };
+        let n: i32 = p.property("n-audio");
+        if (0..n).contains(&index) {
+            p.set_property("current-audio", index);
+            self.audio_track.set(index);
+        }
+    }
+
+    /// Subtitles off (-1) or the track of that index.
+    fn set_text_track(&self, index: i32) {
+        let Some(p) = self.pipeline.borrow().clone() else { return };
+        let n: i32 = p.property("n-text");
+        if index < 0 {
+            self.text_on.set(false);
+            p.set_property_from_str("flags", &self.flags(false));
+            self.text_track.set(-1);
+            self.clear_subtitle();
+        } else if index < n {
+            self.text_on.set(true);
+            p.set_property_from_str("flags", &self.flags(true));
+            p.set_property("current-text", index);
+            self.text_track.set(index);
+            self.clear_subtitle();
+        }
+    }
+
+    /// A line shown until the next, or for as long as it lasts.
+    fn show_subtitle(self: &Rc<Self>, line: String, lasts: Option<f64>) {
+        if let Some(t) = self.subtitle_clear.borrow_mut().take() {
+            self.host.remove(t);
+        }
+        if !self.text_on.get() {
+            return;
+        }
+        self.subtitle.set(line);
+        let rate = self.rate.get_untracked().unwrap_or(1.0).max(0.25);
+        if let Some(lasts) = lasts.filter(|l| *l > 0.0) {
+            let me = Rc::downgrade(self);
+            let token = self.host.timer(
+                Duration::from_secs_f64(lasts / rate),
+                Box::new(move || {
+                    if let Some(me) = me.upgrade() {
+                        me.subtitle_clear.borrow_mut().take();
+                        me.subtitle.set(String::new());
+                    }
+                    None
+                }),
+            );
+            *self.subtitle_clear.borrow_mut() = token;
+        }
+    }
+
+    fn clear_subtitle(&self) {
+        if let Some(t) = self.subtitle_clear.borrow_mut().take() {
+            self.host.remove(t);
+        }
+        if self.subtitle.get_untracked().is_some_and(|s| !s.is_empty()) {
+            self.subtitle.set(String::new());
+        }
+    }
+}
+
+fn tracks_table(lua: &Lua, tracks: &[Track]) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    for (i, t) in tracks.iter().enumerate() {
+        let e = lua.create_table()?;
+        e.set("index", i + 1)?;
+        e.set("language", t.language.as_str())?;
+        e.set("title", t.title.as_str())?;
+        e.set("codec", t.codec.as_str())?;
+        list.set(i + 1, e)?;
+    }
+    Ok(list)
 }
 
 /// What Luau holds: the player, closed with the block that made it.
@@ -758,7 +993,8 @@ impl UserData for PlayerRef {
         // What a g.video node shows: the newest frame, nil before the first.
         fields.add_field_method_get("frame", |_, this| Ok(this.0.frame.get()));
         fields.add_field_method_get("muted", |_, this| Ok(this.0.muted.get()));
-        fields.add_field_method_set("muted", |_, this, on: bool| {
+        fields.add_field_function_set("muted", |_, ud: mlua::AnyUserData, on: bool| {
+            let this = PlayerRef(ud.borrow::<PlayerRef>()?.0.clone());
             this.0.muted.set(on);
             if let Some(p) = this.0.pipeline.borrow().as_ref() {
                 p.set_property("mute", on);
@@ -766,7 +1002,8 @@ impl UserData for PlayerRef {
             Ok(())
         });
         fields.add_field_method_get("volume", |_, this| Ok(this.0.volume.get()));
-        fields.add_field_method_set("volume", |_, this, v: f64| {
+        fields.add_field_function_set("volume", |_, ud: mlua::AnyUserData, v: f64| {
+            let this = PlayerRef(ud.borrow::<PlayerRef>()?.0.clone());
             let v = if v.is_finite() { v.clamp(0.0, 10.0) } else { 1.0 };
             this.0.volume.set(v);
             if let Some(p) = this.0.pipeline.borrow().as_ref() {
@@ -774,8 +1011,35 @@ impl UserData for PlayerRef {
             }
             Ok(())
         });
+        fields.add_field_method_get("rate", |_, this| Ok(this.0.rate.get()));
+        fields.add_field_function_set("rate", |_, ud: mlua::AnyUserData, r: f64| {
+            let this = PlayerRef(ud.borrow::<PlayerRef>()?.0.clone());
+            this.0.set_rate(r);
+            Ok(())
+        });
+        // Tracks as their tags name them, { index, language, title, codec },
+        // from 1; the one heard (0 before any is known).
+        fields.add_field_method_get("audio_tracks", |lua, this| tracks_table(lua, &this.0.audio_tracks.get()));
+        fields.add_field_method_get("audio_track", |_, this| Ok(this.0.audio_track.get() + 1));
+        fields.add_field_function_set("audio_track", |_, ud: mlua::AnyUserData, i: i32| {
+            let this = PlayerRef(ud.borrow::<PlayerRef>()?.0.clone());
+            this.0.set_audio_track(i - 1);
+            Ok(())
+        });
+        // Subtitles: embedded, or a file beside the video named as it is;
+        // subtitle_track 0 is off.
+        fields.add_field_method_get("subtitle_tracks", |lua, this| tracks_table(lua, &this.0.text_tracks.get()));
+        fields.add_field_method_get("subtitle_track", |_, this| Ok(this.0.text_track.get() + 1));
+        fields.add_field_function_set("subtitle_track", |_, ud: mlua::AnyUserData, i: i32| {
+            let this = PlayerRef(ud.borrow::<PlayerRef>()?.0.clone());
+            this.0.set_text_track(i - 1);
+            Ok(())
+        });
+        // The subtitle line due now, as text ("" between lines).
+        fields.add_field_method_get("subtitle", |_, this| Ok(this.0.subtitle.get()));
         fields.add_field_method_get("loop", |_, this| Ok(this.0.looping.get()));
-        fields.add_field_method_set("loop", |_, this, on: bool| {
+        fields.add_field_function_set("loop", |_, ud: mlua::AnyUserData, on: bool| {
+            let this = PlayerRef(ud.borrow::<PlayerRef>()?.0.clone());
             this.0.looping.set(on);
             Ok(())
         });
@@ -803,8 +1067,13 @@ impl UserData for PlayerRef {
             }
             Ok(())
         });
-        // player:open(src): another video in the same player.
-        methods.add_method("open", |_, this, src: String| this.0.open(&src).map_err(err));
+        // player:open(src, { subtitles = path }): another video in the same
+        // player.
+        methods.add_method("open", |_, this, (src, with): (String, Option<Table>)| {
+            let subtitles = with.map(|t| t.get::<Option<String>>("subtitles")).transpose()?.flatten().filter(|s| !s.is_empty());
+            *this.0.subtitles.borrow_mut() = subtitles;
+            this.0.open(&src).map_err(err)
+        });
         methods.add_method("close", |_, this, ()| {
             this.0.close();
             Ok(())
@@ -843,6 +1112,16 @@ pub fn player(host: &HostRef, t: Table) -> mlua::Result<PlayerRef> {
         background: t.get::<Option<bool>>("background")?.unwrap_or(false),
         idle: Cell::new(false),
         idle_check: RefCell::new(None),
+        gpu: Cell::new(false),
+        text_on: Cell::new(true),
+        subtitles: RefCell::new(t.get::<Option<String>>("subtitles")?.filter(|s| !s.is_empty())),
+        rate: Signal::new(t.get::<Option<f64>>("rate")?.filter(|r| r.is_finite()).unwrap_or(1.0).clamp(0.25, 4.0)),
+        audio_tracks: Signal::new(Vec::new()),
+        audio_track: Signal::new(-1),
+        text_tracks: Signal::new(Vec::new()),
+        text_track: Signal::new(-1),
+        subtitle: Signal::new(String::new()),
+        subtitle_clear: RefCell::new(None),
         ticking: RefCell::new(None),
         on_ended: t.get("on_ended")?,
         on_error: t.get("on_error")?,
@@ -901,4 +1180,38 @@ pub fn video(lua: &Lua, t: Table) -> mlua::Result<Table> {
     }
     t.set("__kind", "image")?;
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subtitle_line_loses_its_markup() {
+        assert_eq!(plain("First <i>line</i>"), "First line");
+        assert_eq!(plain("<b>Tom &amp; Jerry</b> &lt;3\n"), "Tom & Jerry <3");
+        assert_eq!(plain("  plain  "), "plain");
+    }
+
+    #[test]
+    fn subtitles_are_found_beside_their_video() {
+        let dir = std::env::temp_dir().join(format!("genoma-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("film.mkv");
+        std::fs::write(&video, b"").unwrap();
+        assert_eq!(subtitles_beside(video.to_str().unwrap()), None);
+        std::fs::write(dir.join("film.srt"), b"").unwrap();
+        let found = subtitles_beside(video.to_str().unwrap()).expect("film.srt");
+        assert!(found.starts_with("file://") && found.ends_with("film.srt"), "{found}");
+        assert_eq!(subtitles_beside("https://example.org/film.mkv"), None, "not looked for beside a URI");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_orientation_tag_is_undone() {
+        assert_eq!(direction_of("rotate-90"), "90r");
+        assert_eq!(direction_of("rotate-270"), "90l");
+        assert_eq!(direction_of("flip-rotate-0"), "horiz");
+        assert_eq!(direction_of("rotate-0"), "identity");
+    }
 }
