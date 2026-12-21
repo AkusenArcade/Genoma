@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "genoma"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -1300,14 +1300,14 @@ dependencies = [
 
 [[package]]
 name = "genoma-core"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "genoma-picture"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "image",
  "jxl-oxide",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "genoma-render"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "ash",
  "bytemuck",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "genoma-scene"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "fast_image_resize",
  "genoma-core",
@@ -1350,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "genoma-script"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "genoma-services"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "calloop",
  "fast_image_resize",
