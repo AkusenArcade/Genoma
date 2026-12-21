@@ -652,9 +652,9 @@ export type G = {
     -- g.watch(source, handler): handler(value) now and whenever what source
     -- read changes. Only the source is tracked.
     watch: <T>(source: () -> T, handler: (value: T) -> ()) -> (),
-    -- g.untracked(fn): its result, without what it read becoming a
-    -- dependency of the binding around it.
-    untracked: <T>(f: () -> T) -> T,
+    -- g.untracked(fn): its results, all of them, without what it read
+    -- becoming a dependency of the binding around it.
+    untracked: <T...>(f: () -> T...) -> T...,
     -- g.batch(fn): the signals fn sets are heard once it returns.
     batch: (f: () -> ()) -> (),
     -- g.lasting(fn): what fn makes belongs to the load, not to the binding

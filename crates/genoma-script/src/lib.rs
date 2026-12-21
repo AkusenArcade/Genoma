@@ -3692,11 +3692,12 @@ impl Script {
                 result
             })?,
         )?;
-        // g.untracked(fn): its result, without what it read becoming a
-        // dependency of the binding around it.
+        // g.untracked(fn): its results, all of them, without what it read
+        // becoming a dependency of the binding around it (one value only
+        // until 2026-12-21: `local x, y = g.untracked(sel)` left y nil).
         g.set(
             "untracked",
-            lua.create_function(|_, f: Function| genoma_core::reactive::untracked(|| f.call::<LuaValue>(())))?,
+            lua.create_function(|_, f: Function| genoma_core::reactive::untracked(|| f.call::<mlua::MultiValue>(())))?,
         )?;
         // g.env("XDG_CONFIG_HOME") → its value or nil: the sandbox has no
         // environment of its own.

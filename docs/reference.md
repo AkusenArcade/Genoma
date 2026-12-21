@@ -376,10 +376,10 @@ g.watch(source, handler): handler(value) now and whenever what source read chang
 ### `g.untracked`
 
 ```luau
-untracked: <T>(f: () -> T) -> T
+untracked: <T...>(f: () -> T...) -> T...
 ```
 
-g.untracked(fn): its result, without what it read becoming a dependency of the binding around it.
+g.untracked(fn): its results, all of them, without what it read becoming a dependency of the binding around it.
 
 ### `g.batch`
 

@@ -80,6 +80,10 @@ changes what a shell sees.
 
 ### Fixed
 
+- `g.untracked(fn)` gives back all of fn's results, not only the first:
+  `local x, y = g.untracked(sel)` left y nil (Bioma's region selection
+  froze on its first click).
+
 - A frosted glass (`backdrop_blur`) fades with its node: faded out, it no
   longer leaves its frost on the surface.
 
