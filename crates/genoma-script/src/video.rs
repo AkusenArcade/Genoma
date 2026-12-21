@@ -7,12 +7,16 @@
 //! new key and tells the nodes (`frame`). A frame not yet shown when the
 //! next one comes is dropped: the loop never queues behind the video.
 //!
-//! Phase 1 of docs/p3-video-plan.md: frames are copied, in BGRx, from
-//! system memory. Zero copy (VA's dmabufs) is phase 2.
+//! Without a copy where it can (docs/p3-video-plan.md, phase 2): VA
+//! decodes on the GPU that draws and its postprocessor turns each frame
+//! into one RGB plane, a dmabuf the renderer reads where it lies (each of
+//! the pool's buffers imported once). Without VA on that GPU, or if that
+//! fails before the first frame, frames are copied from memory in BGRx.
 
 use std::{
     cell::{Cell, RefCell},
-    os::fd::{AsFd, OwnedFd},
+    collections::{HashMap, VecDeque},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
@@ -21,6 +25,7 @@ use std::{
 use genoma_core::reactive::Signal;
 use gstreamer as gst;
 use gstreamer::prelude::*;
+use gstreamer_allocators as gst_allocators;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 use gstreamer_video::prelude::*;
@@ -54,11 +59,19 @@ struct Frame {
     data: Vec<u8>,
 }
 
+/// A frame as GStreamer hands it over.
+enum Picture {
+    Pixels(Frame),
+    /// A sample whose one memory is a dmabuf of one plane, held while it is
+    /// shown.
+    Dmabuf(gst::Sample),
+}
+
 /// What GStreamer's threads leave for the loop.
 #[derive(Default)]
 struct Inbox {
     /// The newest frame not yet shown.
-    frame: Option<Frame>,
+    frame: Option<Picture>,
     ended: bool,
     errors: Vec<String>,
     /// The pipeline's own state changed, or it learned its length.
@@ -115,6 +128,23 @@ struct Player {
     looping: Cell<bool>,
     /// Told once per video: GStreamer posts one failure several ways.
     failed: Cell<bool>,
+    /// What it plays, opened again copying if the GPU's way fails.
+    src: RefCell<String>,
+    /// Frames copied from memory rather than read where they lie.
+    copying: Cell<bool>,
+    /// The pool's dmabufs brought in, by inode, and the shape they share
+    /// (width, height, DRM format, modifier).
+    imports: RefCell<HashMap<u64, u64>>,
+    shape: Cell<Option<(u32, u32, u32, u64)>>,
+    /// The samples last shown: their buffers stay out of the pool while a
+    /// frame drawn from them may still be on its way to the screen.
+    held: RefCell<VecDeque<gst::Sample>>,
+    /// Plays on with no node showing it (its sound wanted alone).
+    background: bool,
+    /// Held still because no node shows it: decoding resumes, where it
+    /// stopped, when one does. Its `state` stays what was asked.
+    idle: Cell<bool>,
+    idle_check: RefCell<Option<calloop::RegistrationToken>>,
     /// Kept while it plays: `position` followed.
     ticking: RefCell<Option<calloop::RegistrationToken>>,
     on_ended: Option<Function>,
@@ -162,10 +192,92 @@ fn frame_of(sample: &gst::Sample) -> Option<Frame> {
     Some(Frame { width, height, data })
 }
 
+/// The render node of the GPU at `pci` ("renderD128").
+fn render_node(pci: &str) -> Option<String> {
+    let link = std::fs::read_link(format!("/dev/dri/by-path/pci-{}-render", pci.to_lowercase())).ok()?;
+    Some(link.file_name()?.to_str()?.to_string())
+}
+
+/// The VA elements of the GPU that draws: "va" for VA's first device,
+/// "varenderD129" for another, none if VA has none there. A frame decoded
+/// on the other GPU would be a dmabuf this one cannot read.
+fn va_prefix(pci: &str) -> Option<String> {
+    let registry = gst::Registry::get();
+    let factory = |name: &str| registry.find_feature(name, gst::ElementFactory::static_type()).is_some();
+    let node = render_node(pci);
+    if let Some(node) = &node
+        && factory(&format!("va{node}postproc"))
+    {
+        return Some(format!("va{node}"));
+    }
+    if !factory("vapostproc") {
+        return None;
+    }
+    // VA's first device: is it this GPU?
+    let probe = gst::ElementFactory::make("vapostproc").build().ok()?;
+    let path: String = probe.property("device-path");
+    match &node {
+        Some(node) => path.ends_with(node.as_str()).then(|| "va".to_string()),
+        None => Some("va".to_string()),
+    }
+}
+
+/// VA's decoders on the GPU that draws first, on any other never: playbin
+/// takes the decoder of highest rank.
+fn prefer_decoders(prefix: &str) {
+    for feature in gst::Registry::get().features_by_plugin("va") {
+        let Ok(factory) = feature.downcast::<gst::ElementFactory>() else { continue };
+        if !factory.klass().contains("Decoder") {
+            continue;
+        }
+        let name = factory.name();
+        let ours = if prefix == "va" { !name.starts_with("varender") } else { name.starts_with(prefix) };
+        factory.set_rank(if ours { gst::Rank::PRIMARY + 1 } else { gst::Rank::NONE });
+    }
+}
+
+/// The video direction that undoes a file's orientation tag.
+fn direction_of(orientation: &str) -> &'static str {
+    match orientation {
+        "rotate-90" => "90r",
+        "rotate-180" => "180",
+        "rotate-270" => "90l",
+        "flip-rotate-0" => "horiz",
+        "flip-rotate-90" => "ul-lr",
+        "flip-rotate-180" => "vert",
+        "flip-rotate-270" => "ur-ll",
+        _ => "identity",
+    }
+}
+
+/// The formats a frame may be handed over in without a copy: one RGB
+/// plane the renderer reads, opaque first.
+fn dmabuf_caps(formats: &[(u32, u64)]) -> Option<gst::Caps> {
+    let mut list: Vec<(usize, String)> = formats
+        .iter()
+        .filter_map(|&(fourcc, modifier)| {
+            let rank = [b"XR24", b"XB24", b"AR24", b"AB24"].iter().position(|f| **f == fourcc.to_le_bytes())?;
+            Some((rank, gst_video::dma_drm_fourcc_to_string(fourcc, modifier).to_string()))
+        })
+        .collect();
+    if list.is_empty() {
+        return None;
+    }
+    list.sort();
+    Some(
+        gst::Caps::builder("video/x-raw")
+            .features([gst_allocators::CAPS_FEATURE_MEMORY_DMABUF])
+            .field("format", "DMA_DRM")
+            .field("drm-format", gst::List::new(list.into_iter().map(|(_, f)| f)))
+            .build(),
+    )
+}
+
 impl Player {
     fn open(self: &Rc<Self>, src: &str) -> Result<(), String> {
         self.close_pipeline();
         self.failed.set(false);
+        *self.src.borrow_mut() = src.to_string();
         let uri = uri_of(src)?;
         gst::init().map_err(|e| format!("GStreamer: {e}"))?;
         // playbin, not playbin3: closed while paused, playbin3 (1.28) hung
@@ -175,12 +287,20 @@ impl Player {
             .property("uri", &uri)
             .build()
             .map_err(|e| format!("GStreamer has no playbin: {e}"))?;
-        let caps = gst::Caps::builder("video/x-raw").field("format", "BGRx").field("pixel-aspect-ratio", gst::Fraction::new(1, 1)).build();
-        let sink = gst_app::AppSink::builder().caps(&caps).max_buffers(1).drop(true).build();
+        let zero_copy = if self.copying.get() { None } else { self.gpu_sink() };
+        let copying = zero_copy.is_none();
+        let sink = match &zero_copy {
+            Some((_, sink)) => sink.clone(),
+            None => {
+                let caps = gst::Caps::builder("video/x-raw").field("format", "BGRx").field("pixel-aspect-ratio", gst::Fraction::new(1, 1)).build();
+                gst_app::AppSink::builder().caps(&caps).max_buffers(1).drop(true).build()
+            }
+        };
         let shared = self.shared.clone();
         let on_sample = move |sample: gst::Sample| {
-            if let Some(frame) = frame_of(&sample) {
-                shared.post(|inbox| inbox.frame = Some(frame));
+            let picture = if copying { frame_of(&sample).map(Picture::Pixels) } else { Some(Picture::Dmabuf(sample)) };
+            if let Some(picture) = picture {
+                shared.post(|inbox| inbox.frame = Some(picture));
             }
         };
         let preroll = on_sample.clone();
@@ -198,11 +318,22 @@ impl Player {
                 })
                 .build(),
         );
-        playbin.set_property("video-sink", &sink);
-        // Turned as the file says: a phone's portrait video is stored on its
-        // side with an orientation tag, and was shown lying down.
-        if let Ok(flip) = gst::ElementFactory::make("videoflip").property_from_str("video-direction", "auto").build() {
-            playbin.set_property("video-filter", &flip);
+        match zero_copy {
+            Some((bin, _)) => {
+                playbin.set_property("video-sink", &bin);
+                // No converter of playbin's own before the sink: it works in
+                // memory, and frames would leave the GPU to come back.
+                playbin.set_property_from_str("flags", "video+audio+soft-volume+native-video");
+            }
+            None => {
+                playbin.set_property("video-sink", &sink);
+                // Turned as the file says: a phone's portrait video is stored
+                // on its side with an orientation tag, and was shown lying
+                // down.
+                if let Ok(flip) = gst::ElementFactory::make("videoflip").property_from_str("video-direction", "auto").build() {
+                    playbin.set_property("video-filter", &flip);
+                }
+            }
         }
         playbin.set_property("mute", self.muted.get_untracked().unwrap_or(false));
         playbin.set_property("volume", self.volume.get_untracked().unwrap_or(1.0).clamp(0.0, 10.0));
@@ -243,7 +374,56 @@ impl Player {
         Ok(())
     }
 
+    /// The sink of the GPU's way: VA's postprocessor of the GPU that draws,
+    /// turning frames into one RGB plane the renderer reads, and an appsink
+    /// taking them as dmabufs. None where that GPU has no VA, or when
+    /// GENOMA_VIDEO_COPY asks for copies.
+    fn gpu_sink(&self) -> Option<(gst::Element, gst_app::AppSink)> {
+        if std::env::var_os("GENOMA_VIDEO_COPY").is_some() {
+            return None;
+        }
+        let pictures = self.host.pictures()?;
+        let prefix = va_prefix(pictures.pci())?;
+        static PREFERRED: std::sync::Once = std::sync::Once::new();
+        PREFERRED.call_once(|| prefer_decoders(&prefix));
+        let caps = dmabuf_caps(&pictures.formats())?;
+        let postproc = gst::ElementFactory::make(&format!("{prefix}postproc")).build().ok()?;
+        let sink = gst_app::AppSink::builder().caps(&caps).max_buffers(1).drop(true).build();
+        // VA hands dmabufs only to a sink that reads their strides and
+        // offsets from the frame's VideoMeta (as show_dmabuf does): told in
+        // the answer to its allocation query.
+        sink.static_pad("sink")?.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
+            if let Some(gst::PadProbeData::Query(query)) = &mut info.data
+                && let gst::QueryViewMut::Allocation(allocation) = query.view_mut()
+            {
+                allocation.add_allocation_meta::<gst_video::VideoMeta>(None);
+            }
+            gst::PadProbeReturn::Ok
+        });
+        let bin = gst::Bin::new();
+        bin.add_many([&postproc, sink.upcast_ref()]).ok()?;
+        postproc.link(&sink).ok()?;
+        let ghost = gst::GhostPad::with_target(&postproc.static_pad("sink")?).ok()?;
+        // VA's "auto" direction does not read the file's orientation (1.28):
+        // the tag is read here and the turn asked for by name.
+        let turn = postproc.clone();
+        ghost.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            if let Some(gst::PadProbeData::Event(event)) = &info.data
+                && let gst::EventView::Tag(tag) = event.view()
+                && let Some(o) = tag.tag().get::<gst::tags::ImageOrientation>()
+            {
+                turn.set_property_from_str("video-direction", direction_of(o.get()));
+            }
+            gst::PadProbeReturn::Ok
+        });
+        bin.add_pad(&ghost).ok()?;
+        log::info!("g.player: decoding on {prefix} (the GPU that draws), frames read without a copy");
+        Some((bin.upcast(), sink))
+    }
+
     fn close_pipeline(&self) {
+        self.wake_from_rest();
+        self.held.borrow_mut().clear();
         if let Some(p) = self.pipeline.borrow_mut().take() {
             if let Some(bus) = p.bus() {
                 bus.unset_sync_handler();
@@ -262,7 +442,11 @@ impl Player {
         self.close_pipeline();
         if let Some(p) = self.host.pictures() {
             p.drop_buffer(self.buffer);
+            for (_, id) in self.imports.borrow_mut().drain() {
+                p.drop_buffer(id);
+            }
         }
+        self.shape.set(None);
         self.key.set(None);
         self.frame.set(None);
     }
@@ -274,8 +458,27 @@ impl Player {
             Ok(mut i) => std::mem::take(&mut *i),
             Err(_) => return,
         };
-        if let Some(frame) = inbox.frame {
-            self.show(frame);
+        let shown = inbox.frame.is_some();
+        match inbox.frame {
+            Some(Picture::Pixels(frame)) => self.show(frame),
+            Some(Picture::Dmabuf(sample)) => {
+                if let Err(why) = self.show_dmabuf(sample) {
+                    log::warn!("g.player: a frame could not be read where it lies ({why}): copying instead");
+                    self.copy_instead();
+                    return;
+                }
+            }
+            None => {}
+        }
+        if shown {
+            self.rest_if_unseen();
+        }
+        // The GPU's way failing before its first frame (formats that do not
+        // meet, a driver's refusal): copied instead, nothing told.
+        if !inbox.errors.is_empty() && !self.copying.get() && self.key.get().is_none() {
+            log::warn!("g.player: the GPU's way failed ({}): copying instead", inbox.errors[0]);
+            self.copy_instead();
+            return;
         }
         if let Some(why) = inbox.errors.into_iter().next().filter(|_| !self.failed.replace(true)) {
             log::warn!("g.player: {why}");
@@ -320,6 +523,130 @@ impl Player {
         self.frame.set(Some(format!("genoma:external/{key}/1/0,0,1,1/{width}x{height}")));
     }
 
+    /// No g.video reads its frames (none made, or all gone): decoding
+    /// stops until one does, checked four times a second meanwhile.
+    fn rest_if_unseen(self: &Rc<Self>) {
+        if self.background || self.idle.get() || !self.wanted.get() || self.frame.subscriber_count() > 0 {
+            return;
+        }
+        let Some(p) = self.pipeline.borrow().clone() else { return };
+        self.idle.set(true);
+        let _ = p.set_state(gst::State::Paused);
+        self.stop_ticking();
+        let me = Rc::downgrade(self);
+        let token = self.host.timer(
+            Duration::from_millis(250),
+            Box::new(move || {
+                let me = me.upgrade()?;
+                if !me.idle.get() {
+                    return None;
+                }
+                if me.frame.subscriber_count() == 0 {
+                    return Some(Duration::from_millis(250));
+                }
+                me.idle.set(false);
+                me.idle_check.borrow_mut().take();
+                if me.wanted.get()
+                    && let Some(p) = me.pipeline.borrow().as_ref()
+                {
+                    let _ = p.set_state(gst::State::Playing);
+                }
+                None
+            }),
+        );
+        *self.idle_check.borrow_mut() = token;
+    }
+
+    fn wake_from_rest(&self) {
+        self.idle.set(false);
+        if let Some(t) = self.idle_check.borrow_mut().take() {
+            self.host.remove(t);
+        }
+    }
+
+    fn copy_instead(self: &Rc<Self>) {
+        self.copying.set(true);
+        let at = self.position.get_untracked().unwrap_or(0.0);
+        let src = self.src.borrow().clone();
+        self.close();
+        if let Err(why) = self.open(&src) {
+            self.state.set(State::Error);
+            self.error.set(why);
+        } else if at > 0.0 {
+            self.seek(at, true);
+        }
+    }
+
+    /// A frame where VA left it: its dmabuf brought in once (the pool hands
+    /// the same buffers round), named by a new key, its sample held a few
+    /// frames.
+    fn show_dmabuf(&self, sample: gst::Sample) -> Result<(), String> {
+        let pictures = self.host.pictures().ok_or("no renderer")?;
+        let caps = sample.caps().ok_or("no caps")?;
+        let info = gst_video::VideoInfoDmaDrm::from_caps(caps).map_err(|e| e.to_string())?;
+        let structure = caps.structure(0).ok_or("no caps")?;
+        let width = structure.get::<i32>("width").map_err(|e| e.to_string())? as u32;
+        let height = structure.get::<i32>("height").map_err(|e| e.to_string())? as u32;
+        let buffer = sample.buffer().ok_or("no buffer")?;
+        if buffer.n_memory() != 1 {
+            return Err(format!("{} memories", buffer.n_memory()));
+        }
+        let memory = buffer.peek_memory(0);
+        let raw = memory
+            .downcast_memory_ref::<gst_allocators::DmaBufMemory>()
+            .map(|m| m.fd())
+            .or_else(|| memory.downcast_memory_ref::<gst_allocators::FdMemory>().map(|m| m.fd()))
+            .ok_or("not a dmabuf")?;
+        // Safety: the sample, held below while the frame is shown, keeps
+        // the memory and its fd open.
+        let fd = unsafe { BorrowedFd::borrow_raw(raw) };
+        let (stride, offset) = buffer
+            .meta::<gst_video::VideoMeta>()
+            .map_or((width * 4, 0), |m| (m.stride()[0] as u32, m.offset()[0] as u32));
+        let offset = offset + memory.offset() as u32;
+        let shape = (width, height, info.fourcc(), info.modifier());
+        if self.shape.get() != Some(shape) {
+            for (_, id) in self.imports.borrow_mut().drain() {
+                pictures.drop_buffer(id);
+            }
+            self.shape.set(Some(shape));
+        }
+        let inode = rustix::fs::fstat(fd).map_err(|e| e.to_string())?.st_ino;
+        let known = self.imports.borrow().get(&inode).copied();
+        let id = match known {
+            Some(id) => id,
+            None => {
+                let id = next_id();
+                let dmabuf = genoma_render::external::Dmabuf {
+                    fd: fd.try_clone_to_owned().map_err(|e| e.to_string())?,
+                    width,
+                    height,
+                    fourcc: info.fourcc(),
+                    modifier: info.modifier(),
+                    stride,
+                    offset,
+                };
+                pictures.bring(id, genoma_render::external::External::Dmabuf(dmabuf))?;
+                self.imports.borrow_mut().insert(inode, id);
+                id
+            }
+        };
+        let key = next_id();
+        pictures.name(key, id, self.key.replace(Some(key)));
+        let mut held = self.held.borrow_mut();
+        held.push_back(sample);
+        while held.len() > 3 {
+            held.pop_front();
+        }
+        drop(held);
+        if self.size.get_untracked() != Some((width, height)) {
+            self.size.set((width, height));
+        }
+        let opaque = genoma_render::external::opaque(info.fourcc()) as u8;
+        self.frame.set(Some(format!("genoma:external/{key}/{opaque}/0,0,1,1/{width}x{height}")));
+        Ok(())
+    }
+
     /// The pipeline's state and length, read again.
     fn learn(self: &Rc<Self>) {
         let Some(p) = self.pipeline.borrow().clone() else { return };
@@ -338,6 +665,8 @@ impl Player {
         }
         let state = match now {
             gst::State::Playing => State::Playing,
+            // Resting unseen: still playing, as far as anyone asked.
+            gst::State::Paused if self.idle.get() => State::Playing,
             gst::State::Paused => State::Paused,
             _ => return,
         };
@@ -345,7 +674,7 @@ impl Player {
             self.state.set(state);
         }
         self.read_position();
-        if state == State::Playing { self.start_ticking() } else { self.stop_ticking() }
+        if state == State::Playing && !self.idle.get() { self.start_ticking() } else { self.stop_ticking() }
     }
 
     fn read_position(&self) {
@@ -385,6 +714,14 @@ impl Player {
     fn set_playing(self: &Rc<Self>, on: bool) {
         self.wanted.set(on);
         let Some(p) = self.pipeline.borrow().clone() else { return };
+        if self.idle.get() {
+            // Resting unseen: it plays when shown, or stays paused.
+            if !on {
+                self.wake_from_rest();
+                self.state.set(State::Paused);
+            }
+            return;
+        }
         if on && self.state.get_untracked() == Some(State::Ended) {
             self.state.set(State::Loading);
             self.seek(0.0, false);
@@ -498,6 +835,14 @@ pub fn player(host: &HostRef, t: Table) -> mlua::Result<PlayerRef> {
         wanted: Cell::new(t.get::<Option<bool>>("playing")?.unwrap_or(true)),
         looping: Cell::new(t.get::<Option<bool>>("loop")?.unwrap_or(false)),
         failed: Cell::new(false),
+        src: RefCell::default(),
+        copying: Cell::new(false),
+        imports: RefCell::default(),
+        shape: Cell::new(None),
+        held: RefCell::default(),
+        background: t.get::<Option<bool>>("background")?.unwrap_or(false),
+        idle: Cell::new(false),
+        idle_check: RefCell::new(None),
         ticking: RefCell::new(None),
         on_ended: t.get("on_ended")?,
         on_error: t.get("on_error")?,

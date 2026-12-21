@@ -1690,9 +1690,24 @@ fn replaced(id: SurfaceId, waiting: &VecDeque<Message>) -> bool {
 #[derive(Clone)]
 pub struct Pictures {
     tx: mpsc::Sender<Message>,
+    /// The PCI bus id of the GPU that draws ("0000:03:00.0"), if known.
+    pci: String,
 }
 
 impl Pictures {
+    /// The GPU that draws, by its PCI bus id: what makes a picture there
+    /// (a video decoder) should be on the same one.
+    pub fn pci(&self) -> &str {
+        &self.pci
+    }
+
+    /// The (DRM format, modifier) pairs `bring` takes as dmabufs.
+    pub fn formats(&self) -> Vec<(u32, u64)> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Message::Formats(reply));
+        answer.recv().unwrap_or_default()
+    }
+
     /// A picture made elsewhere, kept as `buffer` (replacing what it held).
     pub fn bring(&self, buffer: u64, what: external::External) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
@@ -1869,7 +1884,7 @@ impl Renderer {
 
     /// A handle that brings and names pictures, for others to keep.
     pub fn pictures(&self) -> Pictures {
-        Pictures { tx: self.tx.clone() }
+        Pictures { tx: self.tx.clone(), pci: self.info.device_pci_bus_id.clone() }
     }
 
     /// A picture made elsewhere, kept as `buffer`.

@@ -472,10 +472,10 @@ g.process { command, on_line, on_error_line, on_exit, env, cwd }.
 ### `g.player`
 
 ```luau
-player: (t: { src: string?, playing: boolean?, loop: boolean?, muted: boolean?, volume: number?, on_ended: (() -> ())?, on_error: ((why: string) -> ())? }) -> Player
+player: (t: { src: string?, playing: boolean?, loop: boolean?, muted: boolean?, volume: number?, background: boolean?, on_ended: (() -> ())?, on_error: ((why: string) -> ())? }) -> Player
 ```
 
-g.player { src, playing = true, loop, muted, volume, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Paused, its first frame is shown. Stopped with the block that made it.
+g.player { src, playing = true, loop, muted, volume, background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Decoded on the GPU that draws and read there without a copy where VA can; else copied. Paused, its first frame is shown. While no g.video shows it, it rests where it was (its state unchanged) unless `background` keeps it playing for its sound. Stopped with the block that made it.
 
 ### `g.file`
 

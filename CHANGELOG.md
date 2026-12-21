@@ -22,8 +22,12 @@ changes what a shell sees.
   keyframe, or `exact`), `open` and `close`; paused, its first frame shows.
   A phone's video is turned upright as its file says. A `g.video` shows a
   player's frames, `fit` contain unless said; one player can be shown by
-  several. Frames are copied from memory for now (decoding on the GPU and
-  drawing without a copy come next). GStreamer and its base and good
+  several. Where the GPU that draws has VA (gst-plugin-va), the video is
+  decoded there and its frames drawn where they lie, without a copy (a
+  4K phone video: about 2% of a core, against 180% copied); elsewhere, or
+  if that fails before the first frame, they are copied. While no
+  `g.video` shows a player it rests where it was, unless `background`
+  keeps it playing for its sound. GStreamer and its base and good
   plugins are now dependencies; gst-libav, gst-plugin-va and
   gst-plugins-bad optional.
 - An external picture's `src` may end in its own size (`…/WxH`), and is

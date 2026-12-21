@@ -90,6 +90,15 @@ stills; a video's poster frame for thumbnails comes from the thumbnail service (
    zero copy against the software path, on his desktop (both GPUs) and the laptop (NVIDIA: no VA
    in GStreamer's `va` plugin — `nvh264dec` gives CUDA memory, so the software path there unless
    `nvcodec` can export dmabuf; checked then, decided with him).
+   *Built 2026-12-21.* Found on the way: the appsink must declare `VideoMeta` in its allocation
+   answer or `vapostproc` refuses dmabufs; playbin's own converters must be off (`native-video`);
+   `vapostproc video-direction=auto` ignores the file's orientation (1.28), so the tag is read on
+   the sink pad and the turn set by name; the decoders of the other GPU are ranked out
+   (`prefer_decoders`). A 4K 30 fps HEVC phone file: about 2% of a core without a copy, 180%
+   copied (and the copy fell behind real time). A player no `g.video` reads rests
+   (`Signal::subscriber_count`), `background = true` keeps it going. Not tried: a machine whose
+   drawing GPU has no VA (the NVIDIA laptop), where the copying path is taken; HDR (the phone
+   file is HLG and is shown as SDR without tone mapping, on both paths).
 3. **Sound and control.** Audio through PipeWire (`autoaudiosink`), volume and mute; exact seek for
    scrubbing; rate; tracks (audio, subtitles) as far as the viewer needs.
 4. **Previews.** The thumbnail service learns videos: a frame at 10% of the length, written to the
