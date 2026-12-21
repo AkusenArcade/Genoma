@@ -1611,6 +1611,71 @@ export type Shares = {
     forget: (self: Shares, uri: string) -> (),
 }
 
+-- @genoma/localsend: files to and from the devices nearby, in LocalSend's
+-- protocol (v2), with no LocalSend program: a phone with the LocalSend app
+-- open sees this machine and this machine sees it. Nothing touches the
+-- network until `start`. Port 53317, TCP and UDP, must be open in a firewall.
+export type LocalSendDevice = {
+    -- Its fingerprint: the key it is known by.
+    id: string,
+    alias: string,
+    model: string,
+    -- "mobile", "desktop", "web", "headless" or "server".
+    type: string,
+    address: string,
+    port: number,
+}
+export type LocalSendTransfer = {
+    id: number,
+    outgoing: boolean,
+    peer: LocalSendDevice,
+    -- "asking" (coming in, waiting for `answer`), "waiting" (going out,
+    -- waiting for the other side), "moving", "done", "declined", "busy"
+    -- (the other side has another transfer), "cancelled", "failed".
+    stage: string,
+    -- Past moving: done, declined, busy, cancelled or failed.
+    over: boolean,
+    -- Bytes, all of them and those moved so far; and bytes a second.
+    total: number,
+    moved: number,
+    rate: number,
+    -- Why it failed, in words.
+    error: string,
+    -- Where what comes in is written.
+    folder: string?,
+    -- Each file as sent ("Trip/1.jpg" for a folder's), and where it is or,
+    -- received and whole, where it was written.
+    files: { { name: string, size: number, type: string, path: string? } },
+}
+export type LocalSend = {
+    read running: boolean,
+    -- Why it does not run ("port 53317 is taken (is the LocalSend app
+    -- open?)"), or "".
+    read error: string,
+    -- This machine's, as the others know it.
+    read fingerprint: string,
+    -- Those heard from in the last minute and a quarter.
+    read devices: { LocalSendDevice },
+    -- Those of this run, until forgotten.
+    read transfers: { LocalSendTransfer },
+    -- Serves and says this machine is here; running, takes a new alias,
+    -- folder or receive. `alias` defaults to the host's name, `folder` to
+    -- the XDG downloads folder, `receive` to true; `port` and `discovery`
+    -- (a UDP port, or false for none) are for tests.
+    start: (self: LocalSend, options: { alias: string?, folder: string?, receive: boolean?, port: number?, discovery: (number | boolean)?, state: string? }?) -> (),
+    stop: (self: LocalSend) -> (),
+    -- Says this machine is here now: the others answer.
+    scan: (self: LocalSend) -> (),
+    -- Files and folders to a device, by id: the transfer's id, or nil and why not.
+    send: (self: LocalSend, device: string, paths: { string }) -> (number?, string?),
+    -- Yes or no to a transfer asking.
+    answer: (self: LocalSend, id: number, yes: boolean) -> (),
+    -- Stops a transfer, either way; for one asking, no.
+    cancel: (self: LocalSend, id: number) -> (),
+    -- Takes an ended transfer off the list.
+    forget: (self: LocalSend, id: number) -> (),
+}
+
 -- @genoma/capture: screenshots through wlr-screencopy, taken on the
 -- compositor's side and written apart from the loop. Areas are in the
 -- compositor's logical coordinates, the space outputs are laid out in.

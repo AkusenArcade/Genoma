@@ -15,6 +15,17 @@ changes what a shell sees.
   picture on screen as the time since the one before, the time from an
   input it took to the first picture after it on screen, and its monitor's
   refresh, in microseconds. Stroma's (from 0.1.0-beta.19).
+- `@genoma/localsend`: files to and from the devices nearby in
+  LocalSend's protocol (v2), with no LocalSend program. `start` serves on
+  port 53317 (HTTPS, a self-signed certificate kept in
+  `$XDG_STATE_HOME/genoma/localsend`) and says this machine is here by
+  multicast every half minute; `devices` are those heard from in the last
+  minute and a quarter; `send` asks a device and moves files and folders;
+  a transfer coming in waits in `transfers` at "asking" until `answer`,
+  then is written to the downloads folder, each file renamed into place
+  only whole (and matching its SHA-256 when the sender gave one). One
+  transfer in at a time. Port 53317, TCP and UDP, must be open in a
+  firewall.
 
 ## 0.1.42 — 2026-12-17
 

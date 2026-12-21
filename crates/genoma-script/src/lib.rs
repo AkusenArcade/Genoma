@@ -49,6 +49,7 @@ use genoma_services::{
     brightness::Brightness,
     drives::Drives,
     shares::{Address, Login, Shares},
+    localsend::{LocalSend, Options as LocalSendOptions, Transfer as LocalSendTransfer, Device as LocalSendDevice},
     accounts::Accounts,
     portal::Portal,
     spectrum::Spectrum,
@@ -502,6 +503,8 @@ pub struct Services {
     pub accounts: Rc<Accounts>,
     /// xdg-desktop-portal: the desktop's preferences.
     pub portal: Rc<Portal>,
+    /// LocalSend: files to and from the devices nearby.
+    pub localsend: Rc<LocalSend>,
 }
 
 struct NiriRef(Rc<Niri>);
@@ -1670,6 +1673,134 @@ impl UserData for DrivesRef {
         // volumes mounted outside the system.
         methods.add_method("include_fixed", |_, this, on: bool| {
             this.0.include_fixed(on);
+            Ok(())
+        });
+    }
+}
+
+struct LocalSendRef(Rc<LocalSend>);
+
+fn localsend_device(lua: &Lua, d: &LocalSendDevice) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("id", d.fingerprint.as_str())?;
+    t.set("alias", d.alias.as_str())?;
+    t.set("model", d.model.as_str())?;
+    t.set("type", d.kind.as_str())?;
+    t.set("address", d.address.to_string())?;
+    t.set("port", d.port)?;
+    Ok(t)
+}
+
+fn localsend_transfer(lua: &Lua, x: &LocalSendTransfer) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("id", x.id)?;
+    t.set("outgoing", x.outgoing)?;
+    t.set("peer", localsend_device(lua, &x.peer)?)?;
+    t.set("stage", x.stage.name())?;
+    t.set("over", x.stage.over())?;
+    t.set("total", x.total)?;
+    t.set("moved", x.moved)?;
+    t.set("rate", x.rate)?;
+    t.set("error", x.error.as_str())?;
+    if let Some(folder) = &x.folder {
+        t.set("folder", folder.to_string_lossy())?;
+    }
+    let files = lua.create_table()?;
+    for (i, item) in x.items.iter().enumerate() {
+        let f = lua.create_table()?;
+        f.set("name", item.name.as_str())?;
+        f.set("size", item.size)?;
+        f.set("type", item.kind.as_str())?;
+        if let Some(path) = &item.path {
+            f.set("path", path.to_string_lossy())?;
+        }
+        files.set(i + 1, f)?;
+    }
+    t.set("files", files)?;
+    Ok(t)
+}
+
+impl UserData for LocalSendRef {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("running", |_, this| Ok(this.0.running()));
+        fields.add_field_method_get("error", |_, this| Ok(this.0.error()));
+        fields.add_field_method_get("fingerprint", |_, this| Ok(this.0.fingerprint()));
+        // localsend.devices → { { id, alias, model, type, address, port }, … }
+        fields.add_field_method_get("devices", |lua, this| {
+            let list = lua.create_table()?;
+            for (i, d) in this.0.devices().iter().enumerate() {
+                list.set(i + 1, localsend_device(lua, d)?)?;
+            }
+            Ok(list)
+        });
+        // localsend.transfers → { { id, outgoing, peer, stage, … }, … }
+        fields.add_field_method_get("transfers", |lua, this| {
+            let list = lua.create_table()?;
+            for (i, x) in this.0.transfers().iter().enumerate() {
+                list.set(i + 1, localsend_transfer(lua, x)?)?;
+            }
+            Ok(list)
+        });
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        // localsend:start({ alias, folder, receive, port, discovery }).
+        methods.add_method("start", |_, this, with: Option<Table>| {
+            let mut o = LocalSendOptions::default();
+            if let Some(with) = with {
+                if let Some(alias) = with.get::<Option<String>>("alias")?.filter(|a| !a.trim().is_empty()) {
+                    o.alias = alias.trim().to_string();
+                }
+                if let Some(folder) = with.get::<Option<String>>("folder")?.filter(|f| !f.is_empty()) {
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    o.folder = PathBuf::from(folder.strip_prefix("~/").map_or(folder.clone(), |r| format!("{home}/{r}")));
+                }
+                if let Some(receive) = with.get::<Option<bool>>("receive")? {
+                    o.receive = receive;
+                }
+                if let Some(port) = with.get::<Option<u16>>("port")? {
+                    o.port = port;
+                }
+                match with.get::<LuaValue>("discovery")? {
+                    LuaValue::Boolean(false) => o.discovery = None,
+                    LuaValue::Integer(p) => o.discovery = u16::try_from(p).ok(),
+                    LuaValue::Number(p) => o.discovery = Some(p as u16),
+                    _ => {}
+                }
+                if let Some(state) = with.get::<Option<String>>("state")? {
+                    o.state = PathBuf::from(state);
+                }
+            }
+            this.0.start(o);
+            Ok(())
+        });
+        methods.add_method("stop", |_, this, ()| {
+            this.0.stop();
+            Ok(())
+        });
+        methods.add_method("scan", |_, this, ()| {
+            this.0.scan();
+            Ok(())
+        });
+        // localsend:send(device_id, { paths }) → the transfer's id, or nil
+        // and why not.
+        methods.add_method("send", |_, this, (id, paths): (String, Vec<String>)| {
+            let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+            match this.0.send(&id, &paths) {
+                Ok(t) => Ok((Some(t), None)),
+                Err(why) => Ok((None, Some(why))),
+            }
+        });
+        methods.add_method("answer", |_, this, (id, yes): (u64, bool)| {
+            this.0.answer(id, yes);
+            Ok(())
+        });
+        methods.add_method("cancel", |_, this, id: u64| {
+            this.0.cancel(id);
+            Ok(())
+        });
+        methods.add_method("forget", |_, this, id: u64| {
+            this.0.forget(id);
             Ok(())
         });
     }
@@ -3875,7 +4006,7 @@ impl Script {
                     owned_by(module_owner.get(), || lua.load(&source).set_name(format!("@{}", path.display())).eval())?
                 }
                 "@genoma" => LuaValue::Table(g.clone()),
-                "@genoma/clock" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
+                "@genoma/clock" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/localsend" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
                     let service = &name["@genoma/".len()..];
                     let key: &'static str = match service {
                         "clock" => "clock",
@@ -3904,6 +4035,7 @@ impl Script {
                         "shares" => "shares",
                         "accounts" => "accounts",
                         "portal" => "portal",
+                        "localsend" => "localsend",
                         "mime" => "mime",
                         "thumbnails" => "thumbnails",
                         "files" => "files",
@@ -3946,6 +4078,7 @@ impl Script {
                         "shares" => lua.create_userdata(SharesRef(services.shares.clone()))?,
                         "accounts" => lua.create_userdata(AccountsRef(services.accounts.clone()))?,
                         "portal" => lua.create_userdata(PortalRef(services.portal.clone()))?,
+                        "localsend" => lua.create_userdata(LocalSendRef(services.localsend.clone()))?,
                         "mime" => lua.create_userdata(mime::MimeRef(services.apps.clone()))?,
                         // Made once for all loads: a reload stops no job.
                         "files" => lua.create_userdata(files::FilesRef(jobs.get(&host)?))?,
@@ -4084,6 +4217,7 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("shares", "Shares"),
     ("accounts", "Accounts"),
     ("portal", "Portal"),
+    ("localsend", "LocalSend"),
     ("mime", "Mime"),
     ("thumbnails", "Thumbnails"),
     ("files", "Files"),

@@ -28,6 +28,7 @@ pub mod gamma;
 /// In genoma-core, so a program without the services (Stroma) finds them.
 pub use genoma_core::icons;
 pub mod idle;
+pub mod localsend;
 pub mod lock;
 pub mod media;
 pub mod mime;
