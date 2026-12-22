@@ -497,6 +497,21 @@ impl Emulator {
         s
     }
 
+    /// What a cell shows, with what combines on it, and whether it takes
+    /// two columns: "" for a blank, a hidden one, or the second half of a
+    /// wide one. By column: a line's text has fewer characters than columns
+    /// where one is wide, more where some combine.
+    fn under(&self, p: Point) -> (String, bool) {
+        let cell = &self.term.grid()[p.line][p.column];
+        let blank = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN;
+        if cell.flags.intersects(blank) || cell.c.is_whitespace() || cell.c.is_control() {
+            return (String::new(), false);
+        }
+        let mut s = String::from(cell.c);
+        s.extend(cell.zerowidth().into_iter().flatten());
+        (s, cell.flags.contains(Flags::WIDE_CHAR))
+    }
+
     fn color(&self, index: usize) -> Rgb {
         self.term.colors()[index].or(self.palette[index]).unwrap_or(Rgb { r: 0, g: 0, b: 0 })
     }
@@ -895,8 +910,10 @@ impl UserData for Terminal {
                 row[Column(e.size.columns - 1)].flags.contains(Flags::WRAPLINE)
             }))
         });
-        // t:cursor(): { line, column, shown, shape }: the shape the program
-        // asked for (DECSCUSR), "block", "beam" or "underline".
+        // t:cursor(): { line, column, shown, shape, text, wide }: the shape
+        // the program asked for (DECSCUSR), "block", "beam" or "underline";
+        // the character it is on ("" on a blank) and whether that takes two
+        // columns.
         methods.add_method("cursor", |lua, this, ()| {
             let e = this.shared.em();
             let Point { line, column } = e.term.grid().cursor.point;
@@ -904,6 +921,9 @@ impl UserData for Terminal {
             let t = lua.create_table()?;
             t.set("line", e.absolute(line))?;
             t.set("column", column.0)?;
+            let (text, wide) = e.under(Point { line, column });
+            t.set("text", text)?;
+            t.set("wide", wide)?;
             t.set("shown", e.term.mode().contains(TermMode::SHOW_CURSOR) && style.shape != CursorShape::Hidden)?;
             t.set(
                 "shape",
@@ -1290,6 +1310,27 @@ mod tests {
         assert_eq!(text_at(&e, e.marks[&marks[1].0]), "$");
         e.resize(Size { columns: 80, lines: 6 });
         assert_eq!(text_at(&e, e.marks[&marks[0].0]), "$ ls");
+    }
+
+    #[test]
+    fn the_character_under_the_cursor_is_its_columns() {
+        let under = |written: &str| {
+            let mut e = Emulator::new(40, 4, 100);
+            e.feed(written.as_bytes());
+            e.under(e.term.grid().cursor.point)
+        };
+        let plain = |s: &str| (s.to_owned(), false);
+        assert_eq!(under("abcdef\x1b[3D"), plain("d"));
+        assert_eq!(under("abc"), plain(""));
+        // A wide one before it, and combining ones.
+        assert_eq!(under("\u{1f331} abc\x1b[2D"), plain("b"));
+        assert_eq!(under("e\u{301}e\u{301} abc"), plain(""));
+        assert_eq!(under("e\u{301}x\x1b[2D"), plain("e\u{301}"));
+        // On a wide one, and on its second half.
+        assert_eq!(under("漢字\x1b[2D"), ("字".to_owned(), true));
+        assert_eq!(under("漢字\x1b[1D"), plain(""));
+        // Not what is written hidden.
+        assert_eq!(under("\x1b[8mabc\x1b[1D"), plain(""));
     }
 
     #[test]

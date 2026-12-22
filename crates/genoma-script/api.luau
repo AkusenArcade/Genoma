@@ -340,8 +340,10 @@ export type Terminal = {
     -- t:wrapped(n): the line goes on into the next (cut by the width).
     wrapped: (self: Terminal, n: number) -> boolean,
     -- t:cursor(): where it is, whether it is shown, and the shape the program
-    -- asked for (DECSCUSR): "block", "beam" or "underline".
-    cursor: (self: Terminal) -> { line: number, column: number, shown: boolean, shape: string },
+    -- asked for (DECSCUSR): "block", "beam" or "underline"; the character it
+    -- is on ("" on a blank) and whether that takes two columns. Read with
+    -- t.changed to follow it.
+    cursor: (self: Terminal) -> { line: number, column: number, shown: boolean, shape: string, text: string, wide: boolean },
     -- t:mark(id): the line a mark (on_mark's id) is on now: it moves with
     -- its text when the lines rewrap; nil once it has left the history.
     mark: (self: Terminal, id: number) -> number?,

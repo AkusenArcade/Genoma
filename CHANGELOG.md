@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `t:cursor()` also gives `text`, the character the cursor is on ("" on a
+  blank), and `wide`, whether it takes two columns. A line's text cannot
+  be counted by column: wide characters and combining ones shift it.
+
 ## 0.1.46 — 2026-12-22
 
 ### Fixed
