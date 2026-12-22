@@ -2636,7 +2636,11 @@ impl App {
             );
             draw_overlay(&mut list, fonts, s.scale as f32, i + 1, &header, &line, mine.damage);
         }
-        let animating = motion.moving;
+        // A transition that waited unseen and is seen now that the frame is
+        // laid out goes on with the next frame (Meristema's keypad, a popup
+        // opened growing while its window was still: its first frame was
+        // its only one, at height 0).
+        let animating = motion.moving || s.scene.borrow().transitions_seen();
         // An image asked for by this very frame is decoding now, and the
         // beat that looks for it again has to be set here: `advance` ran
         // before the frame asked. Without it a picture that nothing else

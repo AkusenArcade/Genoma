@@ -2902,6 +2902,13 @@ impl Scene {
         false
     }
 
+    /// Whether a transition can be seen as the last frame drew: one that
+    /// waited, unseen, in `advance`, may be seen once the frame is laid
+    /// out (a popup's first frame: nothing in it was laid out before).
+    pub fn transitions_seen(&self) -> bool {
+        self.animations.iter().any(|a| self.moves(a))
+    }
+
     /// What is moving now and why, for the inspector: each transition on
     /// its way (node, property) and each node that moves of itself (a
     /// shader's clock or its numbers easing, an orbit, a filling arc, a
