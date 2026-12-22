@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## 0.1.46 — 2026-12-22
+
+### Fixed
+
+- A `g.popup` opened with its content growing goes on growing: its first
+  frame, where nothing had been laid out yet, was its only one, and it
+  stayed invisible at height 0 until something else drew it.
+
 ## 0.1.45 — 2026-12-22
 
 ### Added
