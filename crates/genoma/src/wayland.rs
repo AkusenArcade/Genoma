@@ -124,6 +124,12 @@ struct PictureRole {
     fraction: Option<WpFractionalScaleV1>,
 }
 
+/// A size that holds `was` more than its own, holding `now` instead.
+fn extended(size: (u32, u32), was: (i32, i32), now: (i32, i32)) -> (u32, u32) {
+    let side = |s: u32, was: i32, now: i32| (i64::from(s) - i64::from(was) + i64::from(now)).max(1) as u32;
+    (side(size.0, was.0, now.0), side(size.1, was.1, now.1))
+}
+
 /// An open window's own Wayland objects, and what its last configure said.
 struct WindowRole {
     window: Window,
@@ -314,6 +320,10 @@ struct Surface {
     /// A popup's anchor as its function gives it now.
     anchor_wish: Option<String>,
     /// A popup's offset from its place, as its function gives it now.
+    /// What a window adds to its own size, as its description says now
+    /// (`None`: the size it has stays), and what is in its size already.
+    extend_wish: Option<(i32, i32)>,
+    extended: (i32, i32),
     offset_wish: (i32, i32),
     /// Where the compositor put a popup, from its parent's corner, and how
     /// far the hand has moved it (a `move_window` node dragged), until it
@@ -389,6 +399,8 @@ impl Surface {
             reserve_wish: None,
             dismissed: false,
             anchor_wish: None,
+            extend_wish: None,
+            extended: (0, 0),
             offset_wish: (0, 0),
             popup_at: (0, 0),
             moved: (0, 0),
@@ -1252,9 +1264,26 @@ impl App {
                     if whole { open.window.set_fullscreen(None) } else { open.window.unset_fullscreen() }
                     open.fullscreen_asked = whole;
                 }
+                self.extend_window(i);
             }
             _ => {}
         }
+    }
+
+    /// A window as much larger as its description says (`extend`): on top
+    /// of the size it has, by hand or its own, never while the compositor
+    /// has it maximized or on the whole screen.
+    fn extend_window(&mut self, i: usize) {
+        let s = &mut self.surfaces[i];
+        let (Some(want), Role::Window(Some(open))) = (s.extend_wish, &s.role) else { return };
+        if !s.configured || open.maximized || open.fullscreen || want == s.extended {
+            return;
+        }
+        let size = extended(s.logical, s.extended, want);
+        s.extended = want;
+        s.logical = size;
+        s.wanted = size;
+        s.dirty = true;
     }
 
     /// A window's title: its function's, else its description's.
@@ -1321,6 +1350,7 @@ impl App {
         s.effect = effect;
         s.logical = spec.size;
         s.wanted = spec.size;
+        s.extended = (0, 0);
         s.configured = false;
         s.target_made = false;
         s.frame_pending = false;
@@ -2436,6 +2466,7 @@ impl App {
             // A popup's anchor moves it at the next batch (sync_popups).
             s.anchor_wish = wish.anchor.clone();
             s.offset_wish = wish.offset.unwrap_or((0, 0));
+            s.extend_wish = wish.extend;
             // A window's title and whether it wants the whole screen are
             // asked for at the next batch (sync_window).
             s.title_wish = wish.title.clone();
@@ -4317,6 +4348,15 @@ mod tests {
     use super::surrounding_window;
 
     #[test]
+    fn a_window_gives_back_what_it_was_extended_by() {
+        // Open, drawn larger by hand meanwhile, closed: the hand's size stays.
+        let open = super::extended((420, 440), (0, 0), (0, 261));
+        assert_eq!(open, (420, 701));
+        assert_eq!(super::extended((500, 800), (0, 261), (0, 0)), (500, 539));
+        assert_eq!(super::extended((10, 10), (0, 261), (0, 0)), (10, 1));
+    }
+
+    #[test]
     fn a_dragged_file_is_a_uri_and_a_dropped_uri_a_file() {
         let uri = genoma_services::thumbnails::file_uri(std::path::Path::new("/home/a/My Pictures/città.png"));
         assert_eq!(uri, "file:///home/a/My%20Pictures/citt%C3%A0.png");
@@ -4402,4 +4442,3 @@ fn draw_overlay(list: &mut genoma_render::DrawList, fonts: &Fonts, scale: f32, r
         );
     }
 }
-

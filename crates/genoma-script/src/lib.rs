@@ -2747,11 +2747,14 @@ pub struct Wish {
     /// A popup moved from where its side and alignment put it, logical
     /// units right and down, when its description gave `offset`.
     pub offset: Option<(i32, i32)>,
+    /// What a window adds to its own size now, logical units, when its
+    /// description gave `extend`; `None` leaves the size it has.
+    pub extend: Option<(i32, i32)>,
 }
 
 impl Default for Wish {
     fn default() -> Self {
-        Wish { present: true, reserve: None, anchor: None, title: None, fullscreen: None, parent: None, offset: None }
+        Wish { present: true, reserve: None, anchor: None, title: None, fullscreen: None, parent: None, offset: None, extend: None }
     }
 }
 
@@ -3240,7 +3243,13 @@ impl Script {
                     LuaValue::Function(f) if surface.get::<Option<bool>>("__window")? == Some(true) => Some(f),
                     _ => None,
                 };
-                if present.is_none() && reserve.is_none() && anchor.is_none() && title.is_none() && fullscreen.is_none() && parent.is_none() && offset.is_none() {
+                // extend = function: a window that grows for something it
+                // opens (a keypad), where its size is its own.
+                let extend = match surface.get::<LuaValue>("extend")? {
+                    LuaValue::Function(f) if surface.get::<Option<bool>>("__window")? == Some(true) => Some(f),
+                    _ => None,
+                };
+                if present.is_none() && reserve.is_none() && anchor.is_none() && title.is_none() && fullscreen.is_none() && parent.is_none() && offset.is_none() && extend.is_none() {
                     continue;
                 }
                 let (wishes, changed, output) = (wishes.clone(), wishes_changed.clone(), output.clone());
@@ -3306,7 +3315,19 @@ impl Script {
                         };
                         Some((at("x", 1).round() as i32, at("y", 2).round() as i32))
                     });
-                    let wish = Wish { present: is_present, reserve: reserving, anchor: anchoring, title: titled, fullscreen: whole, parent: parented, offset: moved };
+                    let extending = extend.as_ref().and_then(|f| match f.call::<Option<Table>>(output.clone()) {
+                        Ok(t) => t.map(|t| {
+                            let at = |k: &str, i: i64| -> f64 {
+                                t.get::<Option<f64>>(k).ok().flatten().or_else(|| t.get::<Option<f64>>(i).ok().flatten()).unwrap_or(0.0)
+                            };
+                            (at("w", 1).round() as i32, at("h", 2).round() as i32)
+                        }),
+                        Err(e) => {
+                            log::error!("g.window extend: {e}");
+                            None
+                        }
+                    });
+                    let wish = Wish { present: is_present, reserve: reserving, anchor: anchoring, title: titled, fullscreen: whole, parent: parented, offset: moved, extend: extending };
                     let mut all = wishes.borrow_mut();
                     if let Some(w) = all.get_mut(index) {
                         if *w != wish {

@@ -521,6 +521,14 @@ export type WindowSurface = {
     -- another, and its content is laid out across what it gives.
     width: number?,
     height: number?,
+    -- What it adds to its own size now, { w, h } (a keypad opened under its
+    -- content): followed as it changes, over the size it has, by hand or
+    -- its own; nil leaves the size as it is. Only a floating window's size
+    -- is its own, and not every compositor tells a window it is tiled:
+    -- answer nil while compositor.windows says it does not float, and lay
+    -- the content out inside. Never while it is maximized or on the whole
+    -- screen: Hyprland says so of every window, and so keeps its size.
+    extend: (() -> { w: number?, h: number? }?)?,
     -- { width, height }
     min: { number }?,
     max: { number }?,

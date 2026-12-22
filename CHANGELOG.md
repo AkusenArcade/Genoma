@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `g.window` takes `extend`, a function giving `{ w, h }` more than its
+  own size: a floating window that grows for something it opens, frame by
+  frame with it, and gives it back. nil leaves the size as it is.
+
 ## 0.1.47 — 2026-12-22
 
 ### Added

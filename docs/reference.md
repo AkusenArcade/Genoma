@@ -3574,6 +3574,7 @@ g.drag_picture { … }: what is seen under the pointer while something is dragge
 | `app_id` | `string?` | What the compositor's rules match, as a program's id ("genoma"). |
 | `width` | `number?` | The size it asks for first (640 × 480); the compositor may give another, and its content is laid out across what it gives. |
 | `height` | `number?` |  |
+| `extend` | `(() -> { w: number?, h: number? }?)?` | What it adds to its own size now, { w, h } (a keypad opened under its content): followed as it changes, over the size it has, by hand or its own; nil leaves the size as it is. Only a floating window's size is its own, and not every compositor tells a window it is tiled: answer nil while compositor.windows says it does not float, and lay the content out inside. Never while it is maximized or on the whole screen: Hyprland says so of every window, and so keeps its size. |
 | `min` | `{ number }?` | { width, height } |
 | `max` | `{ number }?` |  |
 | `present` | `(() -> boolean)?` |  |
