@@ -404,6 +404,7 @@ mod tests {
             ("PlayerRef", "Player"),
             ("PictureRef", "Picture"),
             ("LocalSendRef", "LocalSend"),
+            ("PdfRef", "Pdf"),
         ]
         .into_iter()
         .collect();
