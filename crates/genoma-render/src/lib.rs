@@ -1727,6 +1727,14 @@ impl Pictures {
         let _ = self.tx.send(Message::Name { key, buffer, before });
     }
 
+    /// `list` drawn at this size and read back, as [`Renderer::snapshot`]
+    /// does, without waiting here: the answer comes by itself.
+    pub fn snapshot(&self, width: u32, height: u32, list: DrawList) -> mpsc::Receiver<Result<Vec<u8>, String>> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.tx.send(Message::Snapshot { width, height, list: Box::new(list), reply });
+        answer
+    }
+
     /// The buffer is done with, and every key that showed it.
     pub fn drop_buffer(&self, buffer: u64) {
         let _ = self.tx.send(Message::DropBuffer(buffer));

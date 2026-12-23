@@ -603,6 +603,10 @@ impl<D: 'static> genoma_script::io::Host for LoopHost<D> {
         self.2.clone()
     }
 
+    fn fonts(&self) -> Option<genoma_render::Fonts> {
+        Some(self.1.clone())
+    }
+
     fn timer(&self, after: Duration, mut tick: Box<dyn FnMut() -> Option<Duration>>) -> Option<RegistrationToken> {
         self.0
             .insert_source(Timer::from_duration(after), move |_, _, _| match tick() {

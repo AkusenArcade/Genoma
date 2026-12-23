@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `g.render { path, width, height, node, on_done }`: nodes drawn once into
+  a PNG, a logical unit a pixel, with no surface: an editor's work saved as
+  it is seen, at its picture's full size.
+
 ## 0.1.49 — 2026-12-23
 
 ### Changed

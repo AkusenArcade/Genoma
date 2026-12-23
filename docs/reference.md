@@ -839,6 +839,14 @@ palette: (t: { [string]: any }) -> ()
 
 g.palette { src, size, colours, on_done(colours, width, height) }: the colours of a picture, found off the frame (k-means in Oklab), the most used first, each { l, a, b, share, colour }: Oklab lightness and axes, the share of the picture's pixels nearest to it, "#rrggbb". size is the long side it is read at (256), colours how many at most (16). nil for a picture that cannot be read. Read once per picture: a wallpaper's colours, to cycle them or to theme with them.
 
+### `g.render`
+
+```luau
+render: (t: { [string]: any }) -> ()
+```
+
+g.render { path, width, height, node, on_done(error) }: nodes drawn once into a PNG of that many pixels, a logical unit each, with no surface: an editor's work saved as it is seen. The node, or a function giving it (nil, { width, height }), is built, drawn and let go in the call: a g.picture already shown is drawn (`g.video`), a `g.image`, which loads later, is not. A file already there is replaced whole. on_done is given nil, or what went wrong.
+
 ### `g.greetd`
 
 ```luau

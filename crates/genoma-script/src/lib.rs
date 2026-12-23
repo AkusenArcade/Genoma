@@ -39,6 +39,7 @@ pub mod io;
 mod svg;
 mod thumbnails;
 mod picture;
+mod render;
 pub mod video;
 
 use genoma_core::{
@@ -3900,6 +3901,9 @@ impl Script {
         // g.palette { … }: a picture's colours, the same way.
         let f = get_dbus.clone();
         g.set("palette", lua.create_function(move |_, t: Table| palette::start(&f()?, t))?)?;
+        // g.render { … }: nodes drawn once into a PNG, written on a thread.
+        let (f, render_host) = (get_dbus.clone(), self.host.clone());
+        g.set("render", lua.create_function(move |_, t: Table| render::start(&render_host, &f()?, t))?)?;
         // g.pam.start { … }: PAM, through the same channel into the loop.
         let pam_table = lua.create_table()?;
         let f = get_dbus;

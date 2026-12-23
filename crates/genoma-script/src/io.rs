@@ -52,6 +52,10 @@ pub trait Host {
     fn pictures(&self) -> Option<genoma_render::Pictures> {
         None
     }
+    /// The fonts it measures and draws with. None where nothing is drawn.
+    fn fonts(&self) -> Option<genoma_render::Fonts> {
+        None
+    }
     /// How wide `text` is set in `style` at `size`, logical units.
     fn measure(&self, text: &str, size: f32, style: &genoma_scene::TextStyle<'_>) -> f32;
     /// How tall `text` is, wrapped within `width`, logical units.
