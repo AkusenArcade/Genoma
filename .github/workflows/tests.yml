@@ -31,7 +31,7 @@ jobs:
       # the ones, a file no kind without the other, and a clean Arch has
       # neither.
       - name: Dependencies
-        run: pacman -Syu --noconfirm --needed git rust clang wayland libxkbcommon vulkan-icd-loader vulkan-swrast libpipewire pam libarchive noto-fonts ttf-dejavu shared-mime-info
+        run: pacman -Syu --noconfirm --needed git rust clang wayland libxkbcommon vulkan-icd-loader vulkan-swrast libpipewire pam libarchive libheif gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good noto-fonts ttf-dejavu shared-mime-info
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - name: Everything builds
