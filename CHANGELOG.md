@@ -14,6 +14,10 @@ changes what a shell sees.
   a PNG, a logical unit a pixel, with no surface: an editor's work saved as
   it is seen, at its picture's full size.
 
+- A `g.player`'s `tags`: the title, artist, album, album artist, genre,
+  track, disc and year its file says, and its cover as a file's path. A
+  player of music shows what it plays.
+
 ### Fixed
 
 - The reference said `on_drag(dx, dy)`: what it gives is where the pointer

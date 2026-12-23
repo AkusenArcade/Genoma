@@ -78,6 +78,8 @@ struct Inbox {
     changed: bool,
     /// A subtitle line now due, and for how long (None: until the next).
     subtitle: Option<(String, Option<f64>)>,
+    /// What the file says of itself, in the parts it comes in.
+    tags: Vec<Tags>,
 }
 
 struct Shared {
@@ -158,6 +160,7 @@ struct Player {
     /// 0-based, as playbin counts; -1 none.
     audio_track: Signal<i32>,
     text_tracks: Signal<Vec<Track>>,
+    tags: Signal<Tags>,
     /// -1: subtitles off.
     text_track: Signal<i32>,
     subtitle: Signal<String>,
@@ -174,6 +177,106 @@ struct Player {
     error: Signal<String>,
     muted: Signal<bool>,
     volume: Signal<f64>,
+}
+
+/// What a file says of itself: a song's name, whose it is, its picture.
+#[derive(Clone, PartialEq, Debug, Default)]
+struct Tags {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    album_artist: Option<String>,
+    genre: Option<String>,
+    track: Option<u32>,
+    disc: Option<u32>,
+    year: Option<i32>,
+    /// The picture it carries, written out as a file.
+    cover: Option<String>,
+}
+
+impl Tags {
+    fn of(list: &gst::TagListRef) -> Tags {
+        fn text<'a, T: gst::tags::Tag<'a, TagType = &'a str>>(list: &'a gst::TagListRef) -> Option<String> {
+            list.get::<T>().map(|v| v.get().trim().to_owned()).filter(|v| !v.is_empty())
+        }
+        // The front cover, where it says which of several is.
+        let mut cover = None;
+        for sample in list.iter_tag::<gst::tags::Image>() {
+            let sample = sample.get();
+            let front = sample.info().and_then(|i| i.value("image-type").ok()?.serialize().ok()).is_some_and(|t| t.contains("front-cover"));
+            if cover.is_none() || front {
+                cover = Some(sample);
+            }
+            if front {
+                break;
+            }
+        }
+        Tags {
+            title: text::<gst::tags::Title>(list),
+            artist: text::<gst::tags::Artist>(list),
+            album: text::<gst::tags::Album>(list),
+            album_artist: text::<gst::tags::AlbumArtist>(list),
+            genre: text::<gst::tags::Genre>(list),
+            track: list.get::<gst::tags::TrackNumber>().map(|v| v.get()).filter(|n| *n > 0),
+            disc: list.get::<gst::tags::AlbumVolumeNumber>().map(|v| v.get()).filter(|n| *n > 0),
+            year: list
+                .get::<gst::tags::DateTime>()
+                .map(|v| v.get().year())
+                .or_else(|| list.get::<gst::tags::Date>().map(|v| i32::from(v.get().year()))),
+            cover: cover.and_then(|s| {
+                let buffer = s.buffer()?;
+                let kind = s.caps()?.structure(0)?.name().to_string();
+                let bytes = buffer.map_readable().ok()?;
+                cover_file(&kind, bytes.as_slice()).map_err(|e| log::warn!("g.player: a cover could not be kept: {e}")).ok()
+            }),
+        }
+    }
+
+    /// What `later` says, over this: a file tells it in several parts.
+    fn with(self, later: Tags) -> Tags {
+        Tags {
+            title: later.title.or(self.title),
+            artist: later.artist.or(self.artist),
+            album: later.album.or(self.album),
+            album_artist: later.album_artist.or(self.album_artist),
+            genre: later.genre.or(self.genre),
+            track: later.track.or(self.track),
+            disc: later.disc.or(self.disc),
+            year: later.year.or(self.year),
+            cover: later.cover.or(self.cover),
+        }
+    }
+}
+
+/// A cover's bytes as a file of the session's (`$XDG_RUNTIME_DIR/genoma/
+/// covers`), named by what is in it: an album's is written once.
+fn cover_file(kind: &str, bytes: &[u8]) -> Result<String, String> {
+    use sha2::Digest;
+    let end = match kind {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        other => return Err(format!("{other} is no picture shown here")),
+    };
+    if bytes.len() > 32 << 20 {
+        return Err("it is over 32 MiB".into());
+    }
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("genoma").join("covers");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let name: String = sha2::Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let path = folder.join(format!("{name}.{end}"));
+    if !path.exists() {
+        let part = folder.join(format!("{name}.{}.part", next_part()));
+        std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &path)).map_err(|e| e.to_string())?;
+    }
+    Ok(path.display().to_string())
+}
+
+/// Tells apart two threads writing one cover.
+fn next_part() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// A track of sound or of subtitles, as its tags name it.
@@ -451,6 +554,12 @@ impl Player {
             use gst::MessageView as M;
             match message.view() {
                 M::Eos(_) => shared.post(|i| i.ended = true),
+                M::Tag(t) => {
+                    let tags = Tags::of(&t.tags());
+                    if tags != Tags::default() {
+                        shared.post(|i| i.tags.push(tags));
+                    }
+                }
                 M::Error(e) => {
                     let mut why = e.error().to_string();
                     if let Some(debug) = e.debug() {
@@ -474,6 +583,7 @@ impl Player {
         self.error.set(String::new());
         self.position.set(0.0);
         self.duration.set(None);
+        self.tags.set(Tags::default());
         self.audio_tracks.set(Vec::new());
         self.audio_track.set(-1);
         self.text_tracks.set(Vec::new());
@@ -571,6 +681,13 @@ impl Player {
         };
         if let Some((line, lasts)) = inbox.subtitle {
             self.show_subtitle(line, lasts);
+        }
+        if !inbox.tags.is_empty() {
+            let known = self.tags.get_untracked().unwrap_or_default();
+            let now = inbox.tags.into_iter().fold(known.clone(), Tags::with);
+            if now != known {
+                self.tags.set(now);
+            }
         }
         let shown = inbox.frame.is_some();
         match inbox.frame {
@@ -1068,6 +1185,20 @@ impl UserData for PlayerRef {
         });
         // Tracks as their tags name them, { index, language, title, codec },
         // from 1; the one heard (0 before any is known).
+        fields.add_field_method_get("tags", |lua, this| {
+            let tags = this.0.tags.get();
+            let t = lua.create_table()?;
+            t.set("title", tags.title)?;
+            t.set("artist", tags.artist)?;
+            t.set("album", tags.album)?;
+            t.set("album_artist", tags.album_artist)?;
+            t.set("genre", tags.genre)?;
+            t.set("track", tags.track)?;
+            t.set("disc", tags.disc)?;
+            t.set("year", tags.year)?;
+            t.set("cover", tags.cover)?;
+            Ok(t)
+        });
         fields.add_field_method_get("audio_tracks", |lua, this| tracks_table(lua, &this.0.audio_tracks.get()));
         fields.add_field_method_get("audio_track", |_, this| Ok(this.0.audio_track.get() + 1));
         fields.add_field_function_set("audio_track", |_, ud: mlua::AnyUserData, i: i32| {
@@ -1176,6 +1307,7 @@ pub fn player(host: &HostRef, t: Table) -> mlua::Result<PlayerRef> {
         audio_tracks: Signal::new(Vec::new()),
         audio_track: Signal::new(-1),
         text_tracks: Signal::new(Vec::new()),
+        tags: Signal::new(Tags::default()),
         text_track: Signal::new(-1),
         subtitle: Signal::new(String::new()),
         subtitle_clear: RefCell::new(None),
@@ -1390,6 +1522,27 @@ mod tests {
         assert!(found.starts_with("file://") && found.ends_with("film.srt"), "{found}");
         assert_eq!(subtitles_beside("https://example.org/film.mkv"), None, "not looked for beside a URI");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_song_says_what_it_is_in_parts() {
+        gst::init().unwrap();
+        let mut first = gst::TagList::new();
+        {
+            let t = first.get_mut().unwrap();
+            t.add::<gst::tags::Title>(&" Spores ", gst::TagMergeMode::Append);
+            t.add::<gst::tags::Artist>(&"", gst::TagMergeMode::Append);
+            t.add::<gst::tags::TrackNumber>(&3, gst::TagMergeMode::Append);
+        }
+        let mut second = gst::TagList::new();
+        second.get_mut().unwrap().add::<gst::tags::Artist>(&"Mycelia", gst::TagMergeMode::Append);
+        let all = Tags::of(&first).with(Tags::of(&second));
+        assert_eq!(all, Tags { title: Some("Spores".into()), artist: Some("Mycelia".into()), track: Some(3), ..Tags::default() });
+    }
+
+    #[test]
+    fn a_cover_is_kept_only_when_it_is_a_picture() {
+        assert!(cover_file("text/uri-list", b"https://example.org/a.jpg").is_err());
     }
 
     #[test]

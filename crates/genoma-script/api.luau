@@ -35,6 +35,13 @@ export type VideoView = { x: number?, y: number?, w: number?, h: number?, scale:
 -- A track of a g.player's sound or subtitles.
 export type PlayerTrack = { index: number, language: string, title: string, codec: string }
 
+-- What a g.player's file says of itself, each nil until it is known. cover:
+-- the picture it carries, as a file's path (gone with the session).
+export type PlayerTags = {
+    title: string?, artist: string?, album: string?, album_artist: string?, genre: string?,
+    track: number?, disc: number?, year: number?, cover: string?,
+}
+
 export type PictureTaken = {
     make: string?, model: string?, lens: string?, exposure: number?, aperture: number?,
     iso: number?, focal: number?, when: string?, latitude: number?, longitude: number?,
@@ -96,6 +103,8 @@ export type Player = {
     loop: boolean,
     -- 0.25 to 4; voices keep their pitch.
     rate: number,
+    -- The file's own words: a song's title, artist, album, cover.
+    read tags: PlayerTags,
     -- The tracks of sound, as their tags name them (from 1), and the one
     -- heard (0 before any is known).
     read audio_tracks: { PlayerTrack },
