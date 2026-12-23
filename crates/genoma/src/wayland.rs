@@ -340,6 +340,8 @@ struct Surface {
     title_wish: Option<String>,
     /// Whether a window wants the whole screen, when its description says.
     fullscreen_wish: Option<bool>,
+    /// The scale a window's `on_scale` was last told.
+    scale_told: Option<f64>,
     /// A window's parent as its function gives it now (`None`: no function).
     parent_wish: Option<Option<String>>,
     /// When a window's title bar was last pressed: twice soon maximizes.
@@ -409,6 +411,7 @@ impl Surface {
             relocate_again: false,
             title_wish: None,
             fullscreen_wish: None,
+            scale_told: None,
             parent_wish: None,
             title_pressed: None,
             typing: false,
@@ -1789,6 +1792,19 @@ impl App {
     /// Windows put on the whole screen or taken off it since the last look.
     pub fn take_fullscreened(&mut self) -> Vec<(usize, bool)> {
         std::mem::take(&mut self.fullscreened)
+    }
+
+    /// Windows whose scale is not the one last told: when they open, and as
+    /// they go to a screen of another.
+    pub fn take_scaled(&mut self) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        for s in &mut self.surfaces {
+            if matches!(s.role, Role::Window(Some(_))) && s.scale_told != Some(s.scale) {
+                s.scale_told = Some(s.scale);
+                out.push((s.spec, s.scale));
+            }
+        }
+        out
     }
 
     /// The tokens the compositor gave since the last look, by request.

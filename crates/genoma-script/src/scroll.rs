@@ -38,6 +38,8 @@ struct Scroller {
     host: Option<HostRef>,
     on_scroll: Option<Function>,
     told: Cell<[f64; 2]>,
+    /// Where it last put it, or found it as it began to move.
+    left: Cell<[f64; 2]>,
     /// A hold stopped it: it settles when the fingers lift.
     held: Cell<bool>,
 }
@@ -62,6 +64,7 @@ impl Scroller {
     }
 
     fn put(&self, p: [f64; 2]) {
+        self.left.set(p);
         {
             let mut scene = self.scene.borrow_mut();
             let _ = scene.set(self.node, Prop::ScrollX, Value::Number(p[0] as f32), None);
@@ -112,6 +115,9 @@ impl Scroller {
             return;
         };
         self.last.set(Instant::now());
+        if let Some(info) = self.info() {
+            self.left.set(self.now(&info));
+        }
         let me = Rc::downgrade(self);
         let token = host.timer(
             TICK,
@@ -147,6 +153,14 @@ impl Scroller {
         let dt = now.duration_since(self.last.get()).as_secs_f64();
         self.last.set(now);
         let at = self.now(&info);
+        // The interface moved it meanwhile (a page gone to, a zoom): there
+        // it stays.
+        let left = self.left.get();
+        if (0..2).any(|a| info.axes[a] && (at[a] - left[a]).abs() > 0.5) {
+            self.velocity.set([0.0; 2]);
+            self.target.set(at);
+            return false;
+        }
         let mut v = self.velocity.get();
         let mut target = self.target.get();
         let mut next = at;
@@ -379,6 +393,7 @@ pub(crate) fn attach(
         host: crate::list::host(),
         on_scroll,
         told: Cell::new([0.0; 2]),
+        left: Cell::new([0.0; 2]),
         held: Cell::new(false),
     });
     scene.borrow_mut().set_interactive(node, true);

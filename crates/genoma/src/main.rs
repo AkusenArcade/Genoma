@@ -1154,6 +1154,9 @@ fn run(dir: PathBuf, entry: Option<String>) {
             for (spec, whole) in app.take_fullscreened() {
                 script.borrow().fullscreened(spec, whole);
             }
+            for (spec, scale) in app.take_scaled() {
+                script.borrow().scaled(spec, scale);
+            }
             for (id, token) in app.take_tokens() {
                 script.borrow().activation_done(id, token);
             }

@@ -2721,6 +2721,8 @@ pub struct Script {
     dismissers: Vec<Option<Function>>,
     /// Each window's `on_fullscreen`, by description.
     fullscreeners: Vec<Option<Function>>,
+    /// Each window's `on_scale`, by description.
+    scalers: Vec<Option<Function>>,
     sizes: Vec<Option<Signal<(f64, f64)>>>,
 }
 
@@ -2809,6 +2811,7 @@ impl Script {
             fluid: Vec::new(),
             dismissers: Vec::new(),
             fullscreeners: Vec::new(),
+            scalers: Vec::new(),
             windows: Vec::new(),
             sizes: Vec::new(),
         }
@@ -3083,6 +3086,16 @@ impl Script {
         }
     }
 
+    /// A window (description `spec`) is drawn at `scale` pixels to a logical
+    /// unit: its `on_scale` is told.
+    pub fn scaled(&self, spec: usize, scale: f64) {
+        if let Some(Some(f)) = self.scalers.get(spec)
+            && let Err(e) = f.call::<()>(scale)
+        {
+            log::error!("g.window on_scale: {e}");
+        }
+    }
+
     /// Whether an interface has required the service (`"clock"`, `"niri"`,
     /// `"vitals"`): a service nobody required has no source running.
     pub fn wants(&self, service: &str) -> bool {
@@ -3176,15 +3189,19 @@ impl Script {
                 t.get::<Option<Function>>(key).ok().flatten()
             })
             .collect();
-        let fullscreeners: Vec<Option<Function>> = surfaces
-            .iter()
-            .map(|t| {
-                if t.get::<Option<bool>>("__window").ok().flatten() != Some(true) {
-                    return None;
-                }
-                t.get::<Option<Function>>("on_fullscreen").ok().flatten()
-            })
-            .collect();
+        let of_windows = |key: &str| -> Vec<Option<Function>> {
+            surfaces
+                .iter()
+                .map(|t| {
+                    if t.get::<Option<bool>>("__window").ok().flatten() != Some(true) {
+                        return None;
+                    }
+                    t.get::<Option<Function>>(key).ok().flatten()
+                })
+                .collect()
+        };
+        let fullscreeners = of_windows("on_fullscreen");
+        let scalers = of_windows("on_scale");
         let (scope, result) = Scope::new(|| -> mlua::Result<(Vec<genoma_scene::NodeId>, Vec<Scope>, Option<usize>, Vec<Option<Signal<(f64, f64)>>>)> {
             let load_owner = current_owner();
             let mut holders = Vec::new();
@@ -3348,6 +3365,7 @@ impl Script {
                 self.windows = windows;
                 self.dismissers = dismissers;
                 self.fullscreeners = fullscreeners;
+                self.scalers = scalers;
                 self.target_scopes = target_scopes.into_iter().map(Some).collect();
                 self.load_owner = load_owner;
                 if let Some(old) = self.scope.take() {

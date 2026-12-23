@@ -15,6 +15,12 @@ changes what a shell sees.
   text to choose, copy and find, its links and its outline. Passwords too.
   All in safe Rust: a document from anywhere is read in the interface's own
   process.
+- `on_scale` on a `g.window`: the pixels a logical unit takes on its screen.
+
+### Changed
+
+- A scroller given a new place while it still glides stays there: it went on
+  to where the wheel had sent it.
 
 ## 0.1.51 — 2026-12-23
 

@@ -626,6 +626,10 @@ export type WindowSurface = {
     -- key, a refusal): `fullscreen` follows it here, or it is asked again
     -- only when its own answer next changes.
     on_fullscreen: ((on: boolean) -> ())?,
+    -- How many of the screen's pixels a logical unit is (1, 1.25, 2): told
+    -- as it opens and whenever that changes. For what is drawn at a size
+    -- of one's own: a g.pdf's page.
+    on_scale: ((scale: number) -> ())?,
     -- Another program's window it opens over, by the handle that program
     -- exported ("wayland:<handle>", as a portal is given it): named
     -- before its first commit (xdg-foreign). `x11:` handles are ignored.
