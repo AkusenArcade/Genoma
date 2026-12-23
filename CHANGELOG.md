@@ -6,6 +6,13 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## 0.1.51 — 2026-12-23
+
+### Fixed
+
+- A window or an offscreen surface turned by a quarter and turned back no
+  longer ends the drawing.
+
 ## 0.1.50 — 2026-12-23
 
 ### Added
