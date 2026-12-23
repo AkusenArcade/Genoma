@@ -14,6 +14,12 @@ changes what a shell sees.
   a PNG, a logical unit a pixel, with no surface: an editor's work saved as
   it is seen, at its picture's full size.
 
+### Fixed
+
+- The reference said `on_drag(dx, dy)`: what it gives is where the pointer
+  is, from the node's corner, as `on_move` does. Nothing changes in what is
+  called.
+
 ## 0.1.49 — 2026-12-23
 
 ### Changed

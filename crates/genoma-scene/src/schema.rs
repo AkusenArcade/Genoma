@@ -517,7 +517,7 @@ fn node_fields() -> String {
          \x20   on_press: ((button: number, x: number, y: number, touch: boolean) -> ())?,\n\
          \x20   on_release: ((button: number, x: number, y: number) -> ())?,\n\
          \x20   -- How far the pointer is from where the press began.\n\
-         \x20   on_drag: ((dx: number, dy: number) -> ())?,\n\
+         \x20   on_drag: ((x: number, y: number) -> ())?,\n\
          \x20   on_move: ((x: number, y: number) -> ())?,\n\
          \x20   on_hover: ((entered: boolean) -> ())?,\n\
          \x20   -- Wheel steps (steps true) or touchpad distance in logical units.\n\

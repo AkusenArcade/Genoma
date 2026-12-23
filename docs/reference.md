@@ -272,7 +272,7 @@ Every node also takes `role`, `name` (for assistive technology), `id` (what a po
 - `on_click`: `(button: number, x: number, y: number, count: number) -> ()`
 - `on_press`: `(button: number, x: number, y: number, touch: boolean) -> ()`
 - `on_release`: `(button: number, x: number, y: number) -> ()`
-- `on_drag`: `(dx: number, dy: number) -> ()`
+- `on_drag`: `(x: number, y: number) -> ()`
 - `on_move`: `(x: number, y: number) -> ()`
 - `on_hover`: `(entered: boolean) -> ()`
 - `on_wheel`: `(dx: number, dy: number, steps: boolean) -> boolean?`
