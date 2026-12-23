@@ -910,6 +910,11 @@ impl Gpu {
         let glass = list.groups.iter().any(|g| g.live);
         // A turned frame, or one shown in part, is always drawn in a canvas:
         // it is turned, or grown, from it.
+        // One of another shape is of a turn ago: the target's size is as it
+        // was, the picture upright is not.
+        if target.canvas.as_ref().is_some_and(|c| [c.texture.width(), c.texture.height()] != [width, height]) {
+            target.canvas = None;
+        }
         let use_canvas = !list.is_straight() || (target.copyable && (target.canvas.is_some() || target.streak >= CANVAS_STREAK || glass));
         if !use_canvas {
             target.canvas = None;
