@@ -6,6 +6,16 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `g.pdf { src, password, keep }`: a PDF's pages drawn off the loop at any
+  size (`pdf:page(n, width)`, a source for `g.image`), whole or in part, its
+  text to choose, copy and find, its links and its outline. Passwords too.
+  All in safe Rust: a document from anywhere is read in the interface's own
+  process.
+
 ## 0.1.51 — 2026-12-23
 
 ### Fixed

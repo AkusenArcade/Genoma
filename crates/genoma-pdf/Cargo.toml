@@ -1,0 +1,14 @@
+[package]
+name = "genoma-pdf"
+description = "PDF documents for Genoma: pages drawn, their text, links and outline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+# Drawing and reading, all in safe Rust: a PDF comes from anybody, and is
+# read in the interface's own process.
+hayro = "0.10"
+unicode-normalization = "0.1"

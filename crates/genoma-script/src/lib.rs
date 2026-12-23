@@ -38,6 +38,7 @@ mod values;
 pub mod io;
 mod svg;
 mod thumbnails;
+mod pdf;
 mod picture;
 mod render;
 pub mod video;
@@ -3558,6 +3559,8 @@ impl Script {
         g.set("video", lua.create_function(video::video)?)?;
         let picture_host = self.host.clone();
         g.set("picture", lua.create_function(move |_, t: Table| picture::picture(&picture_host, t))?)?;
+        let pdf_host = self.host.clone();
+        g.set("pdf", lua.create_function(move |_, t: Table| pdf::pdf(&pdf_host, t))?)?;
         // A relative path is the interface's own: `../config/default.json`
         // from Bioma's genoma/ directory.
         let (host, dir) = (self.host.clone(), self.dir.clone());

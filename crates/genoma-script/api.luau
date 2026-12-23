@@ -81,6 +81,73 @@ export type Picture = {
     close: (self: Picture) -> (),
 }
 
+-- A place on a PDF's page: points (1/72 of an inch) from its top left
+-- corner, as the page is seen.
+export type PdfArea = { x: number, y: number, w: number, h: number }
+
+-- Where a link or a line of the outline leads: a page of the document (and
+-- how far down it, points, when it says), or an address out of it, as the
+-- file writes it: look at what it is before opening it.
+export type PdfLink = PdfArea & { page: number?, top: number?, address: string? }
+export type PdfEntry = { title: string, level: number, page: number?, top: number?, address: string? }
+
+-- Where the words asked for are on a page: a box for each line they lie on.
+export type PdfPlace = { from: number, to: number, areas: { PdfArea } }
+
+-- A PDF open (g.pdf). Pages are counted from 1 and measured in points,
+-- turned and cropped as the file asks.
+export type Pdf = {
+    -- "empty" | "loading" | "ready" | "locked" (it asks for a password:
+    -- open it again with one; `error` says when one was wrong) | "error".
+    read state: string,
+    read error: string,
+    read src: string,
+    -- How many pages, 0 until it is ready.
+    read count: number,
+    -- The title its author gave it, nil without one.
+    read title: string?,
+    -- Its outline in reading order, `level` from 0; empty without one.
+    read outline: { PdfEntry },
+    open: (self: Pdf, src: string, password: string?) -> (),
+    close: (self: Pdf) -> (),
+    -- A page's width and height, points (0, 0 until it is ready).
+    size: (self: Pdf, page: number) -> (number, number),
+    -- A page's source for a g.image, drawn on a thread as if the whole of
+    -- it were `width` pixels wide (the screen's: the node's width by its
+    -- surface's scale); nil until it is there. Followed: read it in a
+    -- binding (`src = function() return pdf:page(3, 800) end`). At a new
+    -- width the page as last drawn stands in until it is drawn again, so a
+    -- zoom needs no more than the node's size. `part`, fractions of the
+    -- page, draws that part alone: a page seen closer than a texture goes
+    -- (8192 pixels a side) is drawn in parts, over the whole one.
+    page: (self: Pdf, page: number, width: number, part: PdfArea?) -> string?,
+    -- A page's links, and its text as a reader would copy it; nil until
+    -- the page is read, followed.
+    links: (self: Pdf, page: number) -> { PdfLink }?,
+    text: (self: Pdf, page: number) -> string?,
+    -- The text between two points, and the boxes behind it: `from` left
+    -- out is the page's start, `to` its end (a choice over more pages).
+    -- `unit` "word" or "line" takes them whole. nil when there is none, or
+    -- the page is not read yet (then it is followed).
+    select: (self: Pdf, page: number, t: {
+        from: { x: number, y: number }?,
+        to: { x: number, y: number }?,
+        unit: string?,
+    }?) -> { text: string, areas: { PdfArea } }?,
+    -- Whether there is text under a point: for the pointer's shape.
+    over: (self: Pdf, page: number, x: number, y: number) -> boolean,
+    -- Looks for words in the whole document, off the loop, page after
+    -- page: on_found for each page that has them, on_done with how many
+    -- there are. Capitals and accents count for nothing; a line's end is a
+    -- space. A new search, or "", ends the one before.
+    find: (
+        self: Pdf,
+        text: string,
+        on_found: ((page: number, places: { PdfPlace }) -> ())?,
+        on_done: ((count: number) -> ())?
+    ) -> (),
+}
+
 -- A video played (g.player), shown by g.video nodes.
 export type Player = {
     -- "loading" | "playing" | "paused" | "ended" | "error".
@@ -731,6 +798,12 @@ export type G = {
     -- URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF, SVG. Let go
     -- with the block that made it.
     picture: (t: { src: string?, turn: number? }) -> Picture,
+    -- g.pdf { src, password, keep = 128 }: a PDF, read and drawn on threads
+    -- of its own (a path, `~/` and `$NAME/` expanded, or a file:// URI).
+    -- Pages no longer looked at stay on the GPU up to `keep` megabytes. Let
+    -- go with the block that made it. Reading only: forms, signatures and
+    -- writing are not here.
+    pdf: (t: { src: string?, password: string?, keep: number? }) -> Pdf,
     player: (t: {
         src: string?,
         playing: boolean?,
