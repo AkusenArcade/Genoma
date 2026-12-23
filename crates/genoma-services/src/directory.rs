@@ -122,7 +122,7 @@ pub fn folded(text: &str) -> String {
 }
 
 /// A key that sorts names as people do: without case or accents, a run of
-/// digits by its value ("2" before "10"), a hidden file as if it were not.
+/// digits by its value ("2" before "10"), without the dot of a hidden file.
 fn natural(name: &str) -> Vec<u8> {
     let folded = folded(name);
     let text = folded.trim_start_matches('.').as_bytes();
@@ -531,14 +531,15 @@ impl Listing {
             folders.then_with(|| {
                 let name = || a.key.cmp(&b.key).then_with(|| a.name.cmp(&b.name));
                 let by = match view.by {
-                    By::Name => std::cmp::Ordering::Equal,
+                    // The hidden ones together, before the others.
+                    By::Name => b.hidden().cmp(&a.hidden()),
                     By::Size => a.size.cmp(&b.size),
                     By::Modified => a.modified.total_cmp(&b.modified),
                     By::Type => a.mime.cmp(&b.mime),
                 };
                 // Equal by what is asked, the names go up in either order.
                 match (view.by, view.descending) {
-                    (By::Name, true) => name().reverse(),
+                    (By::Name, true) => by.then_with(name).reverse(),
                     (_, true) => by.reverse().then_with(name),
                     (_, false) => by.then_with(name),
                 }
@@ -801,6 +802,31 @@ mod tests {
         assert_eq!(names(&l.arranged(&view))[..4], [".dot", "Beta.txt", "gamma.txt", "alpha.txt"]);
         view.filter = "ALPH".into();
         assert_eq!(names(&l.arranged(&view)), ["alpha.txt"]);
+    }
+
+    #[test]
+    fn hidden_names_come_together_before_the_others() {
+        let dir = scratch("hidden-first");
+        for name in ["a.txt", "z.txt", ".bashrc", ".Zed", "m.txt"] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        for name in ["Apps", "work", ".local", ".config"] {
+            fs::create_dir(dir.join(name)).unwrap();
+        }
+        let db = Database::default();
+        let mut view = View { hidden: true, ..Default::default() };
+        let l = Listing::read(&dir, &view, &db, &cancel());
+        assert_eq!(names(&l), [".config", ".local", "Apps", "work", ".bashrc", ".Zed", "a.txt", "m.txt", "z.txt"]);
+        view.descending = true;
+        assert_eq!(names(&l.arranged(&view)), ["work", "Apps", ".local", ".config", "z.txt", "m.txt", "a.txt", ".Zed", ".bashrc"]);
+        view.descending = false;
+        view.folders_first = false;
+        assert_eq!(names(&l.arranged(&view)), [".bashrc", ".config", ".local", ".Zed", "a.txt", "Apps", "m.txt", "work", "z.txt"]);
+        // By anything else a dot counts for nothing.
+        view.folders_first = true;
+        view.by = By::Size;
+        assert_eq!(names(&l.arranged(&view))[4..], ["a.txt", ".bashrc", "m.txt", "z.txt", ".Zed"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

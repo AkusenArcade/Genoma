@@ -6,6 +6,15 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Changed
+
+- `g.directory` sorted by name puts the hidden entries together, before
+  the others (after them when descending), folders and files each among
+  their own: `.config` was among the Cs. By size, date or type nothing
+  changes.
+
 ## 0.1.48 — 2026-12-22
 
 ### Added

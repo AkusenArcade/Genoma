@@ -739,7 +739,7 @@ export type G = {
     -- window at a time (g.list's count and item). Each option is a value
     -- or a function, followed: path moves it to another folder, the others
     -- show the same one differently. Names sort as people do (no case, no
-    -- accents, "2" before "10").
+    -- accents, "2" before "10"), the hidden ones together before the others.
     directory: (t: {
         path: string | () -> string,
         hidden: (boolean | () -> boolean)?,
