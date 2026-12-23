@@ -17,6 +17,9 @@ changes what a shell sees.
 - A `g.player`'s `tags`: the title, artist, album, album artist, genre,
   track, disc and year its file says, and its cover as a file's path. A
   player of music shows what it plays.
+- `g.tags { files, on_file, on_done }`: the same words of many files, and
+  their length, read on threads without playing them: a folder's songs, to
+  be put in their album's order.
 
 ### Fixed
 

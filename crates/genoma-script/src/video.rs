@@ -195,13 +195,13 @@ struct Tags {
 }
 
 impl Tags {
-    fn of(list: &gst::TagListRef) -> Tags {
+    fn of(list: &gst::TagListRef, with_cover: bool) -> Tags {
         fn text<'a, T: gst::tags::Tag<'a, TagType = &'a str>>(list: &'a gst::TagListRef) -> Option<String> {
             list.get::<T>().map(|v| v.get().trim().to_owned()).filter(|v| !v.is_empty())
         }
         // The front cover, where it says which of several is.
         let mut cover = None;
-        for sample in list.iter_tag::<gst::tags::Image>() {
+        for sample in list.iter_tag::<gst::tags::Image>().take(if with_cover { usize::MAX } else { 0 }) {
             let sample = sample.get();
             let front = sample.info().and_then(|i| i.value("image-type").ok()?.serialize().ok()).is_some_and(|t| t.contains("front-cover"));
             if cover.is_none() || front {
@@ -246,6 +246,101 @@ impl Tags {
             cover: later.cover.or(self.cover),
         }
     }
+}
+
+/// What a file says of itself, and its length in seconds: opened as far as
+/// its first sound, nothing heard. For a thread of its own.
+fn tags_of(path: &str) -> Result<(Tags, Option<f64>), String> {
+    let make = |name: &str| gst::ElementFactory::make(name).build().map_err(|e| e.to_string());
+    let playbin = make("playbin")?;
+    playbin.set_property("uri", uri_of(path)?);
+    playbin.set_property_from_str("flags", "audio");
+    playbin.set_property("audio-sink", make("fakesink")?);
+    playbin.set_property("video-sink", make("fakesink")?);
+    let bus = playbin.bus().ok_or("no bus")?;
+    let mut tags = Tags::default();
+    let mut outcome = playbin.set_state(gst::State::Paused).map(|_| ()).map_err(|e| e.to_string());
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while outcome.is_ok() {
+        use gst::MessageView as M;
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(left.as_millis() as u64)) else {
+            outcome = Err("it took over 5 seconds".into());
+            break;
+        };
+        match message.view() {
+            M::Tag(t) => tags = tags.with(Tags::of(&t.tags(), false)),
+            M::Error(e) => outcome = Err(e.error().to_string()),
+            M::AsyncDone(_) | M::Eos(_) => break,
+            _ => {}
+        }
+    }
+    let length = playbin.query_duration::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9);
+    let _ = playbin.set_state(gst::State::Null);
+    outcome.map(|()| (tags, length))
+}
+
+/// `g.tags { files = { path, … }, on_file = function(path, tags) end,
+/// on_done = function() end }`: read on a few threads, each told as it is
+/// read, in no order; `tags` nil for a file that cannot be.
+pub fn tags(inbox: &Rc<crate::dbus::Dbus>, lua: &Lua, t: Table) -> mlua::Result<()> {
+    use crate::dbus::{Delivery, Dyn};
+    gst::init().map_err(|e| err(format!("g.tags: {e}")))?;
+    let files: Vec<String> = t.get("files")?;
+    let on_file: Option<Function> = t.get("on_file")?;
+    let on_done: Option<Function> = t.get("on_done")?;
+    // One callback for both, so the end comes after every file: told by
+    // no path.
+    let told = lua.create_function(move |_, (path, tags): (Option<String>, mlua::Value)| {
+        match (path, &on_file, &on_done) {
+            (Some(path), Some(f), _) => f.call::<()>((path, tags)),
+            (None, _, Some(f)) => f.call::<()>(()),
+            _ => Ok(()),
+        }
+    })?;
+    let (id, out) = inbox.listen(told);
+    std::thread::Builder::new()
+        .name("genoma-tags".into())
+        .spawn(move || {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for _ in 0..files.len().min(4) {
+                    let (next, files, out) = (&next, &files, out.clone());
+                    s.spawn(move || {
+                        while let Some(path) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                            let said = match tags_of(path) {
+                                Ok((tags, length)) => {
+                                    let mut map = Vec::new();
+                                    let mut say = |k: &str, v: Option<Dyn>| {
+                                        if let Some(v) = v {
+                                            map.push((Dyn::Str(k.into()), v));
+                                        }
+                                    };
+                                    say("title", tags.title.map(Dyn::Str));
+                                    say("artist", tags.artist.map(Dyn::Str));
+                                    say("album", tags.album.map(Dyn::Str));
+                                    say("album_artist", tags.album_artist.map(Dyn::Str));
+                                    say("genre", tags.genre.map(Dyn::Str));
+                                    say("track", tags.track.map(|n| Dyn::Int(n.into())));
+                                    say("disc", tags.disc.map(|n| Dyn::Int(n.into())));
+                                    say("year", tags.year.map(|n| Dyn::Int(n.into())));
+                                    say("duration", length.map(Dyn::Num));
+                                    Dyn::Map(map)
+                                }
+                                Err(why) => {
+                                    log::debug!("g.tags {path}: {why}");
+                                    Dyn::Nil
+                                }
+                            };
+                            let _ = out.send(Delivery { id, result: Ok(vec![Dyn::Str(path.clone()), said]), last: false });
+                        }
+                    });
+                }
+            });
+            let _ = out.send(Delivery { id, result: Ok(vec![Dyn::Nil]), last: true });
+        })
+        .map_err(|e| err(format!("g.tags: no thread: {e}")))?;
+    Ok(())
 }
 
 /// A cover's bytes as a file of the session's (`$XDG_RUNTIME_DIR/genoma/
@@ -555,7 +650,7 @@ impl Player {
             match message.view() {
                 M::Eos(_) => shared.post(|i| i.ended = true),
                 M::Tag(t) => {
-                    let tags = Tags::of(&t.tags());
+                    let tags = Tags::of(&t.tags(), true);
                     if tags != Tags::default() {
                         shared.post(|i| i.tags.push(tags));
                     }
@@ -1183,8 +1278,7 @@ impl UserData for PlayerRef {
             this.0.set_rate(r);
             Ok(())
         });
-        // Tracks as their tags name them, { index, language, title, codec },
-        // from 1; the one heard (0 before any is known).
+        // What the file says of itself.
         fields.add_field_method_get("tags", |lua, this| {
             let tags = this.0.tags.get();
             let t = lua.create_table()?;
@@ -1199,6 +1293,8 @@ impl UserData for PlayerRef {
             t.set("cover", tags.cover)?;
             Ok(t)
         });
+        // Tracks as their tags name them, { index, language, title, codec },
+        // from 1; the one heard (0 before any is known).
         fields.add_field_method_get("audio_tracks", |lua, this| tracks_table(lua, &this.0.audio_tracks.get()));
         fields.add_field_method_get("audio_track", |_, this| Ok(this.0.audio_track.get() + 1));
         fields.add_field_function_set("audio_track", |_, ud: mlua::AnyUserData, i: i32| {
@@ -1536,7 +1632,7 @@ mod tests {
         }
         let mut second = gst::TagList::new();
         second.get_mut().unwrap().add::<gst::tags::Artist>(&"Mycelia", gst::TagMergeMode::Append);
-        let all = Tags::of(&first).with(Tags::of(&second));
+        let all = Tags::of(&first, false).with(Tags::of(&second, false));
         assert_eq!(all, Tags { title: Some("Spores".into()), artist: Some("Mycelia".into()), track: Some(3), ..Tags::default() });
     }
 

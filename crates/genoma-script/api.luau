@@ -1026,6 +1026,14 @@ export type G = {
     -- (16). nil for a picture that cannot be read. Read once per picture: a
     -- wallpaper's colours, to cycle them or to theme with them.
     palette: (t: { [string]: any }) -> (),
+    -- g.tags { files, on_file(path, tags), on_done() }: what sound files say
+    -- of themselves, read on a few threads without playing them: a folder's
+    -- songs, to be put in their album's order. Each is told as it is read,
+    -- in no order: { title, artist, album, album_artist, genre, track, disc,
+    -- year, duration (seconds) }, each nil when the file does not say; no
+    -- tags at all (nil) for a file that cannot be read. The cover comes from
+    -- a g.player's own `tags`.
+    tags: (t: { files: { string }, on_file: ((path: string, tags: { [string]: any }?) -> ())?, on_done: (() -> ())? }) -> (),
     -- g.render { path, width, height, node, on_done(error) }: nodes drawn
     -- once into a PNG of that many pixels, a logical unit each, with no
     -- surface: an editor's work saved as it is seen. The node, or a function
