@@ -480,7 +480,7 @@ g.player { src, playing = true, loop, muted, volume, rate, subtitles, background
 ### `g.player`
 
 ```luau
-player: (t: { src: string?, playing: boolean?, loop: boolean?, muted: boolean?, volume: number?, rate: number?, subtitles: string?, background: boolean?, on_ended: (() -> ())?, on_error: ((why: string) -> ())? }) -> Player
+player: (t: { src: string?, playing: boolean?, loop: boolean?, muted: boolean?, volume: number?, rate: number?, subtitles: string?, background: boolean?, on_ended: (() -> ())?, on_next: ((src: string) -> ())?, on_error: ((why: string) -> ())? }) -> Player
 ```
 
 ### `g.file`
@@ -3296,6 +3296,7 @@ A video played (g.player), shown by g.video nodes.
 | `step` | `(self: Player, n: number?) -> ()` | n frames on (1 by default), or back when negative: paused there. |
 | `still` | `(self: Player, path: string, done: ((why: string?) -> ())?) -> ()` | The frame shown, written to `path` as a PNG (decoded again on a thread); done(why) after, why nil when it was written. |
 | `open` | `(self: Player, src: string, options: { subtitles: string? }?) -> ()` | p:open(src, { subtitles = path }): another video in the same player. |
+| `queue` | `(self: Player, src: string?) -> ()` | p:queue(src): what plays after this one with no silence between, an album's next song; nil for nothing. Taken a little before the end (then it can no longer be changed), and told by on_next(src) when it is heard: tags, position and duration are its own from there. on_ended comes only when nothing was queued. Not with `loop`. |
 | `close` | `(self: Player) -> ()` | p:close(): stopped and its frames let go; open plays again. |
 
 ### Process

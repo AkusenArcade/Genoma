@@ -129,6 +129,12 @@ export type Player = {
     still: (self: Player, path: string, done: ((why: string?) -> ())?) -> (),
     -- p:open(src, { subtitles = path }): another video in the same player.
     open: (self: Player, src: string, options: { subtitles: string? }?) -> (),
+    -- p:queue(src): what plays after this one with no silence between, an
+    -- album's next song; nil for nothing. Taken a little before the end
+    -- (then it can no longer be changed), and told by on_next(src) when it
+    -- is heard: tags, position and duration are its own from there.
+    -- on_ended comes only when nothing was queued. Not with `loop`.
+    queue: (self: Player, src: string?) -> (),
     -- p:close(): stopped and its frames let go; open plays again.
     close: (self: Player) -> (),
 }
@@ -735,6 +741,7 @@ export type G = {
         subtitles: string?,
         background: boolean?,
         on_ended: (() -> ())?,
+        on_next: ((src: string) -> ())?,
         on_error: ((why: string) -> ())?,
     }) -> Player,
     -- g.file { path, watch = true }: read now and whenever it changes.

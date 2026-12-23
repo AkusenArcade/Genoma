@@ -80,10 +80,24 @@ struct Inbox {
     subtitle: Option<(String, Option<f64>)>,
     /// What the file says of itself, in the parts it comes in.
     tags: Vec<Tags>,
+    /// The one queued plays now (its src).
+    next: Option<String>,
+}
+
+/// What plays after this one, with no silence between.
+#[derive(Default)]
+struct Line {
+    /// Asked for, as src and URI: taken when this one is nearly read.
+    next: Option<(String, String)>,
+    /// Given to playbin, not heard yet.
+    coming: Option<String>,
+    /// The streams heard now: another group is the next one's.
+    group: Option<gst::GroupId>,
 }
 
 struct Shared {
     inbox: Mutex<Inbox>,
+    line: Mutex<Line>,
     wake: OwnedFd,
 }
 
@@ -145,6 +159,10 @@ struct Player {
     held: RefCell<VecDeque<gst::Sample>>,
     /// Plays on with no node showing it (its sound wanted alone).
     background: bool,
+    /// Opened again to go on from here, once it is ready.
+    resume: Cell<Option<f64>>,
+    /// And what to queue then.
+    after: RefCell<Option<String>>,
     /// Held still because no node shows it: decoding resumes, where it
     /// stopped, when one does. Its `state` stays what was asked.
     idle: Cell<bool>,
@@ -168,6 +186,7 @@ struct Player {
     /// Kept while it plays: `position` followed.
     ticking: RefCell<Option<calloop::RegistrationToken>>,
     on_ended: Option<Function>,
+    on_next: Option<Function>,
     on_error: Option<Function>,
     state: Signal<State>,
     frame: Signal<Option<String>>,
@@ -642,6 +661,19 @@ impl Player {
         playbin.set_property("mute", self.muted.get_untracked().unwrap_or(false));
         playbin.set_property("volume", self.volume.get_untracked().unwrap_or(1.0).clamp(0.0, 10.0));
 
+        // Nearly read: the one queued goes on in the same sinks. Called on
+        // a thread of GStreamer's.
+        let shared = self.shared.clone();
+        playbin.connect("about-to-finish", false, move |values| {
+            let playbin = values.first()?.get::<gst::Element>().ok()?;
+            let mut line = shared.line.lock().ok()?;
+            let (src, uri) = line.next.take()?;
+            line.coming = Some(src);
+            drop(line);
+            playbin.set_property("uri", &uri);
+            None
+        });
+
         let bus = playbin.bus().ok_or("no bus")?;
         let shared = self.shared.clone();
         let own = playbin.downgrade();
@@ -649,6 +681,23 @@ impl Player {
             use gst::MessageView as M;
             match message.view() {
                 M::Eos(_) => shared.post(|i| i.ended = true),
+                M::StreamStart(s) => {
+                    let group = s.group_id();
+                    let started = shared.line.lock().ok().and_then(|mut l| {
+                        let other = l.group.is_some() && l.group != group;
+                        l.group = group;
+                        if other { l.coming.take() } else { None }
+                    });
+                    if let Some(src) = started {
+                        shared.post(|i| {
+                            // What was still to be told was of the one before.
+                            i.tags.clear();
+                            i.ended = false;
+                            i.changed = true;
+                            i.next = Some(src);
+                        });
+                    }
+                }
                 M::Tag(t) => {
                     let tags = Tags::of(&t.tags(), true);
                     if tags != Tags::default() {
@@ -684,7 +733,7 @@ impl Player {
         self.text_tracks.set(Vec::new());
         self.text_track.set(-1);
         self.clear_subtitle();
-        let target = if self.wanted.get() { gst::State::Playing } else { gst::State::Paused };
+        let target = if self.wanted.get() && self.resume.get().is_none() { gst::State::Playing } else { gst::State::Paused };
         playbin.set_state(target).map_err(|_| format!("{src}: could not be played"))?;
         *self.pipeline.borrow_mut() = Some(playbin);
         Ok(())
@@ -752,9 +801,14 @@ impl Player {
         if let Ok(mut inbox) = self.shared.inbox.lock() {
             *inbox = Inbox::default();
         }
+        if let Ok(mut line) = self.shared.line.lock() {
+            *line = Line::default();
+        }
     }
 
     fn close(&self) {
+        self.resume.set(None);
+        self.after.take();
         self.close_pipeline();
         if let Some(p) = self.host.pictures() {
             p.drop_buffer(self.buffer);
@@ -770,12 +824,30 @@ impl Player {
     /// What GStreamer's threads left: the newest frame shown, the end and
     /// errors told.
     fn take_inbox(self: &Rc<Self>) {
-        let inbox = match self.shared.inbox.lock() {
+        let mut inbox = match self.shared.inbox.lock() {
             Ok(mut i) => std::mem::take(&mut *i),
             Err(_) => return,
         };
         if let Some((line, lasts)) = inbox.subtitle {
             self.show_subtitle(line, lasts);
+        }
+        // A file that fails while it is made ready is the next one's fault,
+        // not of the one heard: this one goes on from here to its end, with
+        // nothing after it (on_ended).
+        if !inbox.errors.is_empty() && inbox.next.is_none() && self.shared.line.lock().is_ok_and(|l| l.coming.is_some()) {
+            log::warn!("g.player: the one queued cannot be played: {}", inbox.errors[0]);
+            self.take_back(self.position.get_untracked().unwrap_or(0.0));
+            return;
+        }
+        if let Some(src) = inbox.next.take() {
+            self.src.replace(src.clone());
+            self.failed.set(false);
+            self.tags.set(Tags::default());
+            self.duration.set(None);
+            self.position.set(0.0);
+            if let Some(f) = &self.on_next {
+                call(f, "g.player on_next", src, self.stop.owner);
+            }
         }
         if !inbox.tags.is_empty() {
             let known = self.tags.get_untracked().unwrap_or_default();
@@ -801,7 +873,7 @@ impl Player {
         }
         // The GPU's way failing before its first frame (formats that do not
         // meet, a driver's refusal): copied instead, nothing told.
-        if !inbox.errors.is_empty() && !self.copying.get() && self.key.get().is_none() {
+        if !inbox.errors.is_empty() && !self.failed.get() && !self.copying.get() && self.key.get().is_none() {
             log::warn!("g.player: the GPU's way failed ({}): copying instead", inbox.errors[0]);
             self.copy_instead();
             return;
@@ -995,6 +1067,23 @@ impl Player {
         if pending != gst::State::VoidPending {
             return;
         }
+        if self.resume.get().is_some() {
+            if now == gst::State::Paused
+                && let Some(at) = self.resume.take()
+            {
+                self.seek(at, true);
+                if let Some(src) = self.after.take()
+                    && let Ok(uri) = uri_of(&src)
+                    && let Ok(mut line) = self.shared.line.lock()
+                {
+                    line.next = Some((src, uri));
+                }
+                if self.wanted.get() {
+                    let _ = p.set_state(gst::State::Playing);
+                }
+            }
+            return;
+        }
         let was = self.state.get_untracked().unwrap_or(State::Loading);
         if was == State::Error || was == State::Ended {
             return;
@@ -1049,6 +1138,11 @@ impl Player {
 
     fn set_playing(self: &Rc<Self>, on: bool) {
         self.wanted.set(on);
+        if self.resume.get().is_some() {
+            // Being opened again: it plays, or not, once it is there.
+            self.state.set(if on { State::Playing } else { State::Paused });
+            return;
+        }
         let Some(p) = self.pipeline.borrow().clone() else { return };
         if self.idle.get() {
             // Resting unseen: it plays when shown, or stays paused.
@@ -1114,10 +1208,42 @@ impl Player {
         )
     }
 
-    fn seek(&self, at: f64, exact: bool) {
-        let Some(p) = self.pipeline.borrow().clone() else { return };
+    /// The one heard, opened again at `at`: playbin, once given the next
+    /// file, seeks in that one. Silent until it is there.
+    fn take_back(self: &Rc<Self>, at: f64) {
+        let src = self.src.borrow().clone();
+        let (tags, duration, state) = (self.tags.get_untracked(), self.duration.get_untracked().flatten(), self.state.get_untracked());
+        self.resume.set(Some(at));
+        if let Err(why) = self.open(&src) {
+            self.resume.set(None);
+            self.state.set(State::Error);
+            self.error.set(why);
+            return;
+        }
+        // Nothing changed for who looks on.
+        self.tags.set(tags.unwrap_or_default());
+        self.duration.set(duration);
+        self.position.set(at);
+        self.state.set(state.unwrap_or(State::Loading));
+    }
+
+    fn seek(self: &Rc<Self>, at: f64, exact: bool) {
         let at = at.max(0.0);
         let at = self.duration.get_untracked().flatten().map_or(at, |d| at.min(d));
+        if self.resume.get().is_some() {
+            self.resume.set(Some(at));
+            self.position.set(at);
+            return;
+        }
+        let coming = self.shared.line.lock().ok().and_then(|mut l| l.coming.take());
+        if let Some(src) = coming {
+            // It is still what comes after, once this one is back: before,
+            // a short file would ask for it again at once.
+            *self.after.borrow_mut() = Some(src);
+            self.take_back(at);
+            return;
+        }
+        let Some(p) = self.pipeline.borrow().clone() else { return };
         let flags = gst::SeekFlags::FLUSH | if exact { gst::SeekFlags::ACCURATE } else { gst::SeekFlags::KEY_UNIT };
         let rate = self.rate.get_untracked().unwrap_or(1.0);
         let to = gst::ClockTime::from_nseconds((at * 1e9) as u64);
@@ -1144,7 +1270,7 @@ impl Player {
         f
     }
 
-    fn set_rate(&self, rate: f64) {
+    fn set_rate(self: &Rc<Self>, rate: f64) {
         let rate = if rate.is_finite() { rate.clamp(0.25, 4.0) } else { 1.0 };
         if self.rate.get_untracked() == Some(rate) {
             return;
@@ -1356,7 +1482,21 @@ impl UserData for PlayerRef {
         methods.add_method("open", |_, this, (src, with): (String, Option<Table>)| {
             let subtitles = with.map(|t| t.get::<Option<String>>("subtitles")).transpose()?.flatten().filter(|s| !s.is_empty());
             *this.0.subtitles.borrow_mut() = subtitles;
+            this.0.resume.set(None);
+            this.0.after.take();
             this.0.open(&src).map_err(err)
+        });
+        // player:queue(src): what plays after this one, nil for nothing.
+        methods.add_method("queue", |_, this, src: Option<String>| {
+            let next = src.map(|s| uri_of(&s).map(|uri| (s, uri))).transpose().map_err(err)?;
+            if this.0.resume.get().is_some() {
+                *this.0.after.borrow_mut() = next.map(|(src, _)| src);
+                return Ok(());
+            }
+            if let Ok(mut line) = this.0.shared.line.lock() {
+                line.next = next;
+            }
+            Ok(())
         });
         methods.add_method("close", |_, this, ()| {
             this.0.close();
@@ -1381,9 +1521,11 @@ pub fn player(host: &HostRef, t: Table) -> mlua::Result<PlayerRef> {
     let player = Rc::new(Player {
         host: host.clone(),
         pipeline: RefCell::new(None),
-        shared: Arc::new(Shared { inbox: Mutex::default(), wake }),
+        shared: Arc::new(Shared { inbox: Mutex::default(), line: Mutex::default(), wake }),
         stop: stop.clone(),
         buffer: next_id(),
+        resume: Cell::new(None),
+        after: RefCell::new(None),
         key: Cell::new(None),
         wanted: Cell::new(t.get::<Option<bool>>("playing")?.unwrap_or(true)),
         looping: Cell::new(t.get::<Option<bool>>("loop")?.unwrap_or(false)),
@@ -1409,6 +1551,7 @@ pub fn player(host: &HostRef, t: Table) -> mlua::Result<PlayerRef> {
         subtitle_clear: RefCell::new(None),
         ticking: RefCell::new(None),
         on_ended: t.get("on_ended")?,
+        on_next: t.get("on_next")?,
         on_error: t.get("on_error")?,
         state: Signal::new(State::Loading),
         frame: Signal::new(None),
