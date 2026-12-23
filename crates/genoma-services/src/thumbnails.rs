@@ -679,7 +679,12 @@ mod tests {
         let mut t = Thumbnailer::new(dir.join("cache"), commands);
         let file = dir.join("it's 100%.png");
         picture(&file, 300, 300);
-        for sandbox in [t.sandbox.clone(), None] {
+        // bwrap installed where namespaces are refused (GitHub's containers)
+        // makes no sandbox: only the plain run is tried there.
+        let sandboxed = t.sandbox.clone().filter(|bwrap| {
+            std::process::Command::new(bwrap).args(["--unshare-all", "--ro-bind", "/", "/", "true"]).status().is_ok_and(|s| s.success())
+        });
+        for sandbox in [sandboxed, None] {
             t.sandbox = sandbox;
             let _ = fs::remove_dir_all(dir.join("cache"));
             let Outcome::Ready { file: thumb, .. } = t.of(&file, Size::Normal, Some("a/b")) else { panic!("not made, sandbox {:?}", t.sandbox) };
