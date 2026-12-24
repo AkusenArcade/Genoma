@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Fixed
+
+- Where the pointer is on a node (`on_press`, `on_move`, `on_click` and the
+  others) is told from the node's own corner also when it is scrolled partly
+  out of its scroller: it was told from the edge of the part in sight.
+
 ## 0.1.53 — 2026-12-24
 
 ### Added

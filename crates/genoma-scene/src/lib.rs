@@ -1315,9 +1315,10 @@ impl Scene {
     }
 
     /// A point in the surface, logical units, from `node`'s top-left corner
-    /// as last drawn.
+    /// as last laid out, also when a scroller has carried that corner out of
+    /// sight.
     pub fn local(&self, node: NodeId, x: f32, y: f32) -> (f32, f32) {
-        self.tree.get_node_context(node).map_or((0.0, 0.0), |n| (x - n.bounds[0], y - n.bounds[1]))
+        self.tree.get_node_context(node).map_or((0.0, 0.0), |n| (x - n.extent[0], y - n.extent[1]))
     }
 
     /// The rectangles that take the pointer, logical units: the input region.
@@ -6185,6 +6186,8 @@ mod tests {
         scene.set(well, Prop::ScrollX, Value::Number(30.0), None).unwrap();
         laid_out(&mut scene, 400.0, 300.0);
         assert_eq!(rel_to(&scene, well, kids[1]), [0.0, 10.0, 100.0, 40.0], "up by 30, and not across: no x axis");
+        let [wx, wy, ..] = scene.extent(well).unwrap();
+        assert_eq!(scene.local(kids[0], wx + 5.0, wy + 4.0), (5.0, 34.0), "from its own corner, 30 above the well");
 
         scene.set(well, Prop::ScrollY, Value::Number(500.0), None).unwrap();
         laid_out(&mut scene, 400.0, 300.0);
