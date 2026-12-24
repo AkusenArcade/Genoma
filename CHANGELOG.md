@@ -13,6 +13,12 @@ changes what a shell sees.
 - Where the pointer is on a node (`on_press`, `on_move`, `on_click` and the
   others) is told from the node's own corner also when it is scrolled partly
   out of its scroller: it was told from the edge of the part in sight.
+- A reload that fails leaves nothing of the tree it was building; and a
+  surface whose tree fails when its area changes keeps its last one working,
+  where it stayed drawn but no longer answered.
+- An internal error caught by an interface's `pcall` no longer stops every
+  binding after it.
+- Lists of many hundreds of rows in sight take less time to put in order.
 
 ## 0.1.53 — 2026-12-24
 

@@ -209,6 +209,9 @@ pub struct DrawList {
     /// What the current layer holds that is drawn over its rects: the kind's
     /// rank and its bounds, physical pixels.
     over: Vec<(u8, [f32; 4])>,
+    /// What those of each rank span together: an item clear of it all, as a
+    /// list's next row is, is not held against each of them.
+    span: [Option<[f32; 4]>; 6],
     /// Where each item can leave paint, physical pixels, x0, y0, x1, y1, by
     /// kind as `order`'s ranks: what a frame that redraws only what changed
     /// has to clear and draw again (see [`DrawList::damage`]).
@@ -775,6 +778,7 @@ impl DrawList {
             self.breaks.push(mark);
         }
         self.over.clear();
+        self.span = [None; 6];
     }
 
     /// Where an item of kind `rank` (rects 0, paths 1, images 2, shaders 3,
@@ -782,10 +786,13 @@ impl DrawList {
     /// already holds something of a later kind under it.
     fn order(&mut self, rank: u8, bounds: [f32; 4]) {
         let under = |b: &[f32; 4]| b[0] < bounds[2] && bounds[0] < b[2] && b[1] < bounds[3] && bounds[1] < b[3];
-        if self.over.iter().any(|(r, b)| *r > rank && under(b)) {
+        let near = self.span[rank as usize + 1..].iter().flatten().any(under);
+        if near && self.over.iter().any(|(r, b)| *r > rank && under(b)) {
             self.split();
         }
         if rank > 0 {
+            let s = &mut self.span[rank as usize];
+            *s = Some(s.map_or(bounds, |s| [s[0].min(bounds[0]), s[1].min(bounds[1]), s[2].max(bounds[2]), s[3].max(bounds[3])]));
             self.over.push((rank, bounds));
         }
     }
@@ -1407,6 +1414,7 @@ impl DrawList {
         }
         self.paint.iter_mut().flatten().for_each(quad);
         self.over.iter_mut().for_each(|(_, b)| quad(b));
+        self.span.iter_mut().flatten().for_each(quad);
         for g in &mut self.groups {
             let corner = [g.bounds[0], g.bounds[1]];
             g.bounds = [(g.bounds[0] * s).floor(), (g.bounds[1] * s).floor(), (g.bounds[2] * s).ceil(), (g.bounds[3] * s).ceil()];
@@ -1465,6 +1473,7 @@ impl DrawList {
             mine.extend(theirs);
         }
         self.over = other.over;
+        self.span = other.span;
     }
 
     /// The list with `depth` taken off every item that carries exactly it:
@@ -2042,6 +2051,40 @@ pub(crate) fn raw_handles(
 
 #[cfg(test)]
 mod tests {
+    /// Layers end where they would if every item were held against each one
+    /// before it, in lists that are scaled and joined too.
+    #[test]
+    fn what_is_skipped_changes_no_layer() {
+        let mut seed = 7u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n
+        };
+        let mut splits = 0;
+        for _ in 0..200 {
+            let (mut quick, mut whole) = (super::DrawList::default(), super::DrawList::default());
+            for step in 0..60 {
+                if step == 20 {
+                    quick = quick.scaled(1.5);
+                    whole = whole.scaled(1.5);
+                } else if step == 40 {
+                    let (mut a, mut b) = (super::DrawList::default(), super::DrawList::default());
+                    a.append(quick);
+                    b.append(whole);
+                    (quick, whole) = (a, b);
+                }
+                let (rank, x, y) = (next(6) as u8, next(300) as f32, next(300) as f32);
+                let b = [x, y, x + 1.0 + next(40) as f32, y + 1.0 + next(40) as f32];
+                whole.span = [Some([f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY]); 6];
+                quick.order(rank, b);
+                whole.order(rank, b);
+                assert_eq!(quick.over, whole.over);
+                splits += usize::from(quick.over.len() < 2);
+            }
+        }
+        assert!(splits > 200, "layers did end");
+    }
+
     /// A turned picture drawn into a texture whose corner is at (dx, dy)
     /// lands where it did on the surface, less (dx, dy): a turn and a
     /// perspective both (a rotated mask was drawn nowhere).
