@@ -279,6 +279,7 @@ Every node also takes `role`, `name` (for assistive technology), `id` (what a po
 - `on_fling`: `(vx: number, vy: number) -> boolean?`
 - `on_outside`: `() -> ()`
 - `on_key`: `(name: string, text: string?, mods: { ctrl: boolean, shift: boolean, alt: boolean, logo: boolean, code: number }) -> ()`
+- `on_key_up`: `(name: string) -> ()`
 - `on_ready`: `() -> ()`
 - `on_size`: `(width: number, height: number) -> ()`
 - `on_focus`: `(focused: boolean) -> ()`

@@ -103,6 +103,9 @@ pub enum Input {
     /// A key, by its xkb name ("Escape", "Up", "Return", "a"), with the text
     /// it types and the modifiers held.
     Key(Key),
+    /// A key let go, by the name it was pressed with: told to the node its
+    /// press went to, also when the keyboard leaves with the key held.
+    KeyUp(String),
     Hover(bool),
     /// The button, and where on the node, logical units from its top-left
     /// corner: a progress line seeks to where it was pressed. True for a
@@ -198,6 +201,7 @@ impl Input {
         match self {
             Input::Outside => "on_outside",
             Input::Key(_) => "on_key",
+            Input::KeyUp(_) => "on_key_up",
             Input::Hover(_) => "on_hover",
             Input::Press(..) => "on_press",
             Input::Release(..) => "on_release",
@@ -226,7 +230,7 @@ impl Input {
 
 const HANDLERS: &[&str] = &[
     "on_hover", "on_press", "on_release", "on_click", "on_drag", "on_move", "on_ready", "on_size", "on_focus", "on_focus_within", "on_wheel",
-    "on_fling", "on_outside", "on_key", "on_change", "on_submit", "on_drop", "on_drop_hover", "on_drag_start", "on_drag_end",
+    "on_fling", "on_outside", "on_key", "on_key_up", "on_change", "on_submit", "on_drop", "on_drop_hover", "on_drag_start", "on_drag_end",
     "on_long_press", "on_swipe", "on_pinch", "on_hold",
 ];
 
@@ -2965,7 +2969,7 @@ impl Script {
                         other => other.map(|_| ()),
                     },
                     Input::Size(w, h) => f.call::<()>((*w, *h)),
-                    Input::Change(text) | Input::Submit(text) => f.call::<()>(text.as_str()),
+                    Input::KeyUp(text) | Input::Change(text) | Input::Submit(text) => f.call::<()>(text.as_str()),
                     Input::Focus(on) => f.call::<()>(*on),
                     Input::DropHover(on, own) => f.call::<()>((*on, *own)),
                     Input::Drop(d) => (|| {
@@ -4923,7 +4927,7 @@ fn mount(
             }
             if name == "on_size" {
                 scene.borrow_mut().watch_size(node);
-            } else if !matches!(name, "on_outside" | "on_key" | "on_ready" | "on_focus" | "on_focus_within") {
+            } else if !matches!(name, "on_outside" | "on_key" | "on_key_up" | "on_ready" | "on_focus" | "on_focus_within") {
                 scene.borrow_mut().set_interactive(node, true);
             }
             continue;

@@ -530,6 +530,9 @@ fn node_fields() -> String {
          \x20   on_outside: (() -> ())?,\n\
          \x20   -- A key: its name (\"Escape\", \"a\"), the text it types, the modifiers.\n\
          \x20   on_key: ((name: string, text: string?, mods: { ctrl: boolean, shift: boolean, alt: boolean, logo: boolean, code: number }) -> ())?,\n\
+         \x20   -- It was let go, by the name it was pressed with; also when the\n\
+         \x20   -- keyboard leaves with it held. A held key repeats on_key, not this.\n\
+         \x20   on_key_up: ((name: string) -> ())?,\n\
          \x20   -- An image drawn for the first time.\n\
          \x20   on_ready: (() -> ())?,\n\
          \x20   on_size: ((width: number, height: number) -> ())?,\n\

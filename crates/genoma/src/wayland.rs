@@ -245,6 +245,8 @@ struct Surface {
     /// then on: one more at every resize.
     frame_asked: u64,
     frames: u64,
+    /// The frame the pointer's shape was last looked up for.
+    pointed: u64,
     /// Frames and build time since the last minute's account (debug log).
     tally: (u64, Duration, Instant),
     /// The last frame's time on the main thread, for the overlay.
@@ -383,6 +385,7 @@ impl Surface {
             frame_pending: false,
             frame_asked: 0,
             frames: 0,
+            pointed: 0,
             tally: (0, Duration::ZERO, Instant::now()),
             built_ms: 0.0,
             last_frame: None,
@@ -499,6 +502,9 @@ pub struct App {
     keyboard_seat: Option<wl_seat::WlSeat>,
     /// The modifiers held now, for the keys a field reads them with.
     modifiers: Modifiers,
+    /// The keys held that the interface was told of: the key's code, the
+    /// surface and node told, and the name, for the release to follow.
+    keys_held: Vec<(u32, SurfaceId, NodeId, String)>,
     /// Where pointer and keyboard input goes: the script's dispatcher, by
     /// the index of the surface's tree.
     input: Option<Box<dyn FnMut(usize, NodeId, Input) -> bool>>,
@@ -650,6 +656,7 @@ impl App {
             keyboard: None,
             keyboard_seat: None,
             modifiers: Modifiers::default(),
+            keys_held: Vec::new(),
             input: None,
             pans: None,
             focus: None,
@@ -2548,6 +2555,12 @@ impl App {
                 self.draw(i);
             }
         }
+        for i in 0..self.surfaces.len() {
+            if self.surfaces[i].pointed != self.surfaces[i].frames {
+                self.surfaces[i].pointed = self.surfaces[i].frames;
+                self.refresh_cursor(i);
+            }
+        }
     }
 
     /// What the interface's other surfaces on this one's output take the
@@ -3183,9 +3196,40 @@ impl App {
 
     /// Whether a node took it.
     fn deliver(&mut self, i: usize, node: NodeId, input: Input) -> bool {
+        if let Input::Key(key) = &input
+            && !self.keys_held.iter().any(|k| k.0 == key.code)
+        {
+            self.keys_held.push((key.code, self.surfaces[i].id, node, key.name.clone()));
+        }
         match self.input.as_mut() {
             Some(f) => f(i, node, input),
             None => false,
+        }
+    }
+
+    /// A key let go, or every one held: told where its press went.
+    fn let_keys_go(&mut self, code: Option<u32>) {
+        let (gone, held) = std::mem::take(&mut self.keys_held).into_iter().partition(|k| code.is_none_or(|c| c == k.0));
+        self.keys_held = held;
+        let gone: Vec<(u32, SurfaceId, NodeId, String)> = gone;
+        for (_, surface, node, name) in gone {
+            if let Some(i) = self.surfaces.iter().position(|s| s.id == surface) {
+                self.deliver(i, node, Input::KeyUp(name));
+            }
+        }
+    }
+
+    /// The pointer's shape over surface `i` as it was just drawn: what is
+    /// under a pointer that has not moved may have changed.
+    fn refresh_cursor(&mut self, i: usize) {
+        let wanted = {
+            let scene = self.surfaces[i].scene.borrow();
+            let Some((x, y, _)) = scene.pointer() else { return };
+            scene.hit_test(x, y).map_or(genoma_scene::CURSORS[0], |h| scene.cursor(h))
+        };
+        // None was set yet: the pointer has not entered, a finger did.
+        if self.cursor_shape.is_some() {
+            self.set_cursor(wanted);
         }
     }
 
@@ -4017,6 +4061,7 @@ impl KeyboardHandler for App {
             // Held keys are released wherever the keyboard went (another
             // VT, another window): a Ctrl or Alt still held here would keep
             // every key after the return a command, typing nothing.
+            self.let_keys_go(None);
             self.modifiers = Modifiers::default();
             self.tell_modifiers(Modifiers::default());
         }
@@ -4032,7 +4077,9 @@ impl KeyboardHandler for App {
     // Repeats arrive through the callback the keyboard was taken with.
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
 
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+        self.let_keys_go(Some(event.raw_code + 8));
+    }
 
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: Modifiers, _: RawModifiers, _: u32) {
         self.modifiers = modifiers;
