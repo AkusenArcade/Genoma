@@ -6,6 +6,19 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## 0.1.53 — 2026-12-24
+
+### Added
+
+- `on_key_up(name)`: a key let go, told to the node its press went to, also
+  when the keyboard leaves with the key held. For what lasts while a key is
+  down.
+
+### Fixed
+
+- The pointer's shape follows what is under it when that changes and the
+  pointer does not move.
+
 ## 0.1.52 — 2026-12-24
 
 ### Added
