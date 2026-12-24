@@ -791,10 +791,17 @@ impl DrawList {
             self.split();
         }
         if rank > 0 {
-            let s = &mut self.span[rank as usize];
-            *s = Some(s.map_or(bounds, |s| [s[0].min(bounds[0]), s[1].min(bounds[1]), s[2].max(bounds[2]), s[3].max(bounds[3])]));
-            self.over.push((rank, bounds));
+            let _ = self.hold(rank, bounds);
         }
+    }
+
+    /// The current layer holds an item of kind `rank` there. An error for a
+    /// kind there is not (a list off the wire).
+    fn hold(&mut self, rank: u8, bounds: [f32; 4]) -> Result<(), String> {
+        let s = self.span.get_mut(rank as usize).ok_or("no such kind of item")?;
+        *s = Some(s.map_or(bounds, |s| [s[0].min(bounds[0]), s[1].min(bounds[1]), s[2].max(bounds[2]), s[3].max(bounds[3])]));
+        self.over.push((rank, bounds));
+        Ok(())
     }
 
     /// A distance field for a shape to read: its place in the list, the
@@ -2079,6 +2086,12 @@ mod tests {
                 quick.order(rank, b);
                 whole.order(rank, b);
                 assert_eq!(quick.over, whole.over);
+                if step == 50 {
+                    // Off the wire, it goes on the same.
+                    let (bytes, _) = crate::wire::Encoder::default().encode(&quick);
+                    let fonts = std::sync::Arc::new(std::sync::Mutex::new(cosmic_text::FontSystem::new_with_fonts(std::iter::empty())));
+                    quick = crate::wire::Decoder::new(fonts).decode(&bytes).unwrap();
+                }
                 splits += usize::from(quick.over.len() < 2);
             }
         }

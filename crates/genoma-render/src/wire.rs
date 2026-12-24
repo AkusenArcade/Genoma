@@ -336,6 +336,7 @@ impl Enc<'_> {
         } else {
             self.out.u8(1);
             self.resource(Kind::Pixels, i.key, |w| {
+                w.0.reserve_exact(8 + i.pixels.len());
                 w.u32(i.width);
                 w.u32(i.height);
                 w.0.extend_from_slice(&i.pixels);
@@ -717,7 +718,8 @@ impl Dec<'_, '_> {
         }
         for _ in 0..self.r.len()? {
             let rank = self.r.u8()?;
-            l.over.push((rank, self.r.f4()?));
+            let bounds = self.r.f4()?;
+            l.hold(rank, bounds)?;
         }
         for kind in &mut l.paint {
             *kind = self.r.pods()?;
