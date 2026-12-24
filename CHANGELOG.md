@@ -19,6 +19,8 @@ changes what a shell sees.
 - An internal error caught by an interface's `pcall` no longer stops every
   binding after it.
 - Lists of many hundreds of rows in sight take less time to put in order.
+- Memory: a large block freed goes back to the system. On Stroma Bioma takes
+  about 50 MB less (148 to 99 MB, measured with one 3440×1440 wallpaper).
 
 ## 0.1.53 — 2026-12-24
 

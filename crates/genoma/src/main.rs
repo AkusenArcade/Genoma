@@ -56,7 +56,21 @@ use smithay_client_toolkit::reexports::{
 /// of tens of megabytes each). With two, measured over runs: about 190 MB
 /// at start and 210 after its theme cell, against 230 and 290. Set before
 /// any thread starts, unless MALLOC_ARENA_MAX already says.
-fn bound_malloc_arenas() {
+///
+/// And a large block goes back to the system when it is freed. Left alone,
+/// glibc takes the first one freed as a sign of more to come, and makes the
+/// next, up to 32 MB, in the heap, which keeps them: on Stroma, where the
+/// pictures are written out to be sent, Bioma held 89 MB of heap, most of it
+/// free. Only the trim, higher than glibc's own, spares a call a frame.
+fn bound_malloc() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+        // SAFETY: as below.
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
+        }
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
         // SAFETY: mallopt changes the allocator's settings; nothing else runs
@@ -90,7 +104,7 @@ fn thumbnail(args: Vec<String>) {
 }
 
 fn main() {
-    bound_malloc_arenas();
+    bound_malloc();
     env_logger::Builder::from_env(env_logger::Env::new().filter_or("GENOMA_LOG", "info,zbus=warn,tracing=warn")).init();
     take_name();
     let arg = std::env::args().nth(1);
