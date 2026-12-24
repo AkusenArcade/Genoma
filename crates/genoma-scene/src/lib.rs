@@ -918,6 +918,8 @@ pub struct Scene {
     /// one after each layout (`stretch_pinned`).
     pinned: std::collections::HashSet<NodeId>,
     newly_sized: Vec<(NodeId, f32, f32)>,
+    /// The nodes made since `trying`, while a tree is being built.
+    trying: Option<Vec<NodeId>>,
     /// The node an inspector points at, outlined over everything.
     highlight: Option<NodeId>,
     /// The node the keyboard is on inside a `navigate` node, ringed.
@@ -977,6 +979,7 @@ impl Scene {
             sized: Default::default(),
             pinned: Default::default(),
             newly_sized: Vec::new(),
+            trying: None,
             highlight: None,
             focus_ring: None,
             pointer: None,
@@ -1362,7 +1365,31 @@ impl Scene {
                 Style { flex_shrink: 0.0, ..Style::default() }
             }
         };
-        self.tree.new_leaf_with_context(style, Node::new(kind, role)).expect("node")
+        let node = self.tree.new_leaf_with_context(style, Node::new(kind, role)).expect("node");
+        if let Some(made) = &mut self.trying {
+            made.push(node);
+        }
+        node
+    }
+
+    /// A tree is about to be built, and may fail: `tried` ends it.
+    pub fn trying(&mut self) {
+        self.trying = Some(Vec::new());
+    }
+
+    /// The tree is built, or failed: then every node made for it goes, those
+    /// not yet in it too.
+    pub fn tried(&mut self, built: bool) {
+        for node in self.trying.take().filter(|_| !built).unwrap_or_default() {
+            if self.tree.get_node_context(node).is_some() {
+                self.remove(node);
+            }
+        }
+    }
+
+    /// How many nodes there are, in the tree or not.
+    pub fn node_count(&self) -> usize {
+        self.tree.total_node_count()
     }
 
     pub fn append(&mut self, parent: NodeId, child: NodeId) {

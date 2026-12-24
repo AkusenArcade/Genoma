@@ -2833,16 +2833,20 @@ impl Script {
             return Ok(());
         }
         let Some(content) = self.contents.get(*spec).cloned() else { return Err("a surface with no description".into()) };
-        if let Some(old) = self.target_scopes.get_mut(index).and_then(Option::take) {
-            old.dispose();
-        }
-        self.handlers.borrow_mut().retain(|(t, _), _| *t != index);
+        // The last tree lives until the new one stands.
+        let last: std::collections::HashSet<genoma_scene::NodeId> = self.handlers.borrow().keys().filter(|(t, _)| *t == index).map(|(_, n)| *n).collect();
+        scene.borrow_mut().trying();
         let handlers = self.handlers.clone();
         let stretch = self.windows.get(*spec).copied().unwrap_or(false);
         let (scope, result) = owned_by(self.load_owner, || Scope::new(|| build_tree(&content, output, size, None, stretch, scene, &handlers, index)));
         match result {
             Ok(holder) => {
+                if let Some(old) = self.target_scopes.get_mut(index).and_then(Option::take) {
+                    old.dispose();
+                }
+                self.handlers.borrow_mut().retain(|(t, n), _| *t != index || !last.contains(n));
                 let mut s = scene.borrow_mut();
+                s.tried(true);
                 let root = s.root();
                 s.clear();
                 s.append(root, holder);
@@ -2854,6 +2858,8 @@ impl Script {
             }
             Err(e) => {
                 scope.dispose();
+                scene.borrow_mut().tried(false);
+                self.handlers.borrow_mut().retain(|(t, n), _| *t != index || last.contains(n));
                 Err(e.to_string())
             }
         }
@@ -3206,6 +3212,9 @@ impl Script {
         };
         let fullscreeners = of_windows("on_fullscreen");
         let scalers = of_windows("on_scale");
+        for (_, _, scene, _) in targets {
+            scene.borrow_mut().trying();
+        }
         let (scope, result) = Scope::new(|| -> mlua::Result<(Vec<genoma_scene::NodeId>, Vec<Scope>, Option<usize>, Vec<Option<Signal<(f64, f64)>>>)> {
             let load_owner = current_owner();
             let mut holders = Vec::new();
@@ -3364,6 +3373,9 @@ impl Script {
         });
         match result {
             Ok((holders, target_scopes, load_owner, sizes)) => {
+                for (_, _, scene, _) in targets {
+                    scene.borrow_mut().tried(true);
+                }
                 self.sizes = sizes;
                 self.fluid = fluid;
                 self.windows = windows;
@@ -3397,6 +3409,9 @@ impl Script {
             Err(e) => {
                 scope.dispose();
                 io_scope.dispose();
+                for (_, _, scene, _) in targets {
+                    scene.borrow_mut().tried(false);
+                }
                 Err(e.to_string())
             }
         }
@@ -5068,6 +5083,24 @@ mod tests {
             assert!(find_module(&dir, bad).unwrap_err().contains("not a module name"), "{bad}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_tree_that_fails_leaves_nothing_in_the_scene() {
+        let lua = Lua::new();
+        let (scene, handlers, node, scope) = mounted(&lua, "return { __kind = 'box', { __kind = 'box' } }").unwrap();
+        let before = scene.borrow().node_count();
+        let t: Table = lua.load("return { __kind = 'box', { __kind = 'box', { __kind = 'box' } }, { __kind = 'box', no_such_thing = 1 } }").eval().unwrap();
+        scene.borrow_mut().trying();
+        let holder = scene.borrow_mut().create(Kind::Box, Role::Group);
+        let (failed, result) = Scope::new(|| mount(&scene, &handlers, 0, &t, holder));
+        assert!(result.is_err());
+        failed.dispose();
+        assert!(scene.borrow().node_count() > before);
+        scene.borrow_mut().tried(false);
+        assert_eq!(scene.borrow().node_count(), before);
+        assert!(scene.borrow().extent(node).is_some(), "the tree that stands is untouched");
+        scope.dispose();
     }
 
     #[test]

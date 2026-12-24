@@ -223,6 +223,15 @@ fn update(id: usize) {
     });
 }
 
+/// Puts something back when it goes, also when a panic unwinds past it: Lua's
+/// `pcall` catches one, and what is left of the interface goes on.
+struct Back<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Back<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// Runs a memo or an effect with itself as the observer.
 fn run(id: usize) {
     enum Job {
@@ -246,6 +255,7 @@ fn run(id: usize) {
     run_cleanups(cleanups);
 
     let previous = with(|rt| (rt.observer.replace(id), rt.owner.replace(id)));
+    let _back = Back(move || with(|rt| (rt.observer, rt.owner) = previous));
     match job {
         Job::Memo(compute, old) => {
             let new = compute(old.as_deref());
@@ -262,7 +272,6 @@ fn run(id: usize) {
         Job::Effect(f) => (f.borrow_mut())(),
         Job::None => {}
     }
-    with(|rt| (rt.observer, rt.owner) = previous);
 }
 
 /// Runs every effect a change reached. Called at the end of the outermost
@@ -271,16 +280,30 @@ fn flush() {
     if with(|rt| rt.batch > 0 || std::mem::replace(&mut rt.flushing, true)) {
         return;
     }
+    // Those not reached when one panics wait for the next change; the one
+    // that did is clean, to be woken again.
+    let left = Rc::new(RefCell::new(std::collections::VecDeque::new()));
+    let rest = left.clone();
+    let _back = Back(move || {
+        with(|rt| {
+            rt.flushing = false;
+            rt.pending.extend(rest.borrow_mut().drain(..));
+        })
+    });
     loop {
-        let pending = with(|rt| std::mem::take(&mut rt.pending));
-        if pending.is_empty() {
-            break;
-        }
-        for id in pending {
-            update(id);
-        }
+        left.borrow_mut().extend(with(|rt| std::mem::take(&mut rt.pending)));
+        let Some(id) = left.borrow_mut().pop_front() else { break };
+        let _clean = Back(move || {
+            if std::thread::panicking() {
+                with(|rt| {
+                    if let Some(node) = rt.nodes[id].as_mut() {
+                        node.state = State::Clean;
+                    }
+                });
+            }
+        });
+        update(id);
     }
-    with(|rt| rt.flushing = false);
 }
 
 /// A value set from outside the graph.
@@ -437,8 +460,9 @@ impl Scope {
     pub fn new<R>(f: impl FnOnce() -> R) -> (Scope, R) {
         let (id, generation) = with(|rt| rt.insert(Kind::Scope, None, State::Clean));
         let previous = with(|rt| rt.owner.replace(id));
+        let back = Back(move || with(|rt| rt.owner = previous));
         let result = untracked(f);
-        with(|rt| rt.owner = previous);
+        drop(back);
         (Scope { id, generation }, result)
     }
 
@@ -465,8 +489,9 @@ pub fn on_cleanup(f: impl FnOnce() + 'static) {
 /// Several changes, one wave of effects.
 pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     with(|rt| rt.batch += 1);
+    let back = Back(|| with(|rt| rt.batch -= 1));
     let result = f();
-    with(|rt| rt.batch -= 1);
+    drop(back);
     flush();
     result
 }
@@ -482,26 +507,23 @@ pub fn current_owner() -> Option<usize> {
 /// while the module itself stayed cached.
 pub fn owned_by<R>(owner: Option<usize>, f: impl FnOnce() -> R) -> R {
     let previous = with(|rt| std::mem::replace(&mut rt.owner, owner));
-    let result = untracked(f);
-    with(|rt| rt.owner = previous);
-    result
+    let _back = Back(move || with(|rt| rt.owner = previous));
+    untracked(f)
 }
 
 /// Runs `f` with no owner: what it creates outlives every scope, until
 /// disposed by hand. State that must survive a reload is made this way.
 pub fn detached<R>(f: impl FnOnce() -> R) -> R {
     let previous = with(|rt| rt.owner.take());
-    let result = f();
-    with(|rt| rt.owner = previous);
-    result
+    let _back = Back(move || with(|rt| rt.owner = previous));
+    f()
 }
 
 /// Runs `f` without recording what it reads.
 pub fn untracked<R>(f: impl FnOnce() -> R) -> R {
     let previous = with(|rt| rt.observer.take());
-    let result = f();
-    with(|rt| rt.observer = previous);
-    result
+    let _back = Back(move || with(|rt| rt.observer = previous));
+    f()
 }
 
 /// Live nodes, for tests and for leak checks after a reload.
@@ -529,6 +551,26 @@ mod tests {
         assert_eq!((runs.get(), seen.get()), (2, 2));
         a.set(2);
         assert_eq!(runs.get(), 2, "an equal value wakes nobody");
+    }
+
+    #[test]
+    fn a_panic_caught_leaves_the_graph_working() {
+        let a = Signal::new(1);
+        let seen = Rc::new(Cell::new(0));
+        Effect::new(move || assert!(a.get() != 2, "two"));
+        let s = seen.clone();
+        Effect::new(move || s.set(a.get()));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| batch(|| a.set(2))));
+        assert!(caught.is_err());
+        assert_eq!(current_owner(), None);
+        a.set(3);
+        assert_eq!(seen.get(), 3, "the other effect still follows");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.set(2)));
+        assert!(caught.is_err(), "the one that panicked is woken again");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| batch(|| panic!("inside a batch"))));
+        assert!(caught.is_err());
+        a.set(4);
+        assert_eq!(seen.get(), 4, "no batch left open");
     }
 
     #[test]
