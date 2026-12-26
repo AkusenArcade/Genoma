@@ -724,6 +724,10 @@ impl UserData for CompositorRef {
             Some(outputs) => Ok(LuaValue::Table(lua.create_table_from(outputs)?)),
             None => Ok(LuaValue::Nil),
         });
+        // compositor.pointer_halo → true, false or nil: whether the pointer
+        // is lit for who watches the screen (toggle_pointer_halo), nil where
+        // the compositor has no such light. Stroma's.
+        fields.add_field_method_get("pointer_halo", |_, this| Ok(this.0.pointer_halo.get()));
         // compositor.config → { reloads, error, changed } or nil: the
         // compositor's configuration as last read, how many times since it
         // started, why the last reading failed (nil: it worked) and the
@@ -825,6 +829,9 @@ impl UserData for CompositorRef {
         // compositor:zoom_to(times, output): the output's picture that many
         // times larger, around the pointer; 1 is out (Stroma).
         methods.add_method("zoom_to", |_, this, (times, output): (f64, Option<String>)| this.0.zoom_to(times, output.as_deref()).map_err(err));
+        // compositor:toggle_pointer_halo(): the pointer lit, or no longer
+        // (compositor.pointer_halo; Stroma).
+        methods.add_method("toggle_pointer_halo", |_, this, ()| this.0.toggle_pointer_halo().map_err(err));
         // compositor:show_keys(on): the combinations pressed told to the
         // shell (compositor.combo), or no longer (Stroma).
         methods.add_method("show_keys", |_, this, on: bool| this.0.show_keys(on).map_err(err));

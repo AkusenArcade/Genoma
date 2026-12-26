@@ -1278,6 +1278,10 @@ export type Compositor = {
     -- ({ ["DP-1"] = 2.5 }); empty when none is, nil where the compositor
     -- has no zoom it tells of (only Stroma has).
     read zoom: { [string]: number }?,
+    -- Whether the pointer is lit for who watches the screen (a disc under
+    -- it, a wave at each press: toggle_pointer_halo); nil where the
+    -- compositor has no such light (only Stroma has).
+    read pointer_halo: boolean?,
     -- The compositor's configuration as last read: how many times since it
     -- started (0: as it started), why the last reading failed, its first
     -- line (nil: it worked), and the files whose change it was read for, by
@@ -1325,6 +1329,9 @@ export type Compositor = {
     -- larger, around the pointer (the pointer's output without one); 1 is
     -- out. Stroma's: an error elsewhere.
     zoom_to: (self: Compositor, times: number, output: string?) -> (),
+    -- compositor:toggle_pointer_halo(): the pointer lit, or no longer
+    -- (compositor.pointer_halo). Stroma's: an error elsewhere.
+    toggle_pointer_halo: (self: Compositor) -> (),
     -- compositor:show_keys(true): the combinations pressed told to the shell
     -- (compositor.combo) until show_keys(false). Stroma's: an error
     -- elsewhere, and from a program that is not the shell.

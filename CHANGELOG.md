@@ -8,6 +8,12 @@ changes what a shell sees.
 
 ## Unreleased
 
+### Added
+
+- `compositor.pointer_halo` and `compositor:toggle_pointer_halo()`: the
+  pointer lit for who watches the screen, a disc under it and a wave at each
+  press (Stroma 0.1.0-beta.26).
+
 ### Fixed
 
 - `@genoma/drives`: a disk udisks lists without its drive is there again. It

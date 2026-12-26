@@ -270,6 +270,9 @@ pub struct Compositor {
     /// times: Stroma's zoom, none of them an empty list. None where the
     /// compositor has no zoom it tells of.
     pub zoom: Signal<Option<Vec<(String, f64)>>>,
+    /// Whether the compositor lights the pointer for who watches the
+    /// screen: Stroma's halo. None where it has none it tells of.
+    pub pointer_halo: Signal<Option<bool>>,
     /// The compositor's configuration as last read: how many times since
     /// it started, why the last reading failed (its first line; none when
     /// it worked), and the files whose change it was for. Stroma's; none
@@ -350,6 +353,7 @@ impl Compositor {
             permissions: Signal::new(Vec::new()),
             picking: Signal::new(None),
             zoom: Signal::new(None),
+            pointer_halo: Signal::new(None),
             config: Signal::new(None),
             combo: Signal::new(None),
             frames: Signal::new(None),
@@ -1006,6 +1010,10 @@ impl Compositor {
             if self.zoom.get_untracked().flatten() != now {
                 self.zoom.set(now);
             }
+        } else if let Some(on) = event.get("pointer-halo").and_then(Value::as_bool) {
+            if self.pointer_halo.get_untracked().flatten() != Some(on) {
+                self.pointer_halo.set(Some(on));
+            }
         } else if let Some(c) = event.get("config") {
             let changed = c.get("changed").and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect();
             let now = Some(ConfigRead { reloads: c.get("reloads").and_then(Value::as_u64).unwrap_or(0), error: text(c, "error"), changed });
@@ -1095,6 +1103,11 @@ impl Compositor {
     pub fn zoom_to(&self, times: f64, output: Option<&str>) -> Result<(), String> {
         let percent = (times.max(1.0) * 100.0).round() as u32;
         self.stroma_action("zoom-to", serde_json::json!([percent, output]))
+    }
+
+    /// The pointer lit, or no longer ([`Compositor::pointer_halo`]).
+    pub fn toggle_pointer_halo(&self) -> Result<(), String> {
+        self.stroma_action("toggle-pointer-halo", Value::Null)
     }
 
     /// Nothing is shared: the choice cancelled.
@@ -1701,6 +1714,10 @@ mod tests {
         assert_eq!(c.zoom.get_untracked().flatten(), Some(vec![("DP-1".to_owned(), 2.5)]));
         c.line(r#"{"zoom":[]}"#);
         assert_eq!(c.zoom.get_untracked().flatten(), Some(Vec::new()));
+        // Its pointer lit, or a Stroma that cannot, which tells nothing.
+        assert_eq!(c.pointer_halo.get_untracked().flatten(), None);
+        c.line(r#"{"pointer-halo":true}"#);
+        assert_eq!(c.pointer_halo.get_untracked().flatten(), Some(true));
     }
 
     #[test]

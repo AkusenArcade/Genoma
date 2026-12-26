@@ -1068,6 +1068,14 @@ read zoom: { [string]: number }?
 
 The outputs whose picture is shown larger, and how many times ({ ["DP-1"] = 2.5 }); empty when none is, nil where the compositor has no zoom it tells of (only Stroma has).
 
+### `compositor.pointer_halo`
+
+```luau
+read pointer_halo: boolean?
+```
+
+Whether the pointer is lit for who watches the screen (a disc under it, a wave at each press: toggle_pointer_halo); nil where the compositor has no such light (only Stroma has).
+
 ### `compositor.config`
 
 ```luau
@@ -1173,6 +1181,14 @@ zoom_to: (self: Compositor, times: number, output: string?) -> ()
 ```
 
 compositor:zoom_to(2.5, "DP-1"): the output's picture that many times larger, around the pointer (the pointer's output without one); 1 is out. Stroma's: an error elsewhere.
+
+### `compositor:toggle_pointer_halo`
+
+```luau
+toggle_pointer_halo: (self: Compositor) -> ()
+```
+
+compositor:toggle_pointer_halo(): the pointer lit, or no longer (compositor.pointer_halo). Stroma's: an error elsewhere.
 
 ### `compositor:show_keys`
 
