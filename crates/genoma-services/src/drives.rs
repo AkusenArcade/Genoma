@@ -140,6 +140,43 @@ pub struct Include {
     pub fixed: bool,
 }
 
+/// A path a block names, unless it is "/": none.
+fn named(props: &Props, key: &str) -> Option<String> {
+    get::<OwnedObjectPath>(props, key).map(|p| p.as_str().to_owned()).filter(|p| p != "/" && !p.is_empty())
+}
+
+/// Whether a disk's `Id` ("by-id-nvme-Samsung_SSD_990_PRO_2TB_S6Z2") is of
+/// the drive with this model and serial.
+fn is_disk_of(id: &str, drive: &Props) -> bool {
+    let word = |key| string(drive, key).replace(' ', "_");
+    let (model, serial) = (word("Model"), word("Serial"));
+    !model.is_empty() && !serial.is_empty() && id.contains(&model)
+        && id.match_indices(&format!("_{serial}")).any(|(at, m)| matches!(id[at + m.len()..].chars().next(), None | Some('-' | '_')))
+}
+
+/// The drive a block device is on. udisks says it, but may start with its
+/// drives there and some disks not told of them (`Drive` at "/", in 2.12
+/// with NVMe disks): then a partition is on its disk's drive, and a disk on
+/// the one with its serial. An internal disk with no drive at all is its
+/// own, by its own path.
+fn drive_of(objects: &HashMap<String, Interfaces>, path: &str) -> Option<String> {
+    let ifaces = objects.get(path)?;
+    let block = ifaces.get("org.freedesktop.UDisks2.Block")?;
+    if let Some(drive) = named(block, "Drive") {
+        return Some(drive);
+    }
+    if let Some(partition) = ifaces.get("org.freedesktop.UDisks2.Partition") {
+        return named(partition, "Table").filter(|table| table != path).and_then(|table| drive_of(objects, &table));
+    }
+    // A loop device is of its file, an unlocked volume of the one it is in.
+    if ifaces.contains_key("org.freedesktop.UDisks2.Loop") || named(block, "CryptoBackingDevice").is_some() {
+        return None;
+    }
+    let id = string(block, "Id");
+    let known = objects.iter().find(|(_, i)| i.get("org.freedesktop.UDisks2.Drive").is_some_and(|d| is_disk_of(&id, d)));
+    known.map(|(p, _)| p.clone()).or_else(|| get(block, "HintSystem").unwrap_or(false).then(|| path.to_owned()))
+}
+
 /// The removable drives and what is on them, and every block device's path.
 pub fn model(objects: &HashMap<String, Interfaces>, include: Include, uid: u32) -> (Vec<Drive>, HashMap<String, String>) {
     let mut drives: HashMap<String, Drive> = HashMap::new();
@@ -161,7 +198,7 @@ pub fn model(objects: &HashMap<String, Interfaces>, include: Include, uid: u32) 
         }
         let device = Some(bytes(block, "PreferredDevice")).filter(|d| !d.is_empty()).unwrap_or_else(|| bytes(block, "Device"));
         blocks.insert(device.clone(), path.clone());
-        let mut owner = get::<OwnedObjectPath>(block, "Drive").map(|p| p.as_str().to_owned()).unwrap_or_default();
+        let mut owner = drive_of(objects, path).unwrap_or_default();
         // A loop device has no drive: it is its own.
         if let Some(lp) = ifaces.get("org.freedesktop.UDisks2.Loop") {
             if include.loops && get::<u32>(lp, "SetupByUID") == Some(uid) {
@@ -171,8 +208,13 @@ pub fn model(objects: &HashMap<String, Interfaces>, include: Include, uid: u32) 
                 drives.entry(owner.clone()).or_insert_with(|| Drive { id: owner.clone(), name, device: device.clone(), is_loop: true, ..Drive::default() });
             }
         }
+        // An internal disk that is its own drive, met by it or by one of
+        // its partitions.
+        if include.fixed && !drives.contains_key(&owner) && objects.get(&owner).is_some_and(|o| !o.contains_key("org.freedesktop.UDisks2.Drive")) {
+            drives.insert(owner.clone(), Drive { id: owner.clone(), fixed: true, ..Drive::default() });
+        }
         let Some(drive) = drives.get_mut(&owner) else { continue };
-        if !ifaces.contains_key("org.freedesktop.UDisks2.Partition") && owner != *path {
+        if !ifaces.contains_key("org.freedesktop.UDisks2.Partition") && !drive.is_loop {
             // The whole disk: what is counted and powered off.
             drive.device = device.clone();
         }
@@ -588,5 +630,66 @@ mod tests {
             ("/mnt", false), ("/mnt/data", false), ("/run/media/me/X", false), ("/home/me/disk", false), ("/variety", false)] {
             assert_eq!(system_mount(mount), system, "{mount}");
         }
+    }
+
+    /// udisks 2.12 may start with its drives there and the disks' blocks
+    /// not told of them, `Drive` left at "/": seen on two NVMe disks of
+    /// three (Genoma #1).
+    #[test]
+    fn a_disk_not_told_of_its_drive() {
+        let block = |device: &str, id: &str, more: Vec<(&str, Props)>| -> Interfaces {
+            let mut ifaces = HashMap::from([("org.freedesktop.UDisks2.Block".to_owned(), props(vec![
+                ("Device", v(format!("{device}\0").into_bytes())), ("Drive", path("/")), ("Id", v(id.to_owned())),
+                ("IdLabel", v("")), ("HintSystem", v(true)), ("Size", v(1_000u64)),
+            ]))]);
+            ifaces.extend(more.into_iter().map(|(name, p)| (format!("org.freedesktop.UDisks2.{name}"), p)));
+            ifaces
+        };
+        let part = |table: &str, mount: &str| vec![
+            ("Partition", props(vec![("Table", path(table))])),
+            ("Filesystem", props(vec![("MountPoints", v(vec![format!("{mount}\0").into_bytes()]))])),
+        ];
+        let drive = |model: &str, serial: &str, bus: &str| -> Interfaces {
+            HashMap::from([("org.freedesktop.UDisks2.Drive".to_owned(), props(vec![
+                ("Model", v(model.to_owned())), ("Serial", v(serial.to_owned())), ("ConnectionBus", v(bus.to_owned())), ("CanPowerOff", v(bus == "usb")),
+            ]))])
+        };
+        let objects: HashMap<String, Interfaces> = HashMap::from([
+            // Its drive is there, by its serial; another's starts the same.
+            ("/d/Data".into(), drive("MSI M560 2TB", "5112507", "")),
+            ("/d/Other".into(), drive("MSI M560 2TB", "511250", "")),
+            ("/b/nvme1n1".into(), block("/dev/nvme1n1", "by-id-nvme-MSI_M560_2TB_5112507", vec![("NVMe.Namespace", Props::new())])),
+            ("/b/nvme1n1p1".into(), block("/dev/nvme1n1p1", "by-id-nvme-MSI_M560_2TB_5112507-part1", part("/b/nvme1n1", "/mnt/Gen5"))),
+            // The system's, the same way.
+            ("/d/System".into(), drive("Samsung 990", "S6Z2", "")),
+            ("/b/nvme0n1".into(), block("/dev/nvme0n1", "by-id-nvme-Samsung_990_S6Z2", vec![])),
+            ("/b/nvme0n1p1".into(), block("/dev/nvme0n1p1", "by-id-nvme-Samsung_990_S6Z2-part1", part("/b/nvme0n1", "/home"))),
+            // No drive of its anywhere: it is its own.
+            ("/b/nvme2n1".into(), block("/dev/nvme2n1", "", vec![])),
+            ("/b/nvme2n1p1".into(), block("/dev/nvme2n1p1", "", part("/b/nvme2n1", "/mnt/games"))),
+            // A stick, still one.
+            ("/d/Stick".into(), drive("Cruzer", "4C53", "usb")),
+            ("/b/sda".into(), block("/dev/sda", "by-id-usb-SanDisk_Cruzer_4C53-0:0", vec![])),
+            ("/b/sda1".into(), block("/dev/sda1", "by-id-usb-SanDisk_Cruzer_4C53-0:0-part1", part("/b/sda", "/run/media/me/X"))),
+            // Neither a loop device nor an unlocked volume is an internal disk.
+            ("/b/loop0".into(), block("/dev/loop0", "", vec![("Loop", Props::new()), ("Filesystem", props(vec![("MountPoints", v(vec![b"/mnt/iso\0".to_vec()]))]))])),
+            ("/b/dm0".into(), {
+                let mut b = block("/dev/dm-0", "", vec![("Filesystem", props(vec![("MountPoints", v(vec![b"/run/media/me/safe\0".to_vec()]))]))]);
+                b.get_mut("org.freedesktop.UDisks2.Block").unwrap().insert("CryptoBackingDevice".into(), path("/b/sdb1"));
+                b
+            }),
+        ]);
+        let told = |include: Include| -> Vec<(String, String, String, bool, bool, Vec<String>)> {
+            let list = model(&objects, include, 1000).0;
+            list.into_iter().map(|d| (d.id, d.name, d.device, d.fixed, d.can_power_off, d.volumes.into_iter().flat_map(|v| v.mounts).collect())).collect()
+        };
+        let one = |id: &str, name: &str, device: &str, fixed: bool, mount: &str| (id.to_owned(), name.to_owned(), device.to_owned(), fixed, !fixed, vec![mount.to_owned()]);
+        let stick = one("/d/Stick", "Cruzer", "/dev/sda", false, "/run/media/me/X");
+        assert_eq!(told(Include::default()), [stick.clone()], "internal disks only when asked for");
+        assert_eq!(told(Include { fixed: true, ..Include::default() }), [
+            one("/d/Data", "MSI M560 2TB", "/dev/nvme1n1", true, "/mnt/Gen5"),
+            one("/b/nvme2n1", "nvme2n1", "/dev/nvme2n1", true, "/mnt/games"),
+            stick,
+        ]);
     }
 }

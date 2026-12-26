@@ -6,6 +6,15 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Fixed
+
+- `@genoma/drives`: a disk udisks lists without its drive is there again. It
+  happens at start-up, to NVMe disks above all, and Rizoma then missed an
+  internal disk mounted at /mnt. Its drive is found by its serial; an
+  internal disk with no drive at all is listed as its own.
+
 ## 0.1.54 — 2026-12-24
 
 ### Fixed
