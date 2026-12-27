@@ -210,14 +210,16 @@ fn route_pod(route: &Route, props: Vec<Property>) -> Option<Vec<u8>> {
     .map(|(cursor, _)| cursor.into_inner())
 }
 
-/// What the PipeWire thread keeps of each object: the proxy, its listener,
-/// and for a node what it last posted.
+/// What the PipeWire thread keeps of each object: its listener, the proxy,
+/// and for a node what it last posted. The listener comes first because
+/// they are dropped in this order: it unhooks itself from the proxy, and
+/// after it that was a write into freed memory, at every stream that ended.
 struct Bound {
-    nodes: HashMap<u32, (pw::node::Node, pw::node::NodeListener, Node)>,
+    nodes: HashMap<u32, (pw::node::NodeListener, pw::node::Node, Node)>,
     /// Cards, with their routes in use by the profile's device.
-    devices: HashMap<u32, (pw::device::Device, pw::device::DeviceListener, HashMap<i32, Route>)>,
-    links: HashMap<u32, (pw::link::Link, pw::link::LinkListener)>,
-    metadata: Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>,
+    devices: HashMap<u32, (pw::device::DeviceListener, pw::device::Device, HashMap<i32, Route>)>,
+    links: HashMap<u32, (pw::link::LinkListener, pw::link::Link)>,
+    metadata: Option<(pw::metadata::MetadataListener, pw::metadata::Metadata)>,
     defaults: (Option<String>, Option<String>),
 }
 
@@ -226,7 +228,7 @@ impl Bound {
     /// has said which.
     fn route_of(&self, node: &Node) -> Option<(&pw::device::Device, &Route)> {
         let (card, device) = route_key(node)?;
-        let (proxy, _, routes) = self.devices.get(&card)?;
+        let (_, proxy, routes) = self.devices.get(&card)?;
         Some((proxy, routes.get(&device)?))
     }
 
@@ -276,7 +278,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
         let b = b.borrow();
         match command {
             Command::Volume(id, volume) => {
-                let Some((proxy, _, node)) = b.nodes.get(&id) else { return };
+                let Some((_, proxy, node)) = b.nodes.get(&id) else { return };
                 let linear = volume.max(0.0).powi(3) as f32;
                 let channels = node.channels.max(1);
                 let props = vec![Property {
@@ -287,7 +289,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
                 set(&b, proxy, node, props);
             }
             Command::Mute(id, muted) => {
-                let Some((proxy, _, node)) = b.nodes.get(&id) else { return };
+                let Some((_, proxy, node)) = b.nodes.get(&id) else { return };
                 let props = vec![Property {
                     key: spa::sys::SPA_PROP_mute,
                     flags: PropertyFlags::empty(),
@@ -296,7 +298,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
                 set(&b, proxy, node, props);
             }
             Command::Default(sink, name) => {
-                let Some((metadata, _)) = &b.metadata else { return };
+                let Some((_, metadata)) = &b.metadata else { return };
                 // What a person chose, which WirePlumber keeps and follows:
                 // the `configured` key, not the one it derives.
                 let key = if sink { "default.configured.audio.sink" } else { "default.configured.audio.source" };
@@ -352,7 +354,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
                     .register();
                 proxy.subscribe_params(&[ParamType::Props]);
                 let node = Node { id, kind: "other", ..Node::default() };
-                b.borrow_mut().nodes.insert(id, (proxy, listener, node));
+                b.borrow_mut().nodes.insert(id, (listener, proxy, node));
             }
             ObjectType::Device => {
                 let is_audio = global.props.as_ref().and_then(|p| p.get("media.class")) == Some("Audio/Device");
@@ -371,7 +373,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
                             return;
                         }
                         let b = b0.borrow();
-                        if let Some((proxy, _, _)) = b.devices.get(&id) {
+                        if let Some((_, proxy, _)) = b.devices.get(&id) {
                             proxy.enum_params(0, Some(ParamType::Route), 0, u32::MAX);
                         }
                     })
@@ -398,7 +400,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
                     })
                     .register();
                 proxy.subscribe_params(&[ParamType::Route]);
-                b.borrow_mut().devices.insert(id, (proxy, listener, HashMap::new()));
+                b.borrow_mut().devices.insert(id, (listener, proxy, HashMap::new()));
             }
             ObjectType::Link => {
                 let Ok(proxy) = r.bind::<pw::link::Link, _>(global) else { return };
@@ -416,7 +418,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
                         }));
                     })
                     .register();
-                b.borrow_mut().links.insert(id, (proxy, listener));
+                b.borrow_mut().links.insert(id, (listener, proxy));
             }
             ObjectType::Metadata => {
                 let named_default = global.props.as_ref().and_then(|p| p.get("metadata.name")) == Some("default");
@@ -439,7 +441,7 @@ fn run(post: Sender<Update>, commands: pw::channel::Receiver<Command>) -> Result
                         0
                     })
                     .register();
-                b.borrow_mut().metadata = Some((proxy, listener));
+                b.borrow_mut().metadata = Some((listener, proxy));
             }
             _ => {}
         })
