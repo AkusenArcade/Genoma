@@ -6,7 +6,7 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
-## Unreleased
+## 0.1.59 — 2026-12-27
 
 ### Fixed
 - A client's picture with its shadow cut off stays on whole pixels at a fractional scale: Chrome's window was soft, and jumped by half a pixel when a frame drew it whole.
