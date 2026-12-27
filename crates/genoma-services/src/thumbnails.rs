@@ -282,13 +282,19 @@ impl Thumbnailer {
 /// The types Genoma pictures itself, in a process of its own
 /// (`genoma thumbnail`): before any thumbnailer installed, so they look the
 /// same in every Genoma program, upright as their files say, with nothing
-/// else to install. Videos, then pictures decoded by C libraries (libheif),
-/// kept out of this process.
-const OWN_ELSEWHERE: [&str; 29] = [
+/// else to install. Videos, then pictures decoded by C libraries (libheif)
+/// and cameras' raw files, kept out of this process.
+const OWN_ELSEWHERE: [&str; 56] = [
     "image/heif", "image/heic", "image/heif-sequence", "image/heic-sequence", "image/avif", "image/jxl", "image/tiff", "image/bmp", "image/x-ms-bmp",
     "video/mp4", "video/x-m4v", "video/matroska", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo",
     "video/vnd.avi", "video/mpeg", "video/mp2t", "video/ogg", "video/x-ogm+ogg", "video/x-theora+ogg", "video/3gpp",
     "video/3gpp2", "video/x-flv", "video/x-ms-wmv", "video/vnd.radgamettools.bink", "application/mxf", "video/av1",
+    // Cameras' raw files.
+    "image/x-adobe-dng", "image/x-canon-cr2", "image/x-canon-cr3", "image/x-canon-crw", "image/x-epson-erf", "image/x-fuji-raf",
+    "image/x-hasselblad-3fr", "image/x-hasselblad-fff", "image/x-kodak-dcr", "image/x-kodak-kdc", "image/x-leaf-mos", "image/x-mamiya-mef",
+    "image/x-minolta-mrw", "image/x-nikon-nef", "image/x-nikon-nrw", "image/x-olympus-orf", "image/x-panasonic-raw", "image/x-panasonic-raw2",
+    "image/x-panasonic-rw", "image/x-panasonic-rw2", "image/x-pentax-pef", "image/x-phaseone-iiq", "image/x-samsung-srw", "image/x-sigma-x3f",
+    "image/x-sony-arw", "image/x-sony-sr2", "image/x-sony-srf",
 ];
 
 /// Genoma's own command for each of `OWN_ELSEWHERE`, when it is the program

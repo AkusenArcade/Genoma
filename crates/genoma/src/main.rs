@@ -105,7 +105,7 @@ fn thumbnail(args: Vec<String>) {
 
 fn main() {
     bound_malloc();
-    env_logger::Builder::from_env(env_logger::Env::new().filter_or("GENOMA_LOG", "info,zbus=warn,tracing=warn")).init();
+    env_logger::Builder::from_env(env_logger::Env::new().filter_or("GENOMA_LOG", "info,zbus=warn,tracing=warn,rawler=error")).init();
     take_name();
     let arg = std::env::args().nth(1);
     match arg.as_deref() {

@@ -6,6 +6,21 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- Cameras' raw files (ARW, CR2, CR3, NEF, RAF, ORF, RW2, PEF, DNG and
+  others) in `g.picture`, `g.image` and thumbnails, with how they were
+  taken: the camera's own rendering where it is large enough, else the
+  sensor's data developed at full size in the same tones.
+
+### Fixed
+
+- `@genoma/audio` wrote into freed memory each time an audio stream, link or
+  card went away, and the program could end by it a moment later, often at
+  the sound of a notification.
+
 ## 0.1.57 — 2026-12-27
 
 ### Added

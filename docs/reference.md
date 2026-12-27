@@ -477,7 +477,7 @@ g.process { command, on_line, on_error_line, on_exit, env, cwd }.
 picture: (t: { src: string?, turn: number? }) -> Picture
 ```
 
-g.player { src, playing = true, loop, muted, volume, rate, subtitles, background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Decoded on the GPU that draws and read there without a copy where VA can; else copied. Paused, its first frame is shown. While no g.video shows it, it rests where it was (its state unchanged) unless `background` keeps it playing for its sound. Stopped with the block that made it. g.picture { src, turn }: a still picture on the GPU, decoded on a thread of its own (a path, `~/` and `$NAME/` expanded, or a file:// URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF, SVG. Let go with the block that made it.
+g.player { src, playing = true, loop, muted, volume, rate, subtitles, background, on_ended, on_error }: a video (a path, `~/` and `$NAME/` expanded, or a URI) played by GStreamer with its sound, turned as the file says. Decoded on the GPU that draws and read there without a copy where VA can; else copied. Paused, its first frame is shown. While no g.video shows it, it rests where it was (its state unchanged) unless `background` keeps it playing for its sound. Stopped with the block that made it. g.picture { src, turn }: a still picture on the GPU, decoded on a thread of its own (a path, `~/` and `$NAME/` expanded, or a file:// URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF, SVG, cameras' raw files. Let go with the block that made it.
 
 ### `g.pdf`
 

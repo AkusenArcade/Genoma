@@ -799,7 +799,7 @@ export type G = {
     -- that made it.
     -- g.picture { src, turn }: a still picture on the GPU, decoded on a
     -- thread of its own (a path, `~/` and `$NAME/` expanded, or a file://
-    -- URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF, SVG. Let go
+    -- URI): PNG, JPEG, WebP, GIF, TIFF, BMP, JPEG XL, HEIC, AVIF, SVG, cameras' raw files. Let go
     -- with the block that made it.
     picture: (t: { src: string?, turn: number? }) -> Picture,
     -- g.pdf { src, password, keep = 128 }: a PDF, read and drawn on threads

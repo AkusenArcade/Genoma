@@ -1,11 +1,14 @@
 //! Pictures from files: PNG, JPEG, WebP, GIF, TIFF, BMP (the `image`
-//! crate), JPEG XL (jxl-oxide), HEIC and AVIF (libheif). Each comes upright,
+//! crate), JPEG XL (jxl-oxide), HEIC and AVIF (libheif), and cameras' raw
+//! files (`raw`). Each comes upright,
 //! as its file says it is to be seen (EXIF orientation, HEIF's own turns),
 //! and in sRGB, its embedded colour profile undone, as 8-bit RGBA rows.
 //!
 //! What `g.image`, `g.picture` and the thumbnail service read. Decoding is
 //! in this process: a picture shown is one the user chose, or one a
 //! thumbnailer's sandbox reads (`genoma thumbnail`).
+
+mod raw;
 
 use std::{
     fs::File,
@@ -23,6 +26,8 @@ pub enum Kind {
     JpegXl,
     /// HEIC or AVIF: both are HEIF, read by libheif.
     Heif,
+    /// A camera's raw file.
+    Raw,
     Svg,
 }
 
@@ -45,6 +50,9 @@ fn read_up_to(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
 }
 
 fn kind_of(head: &[u8], path: &Path) -> Option<Kind> {
+    if raw::is_raw(head, path) {
+        return Some(Kind::Raw);
+    }
     if head.starts_with(&[0xFF, 0x0A]) || head.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A]) {
         return Some(Kind::JpegXl);
     }
@@ -97,6 +105,7 @@ pub fn open(path: &Path, most: Option<u32>) -> Result<DynamicImage, String> {
             from_decoder(decoder, false, most)
         }
         Some(Kind::Heif) => heif(path, most),
+        Some(Kind::Raw) => raw::open(path, most),
         Some(Kind::Svg) => svg(path, most.unwrap_or(SVG_SIDE).min(SVG_SIDE)).map(DynamicImage::ImageRgba8),
         None => Err("not a picture".into()),
     }
@@ -122,6 +131,7 @@ pub fn size(path: &Path) -> Option<(u32, u32)> {
             let handle = context.primary_image_handle().ok()?;
             (handle.width(), handle.height(), false)
         }
+        Kind::Raw => return raw::size(path),
         Kind::Svg => {
             let size = svg_tree(path).ok()?.size();
             (size.width().ceil() as u32, size.height().ceil() as u32, false)
@@ -297,10 +307,13 @@ pub struct Taken {
     pub longitude: Option<f64>,
 }
 
-/// The EXIF of the picture at `path` (JPEG, TIFF, HEIF, AVIF, PNG, WebP),
+/// The EXIF of the picture at `path` (JPEG, TIFF, HEIF, AVIF, PNG, WebP, raw),
 /// or None when it has none.
 pub fn taken(path: &Path) -> Option<Taken> {
     use exif::{In, Tag, Value};
+    if kind(path) == Some(Kind::Raw) {
+        return raw::taken(path);
+    }
     let exif = exif::Reader::new().read_from_container(&mut BufReader::new(File::open(path).ok()?)).ok()?;
     let field = |tag: Tag| exif.get_field(tag, In::PRIMARY);
     let text = |tag: Tag| -> Option<String> {
