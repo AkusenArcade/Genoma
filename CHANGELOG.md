@@ -6,6 +6,15 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `@genoma/processes`: every process with what it uses of the processor,
+  the memory, the graphics card and the disk, its parent and its cgroup, read
+  only while something watches; and `processes:signal`, which cannot reach
+  another process that was given the same pid.
+
 ## 0.1.56 — 2026-12-27
 
 ### Fixed

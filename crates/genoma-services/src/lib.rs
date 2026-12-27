@@ -39,6 +39,7 @@ pub mod pam;
 pub mod polkit;
 pub mod portal;
 pub mod power;
+pub mod processes;
 pub mod session;
 pub mod shares;
 pub mod spectrum;

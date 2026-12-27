@@ -53,6 +53,7 @@ use genoma_services::{
     session::{Action as SessionAction, Session},
     brightness::Brightness,
     drives::Drives,
+    processes::{self, Processes},
     shares::{Address, Login, Shares},
     localsend::{LocalSend, Options as LocalSendOptions, Transfer as LocalSendTransfer, Device as LocalSendDevice},
     accounts::Accounts,
@@ -506,6 +507,8 @@ pub struct Services {
     pub brightness: Rc<Brightness>,
     /// udisks2: removable drives.
     pub drives: Rc<Drives>,
+    /// /proc: the machine's processes, read while something shows them.
+    pub processes: Rc<Processes>,
     /// gvfs: folders on other machines.
     pub shares: Rc<Shares>,
     /// AccountsService: this user and the people a greeter offers.
@@ -1691,6 +1694,57 @@ impl UserData for DrivesRef {
         methods.add_method("include_fixed", |_, this, on: bool| {
             this.0.include_fixed(on);
             Ok(())
+        });
+    }
+}
+
+struct ProcessesRef(Rc<Processes>);
+
+impl UserData for ProcessesRef {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("list", |lua, this| {
+            let list = lua.create_table()?;
+            for (i, p) in this.0.list.get().iter().enumerate() {
+                let t = lua.create_table_with_capacity(0, 17)?;
+                t.set("pid", p.pid)?;
+                t.set("parent", p.parent)?;
+                t.set("uid", p.uid)?;
+                t.set("name", p.name.as_str())?;
+                t.set("command", lua.create_sequence_from(p.command.iter().map(String::as_str))?)?;
+                t.set("exe", p.exe.as_deref())?;
+                t.set("state", p.state.to_string())?;
+                t.set("kernel", p.kernel)?;
+                t.set("threads", p.threads)?;
+                t.set("started", p.started)?;
+                t.set("cpu", p.cpu)?;
+                t.set("memory", p.memory)?;
+                t.set("gpu", p.gpu)?;
+                t.set("vram", p.vram)?;
+                t.set("read", p.read)?;
+                t.set("written", p.written)?;
+                t.set("cgroup", p.cgroup.as_str())?;
+                list.set(i + 1, t)?;
+            }
+            Ok(list)
+        });
+        fields.add_field_method_get("uid", |_, _| Ok(processes::uid()));
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        // processes:watch(true, 2): read every two seconds; false stops.
+        methods.add_method("watch", |_, this, (on, interval): (bool, Option<f64>)| {
+            let interval = interval.filter(|s| s.is_finite() && *s > 0.0).map(|s| std::time::Duration::from_secs_f64(s.min(3600.0)));
+            this.0.watch(on, interval);
+            Ok(())
+        });
+        // processes:signal(pid, started, "term") → true, or false and why.
+        methods.add_method("signal", |_, this, (pid, started, name): (i32, u64, String)| {
+            let number = processes::signal_number(&name)
+                .ok_or_else(|| err(format!("processes:signal: no signal \"{name}\" (term, kill, stop, continue, interrupt, hangup)")))?;
+            Ok(match this.0.signal(pid, started, number) {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(e)),
+            })
         });
     }
 }
@@ -4122,7 +4176,7 @@ impl Script {
                     owned_by(module_owner.get(), || lua.load(&source).set_name(format!("@{}", path.display())).eval())?
                 }
                 "@genoma" => LuaValue::Table(g.clone()),
-                "@genoma/clock" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/localsend" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
+                "@genoma/clock" | "@genoma/processes" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/localsend" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
                     let service = &name["@genoma/".len()..];
                     let key: &'static str = match service {
                         "clock" => "clock",
@@ -4148,6 +4202,7 @@ impl Script {
                         "spectrum" => "spectrum",
                         "brightness" => "brightness",
                         "drives" => "drives",
+                        "processes" => "processes",
                         "shares" => "shares",
                         "accounts" => "accounts",
                         "portal" => "portal",
@@ -4191,6 +4246,7 @@ impl Script {
                         "spectrum" => lua.create_userdata(SpectrumRef(services.spectrum.clone()))?,
                         "brightness" => lua.create_userdata(BrightnessRef(services.brightness.clone()))?,
                         "drives" => lua.create_userdata(DrivesRef(services.drives.clone()))?,
+                        "processes" => lua.create_userdata(ProcessesRef(services.processes.clone()))?,
                         "shares" => lua.create_userdata(SharesRef(services.shares.clone()))?,
                         "accounts" => lua.create_userdata(AccountsRef(services.accounts.clone()))?,
                         "portal" => lua.create_userdata(PortalRef(services.portal.clone()))?,
@@ -4330,6 +4386,7 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("spectrum", "Spectrum"),
     ("brightness", "Brightness"),
     ("drives", "Drives"),
+    ("processes", "Processes"),
     ("shares", "Shares"),
     ("accounts", "Accounts"),
     ("portal", "Portal"),

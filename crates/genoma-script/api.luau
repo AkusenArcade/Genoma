@@ -1834,6 +1834,56 @@ export type Drives = {
     include_fixed: (self: Drives, on: boolean) -> (),
 }
 
+-- @genoma/processes: the machine's processes, read from /proc on a thread of
+-- its own, only between watch(true) and watch(false).
+export type RunningProcess = {
+    pid: number,
+    parent: number,
+    uid: number,
+    -- The kernel's name for it, fifteen letters at most.
+    name: string,
+    -- Its arguments apart; empty for a kernel thread.
+    command: { string },
+    -- nil for another user's.
+    exe: string?,
+    -- "R" running, "S" sleeping, "D" waiting for a disk, "T" stopped, "Z"
+    -- ended and not collected, "I" an idle kernel thread.
+    state: string,
+    -- One of the kernel's own threads.
+    kernel: boolean,
+    threads: number,
+    -- When it started, in ticks since the boot: with the pid, which process
+    -- this is. What `signal` takes.
+    started: number,
+    -- Processor time, 1 being one whole core.
+    cpu: number,
+    -- Bytes of its own: resident, less what it shares.
+    memory: number,
+    -- Share of the graphics card's time (its busiest engine), 0…1, and bytes
+    -- of video memory; nil for another user's. 0 under NVIDIA's own driver,
+    -- which does not say.
+    gpu: number?,
+    vram: number?,
+    -- Bytes a second from and to the disks; nil for another user's.
+    read: number?,
+    written: number?,
+    -- Its place in the unified hierarchy: "/user.slice/…/app-x.scope".
+    cgroup: string,
+}
+export type Processes = {
+    -- By pid; empty while nobody watches. Made anew each time it is asked
+    -- for: read it in one g.computed. The first list of a watch has no
+    -- rates (all 0), and the second follows it at once.
+    read list: { RunningProcess },
+    -- Whose this interface is.
+    read uid: number,
+    -- Reads every `interval` seconds (2, and never under 0.25), or stops.
+    watch: (self: Processes, on: boolean, interval: number?) -> (),
+    -- Sends a signal to the process `pid` that started at `started`, never to
+    -- another that was given its pid since. true, or false and why.
+    signal: (self: Processes, pid: number, started: number, name: "term" | "kill" | "stop" | "continue" | "interrupt" | "hangup") -> (boolean, string?),
+}
+
 -- @genoma/shares: folders on other machines, mounted for the user through
 -- gvfs: Windows shares (SMB, with its part `gvfs-smb`) and SFTP. No root;
 -- the passwords are kept in the keyring by gvfs; each mount is a folder

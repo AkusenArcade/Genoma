@@ -186,7 +186,7 @@ pub(crate) fn services() -> (Services, Streams) {
         }
     };
     let streams = Streams { niri: stream, compositor: compositor_stream };
-    (Services { clock: Rc::new(Clock::new()), niri, compositor, vitals: Rc::new(Vitals::new()), power: Rc::default(), network: Rc::default(), media: Rc::default(), audio: Rc::default(), bluetooth: Rc::default(), toplevels: Rc::default(), displays: Rc::default(), gamma: Rc::default(), capture: Rc::default(), idle: Rc::default(), lock: Rc::default(), tray: Rc::default(), polkit: Rc::default(), notifications: Rc::default(), clipboard: Rc::default(), apps: Rc::default(), session: Rc::default(), spectrum: Rc::default(), brightness: Rc::default(), drives: Rc::default(), shares: Rc::default(), accounts: Rc::default(), portal: Rc::default(), localsend: Rc::default() }, streams)
+    (Services { clock: Rc::new(Clock::new()), niri, compositor, vitals: Rc::new(Vitals::new()), power: Rc::default(), network: Rc::default(), media: Rc::default(), audio: Rc::default(), bluetooth: Rc::default(), toplevels: Rc::default(), displays: Rc::default(), gamma: Rc::default(), capture: Rc::default(), idle: Rc::default(), lock: Rc::default(), tray: Rc::default(), polkit: Rc::default(), notifications: Rc::default(), clipboard: Rc::default(), apps: Rc::default(), session: Rc::default(), spectrum: Rc::default(), brightness: Rc::default(), drives: Rc::default(), processes: Rc::default(), shares: Rc::default(), accounts: Rc::default(), portal: Rc::default(), localsend: Rc::default() }, streams)
 }
 
 /// The event streams opened with the services, read once required.
@@ -307,7 +307,7 @@ pub(crate) struct Sources {
 impl Sources {
     pub(crate) fn start<D: 'static>(&mut self, wants: impl Fn(&str) -> bool, handle: &LoopHandle<'static, D>) {
         for service in
-            ["clock", "vitals", "niri", "compositor", "power", "network", "media", "audio", "bluetooth", "tray", "polkit", "notifications", "session", "spectrum", "brightness", "drives", "shares", "accounts", "portal", "localsend"]
+            ["clock", "vitals", "processes", "niri", "compositor", "power", "network", "media", "audio", "bluetooth", "tray", "polkit", "notifications", "session", "spectrum", "brightness", "drives", "shares", "accounts", "portal", "localsend"]
         {
             if !wants(service) || self.started.contains(&service) {
                 continue;
@@ -348,6 +348,19 @@ impl Sources {
                             }
                         })
                         .expect("vitals thread");
+                }
+                "processes" => {
+                    let processes = self.services.processes.clone();
+                    let (post, lists) = channel();
+                    handle
+                        .insert_source(lists, move |event, _, _| {
+                            if let ChannelEvent::Msg(list) = event {
+                                processes.apply(list);
+                            }
+                        })
+                        .expect("processes channel");
+                    // Parked until the interface watches.
+                    self.services.processes.start(post);
                 }
                 "power" => {
                     let Some(bus) = self.bus() else { continue };
