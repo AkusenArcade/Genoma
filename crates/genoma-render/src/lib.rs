@@ -1358,6 +1358,25 @@ impl DrawList {
                 // whole window was resampled soft (Obsidian, 2026-12-09).
                 i.origin = [x0, y0];
                 i.size = [(i.size[0] * s).round(), (i.size[1] * s).round()];
+            } else if i.pixels.is_empty() && !groups.contains(&i.key) && i.uv[2] > i.uv[0] && i.uv[3] > i.uv[1] {
+                // Part of a client's picture: its window without the shadow
+                // around it (`round_off`), or a viewport's source. The whole
+                // is placed as above and the part cut out of it by whole
+                // pixels. Its edges rounded alone, Chrome's 10 units of
+                // shadow were 12.5 pixels at 1.25: the window was drawn
+                // half a pixel off and soft, and jumped whenever it was
+                // drawn whole for a frame (a user's video, 2026-12-27).
+                for a in 0..2 {
+                    let whole = i.size[a] / (i.uv[a + 2] - i.uv[a]);
+                    let from = ((i.origin[a] - i.uv[a] * whole) * s).round();
+                    let grown = (whole * s).round().max(1.0);
+                    let lo = (i.origin[a] * s).round().max(from);
+                    let hi = ((i.origin[a] + i.size[a]) * s).round().min(from + grown).max(lo);
+                    i.origin[a] = lo;
+                    i.size[a] = hi - lo;
+                    i.uv[a] = (lo - from) / grown;
+                    i.uv[a + 2] = (hi - from) / grown;
+                }
             } else {
                 // Parts of one picture (a nine-slice) meet edge to edge.
                 let x1 = ((i.origin[0] + i.size[0]) * s).round();
@@ -2270,6 +2289,32 @@ mod tests {
         let grown = list.scaled(1.25);
         let i = &grown.images[0];
         assert_eq!((i.origin, i.size), ([13.0, 0.0], [938.0, 1050.0]));
+    }
+
+    /// A window's picture with its shadow cut off is drawn from the same
+    /// pixels at the same places as the whole one, wherever it stands: a
+    /// frame drawn one way and the next the other show no jump.
+    #[test]
+    fn a_grown_cut_picture_stays_on_the_wholes_pixels() {
+        for s in [1.1, 1.25, 4.0 / 3.0, 1.5, 1.75] {
+            for x in 0..40 {
+                let whole = super::Image { origin: [x as f32, 2.0], size: [1026.0, 1148.0], ..image(0.0) };
+                let mut list = super::DrawList::default();
+                list.push_image(whole);
+                let kept = list.clone().scaled(s);
+                let c = [x as f32 + 10.0, 12.0, x as f32 + 1016.0, 1140.0];
+                assert!(list.round_off(super::Layer::default(), c, 12.0));
+                let cut = list.scaled(s);
+                let (k, i) = (&kept.images[0], &cut.images[0]);
+                for a in 0..2 {
+                    // The whole's texel under each edge of the part.
+                    for (at, uv) in [(i.origin[a], i.uv[a]), (i.origin[a] + i.size[a], i.uv[a + 2])] {
+                        assert_eq!(at, at.round());
+                        assert!((at - k.origin[a] - uv * k.size[a]).abs() < 0.01, "{s} {x}: {at} shows {}", uv * k.size[a]);
+                    }
+                }
+            }
+        }
     }
 
     /// A group is drawn at the new size, so it is a new texture: its key
