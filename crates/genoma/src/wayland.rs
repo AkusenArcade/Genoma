@@ -3275,7 +3275,12 @@ impl App {
 impl App {
     fn key_of(&self, event: &KeyEvent) -> genoma_script::Key {
         let name = event.keysym.name().unwrap_or_default();
-        let name = name.strip_prefix("XK_").unwrap_or(name).to_owned();
+        // By xkb's own names, which a compositor's configuration takes too: the
+        // C headers' XK_Return is Return there, XF86XK_Calculator XF86Calculator.
+        let name = match name.strip_prefix("XF86XK_") {
+            Some(key) => format!("XF86{key}"),
+            None => name.strip_prefix("XK_").unwrap_or(name).to_owned(),
+        };
         // The text the key types, as the keymap and its layout make it; none
         // while Ctrl or Alt is held, when the key is a command.
         let m = self.modifiers;

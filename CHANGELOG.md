@@ -6,6 +6,13 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Fixed
+
+- `on_key` names a multimedia key as xkb does, `XF86Calculator`: it gave the
+  C header's `XF86XK_Calculator`, which no compositor's configuration takes.
+
 ## 0.1.55 — 2026-12-26
 
 ### Added
