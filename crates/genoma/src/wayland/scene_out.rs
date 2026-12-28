@@ -11,7 +11,7 @@ use genoma_scene::Blur;
 use smithay_client_toolkit::reexports::client::{
     Proxy, QueueHandle,
     globals::GlobalList,
-    protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm},
+    protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm::WlShm, wl_surface::WlSurface},
 };
 
 use super::{App, Ignore};
@@ -34,6 +34,8 @@ pub use protocol::{stroma_scene_manager_v1::StromaSceneManagerV1, stroma_scene_v
 pub struct SceneOut {
     pub manager: StromaSceneManagerV1,
     encoder: Encoder,
+    /// The surfaces lists were sent for.
+    surfaces: Vec<(StromaSceneV1, WlSurface)>,
     /// The 1×1 transparent picture every listed surface shows.
     pub pixel: WlBuffer,
     /// The timing entries told to the compositor, as told (version 2):
@@ -66,16 +68,34 @@ impl SceneOut {
         let pixel = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, Ignore);
         pool.destroy();
         log::info!("the compositor draws the layer surfaces' lists (stroma-scene-v1)");
-        Some(SceneOut { manager, encoder: Encoder::default(), pixel, told: [None; TIMED.len()], told_look: None, told_soften: Default::default() })
+        Some(SceneOut { manager, encoder: Encoder::default(), surfaces: Vec::new(), pixel, told: [None; TIMED.len()], told_look: None, told_soften: Default::default() })
     }
 
-    /// A frame's list sent for `scene`, with the resources it names that
+    /// A frame's list sent for `scene`, `surface`'s, with the resources it names that
     /// the compositor has not had yet. Applied on the surface's next commit.
-    pub fn send(&mut self, scene: &StromaSceneV1, list: &DrawList, blurs: &[Blur], glass: genoma_script::Glass, scale: f64) -> Result<(), String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn send(&mut self, scene: &StromaSceneV1, surface: &WlSurface, list: &DrawList, blurs: &[Blur], glass: genoma_script::Glass, scale: f64) -> Result<(), String> {
         self.tell_timing();
         self.tell_look();
         self.tell_soften();
-        let (bytes, resources) = self.encoder.encode(list);
+        let now = std::time::Instant::now();
+        // Surfaces gone since: what they alone showed ages from here.
+        let encoder = &mut self.encoder;
+        self.surfaces.retain(|(s, of)| {
+            let there = of.is_alive();
+            if !there {
+                encoder.gone(s.id().protocol_id(), now);
+                s.destroy();
+            }
+            there
+        });
+        if !self.surfaces.iter().any(|(s, _)| s == scene) {
+            self.surfaces.push((scene.clone(), surface.clone()));
+        }
+        let (bytes, resources) = self.encoder.encode_for(scene.id().protocol_id(), list, now);
+        for (kind, key) in self.encoder.stale(now) {
+            self.manager.forget(kind as u32, (key >> 32) as u32, key as u32);
+        }
         for r in resources {
             let fd = sealed(&r.bytes).map_err(|e| e.to_string())?;
             self.manager.resource(r.kind as u32, (r.key >> 32) as u32, r.key as u32, std::os::fd::AsFd::as_fd(&fd), r.bytes.len() as u32);

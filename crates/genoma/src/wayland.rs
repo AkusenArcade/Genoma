@@ -2837,7 +2837,7 @@ impl App {
                     s.pixel_attached = true;
                 }
                 let glass = self.glass_told.and_then(|g| g.get_untracked()).unwrap_or_default();
-                if let Err(e) = out.send(listed, &list, s.scene.borrow().blur_shapes(), glass, s.scale) {
+                if let Err(e) = out.send(listed, &wl, &list, s.scene.borrow().blur_shapes(), glass, s.scale) {
                     log::error!("surface {}: list not sent: {e}", s.id);
                 }
                 wl.commit();

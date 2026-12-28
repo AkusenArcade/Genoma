@@ -167,3 +167,26 @@ fn a_list_cut_short_is_an_error_not_a_panic() {
         assert!(d.decode(&bytes[..cut]).is_err());
     }
 }
+
+/// What no surface shows any more is told to go, once and not at once; what
+/// one still shows stays however old, and what was let go is sent again.
+#[test]
+fn what_no_surface_shows_is_let_go() {
+    use std::time::{Duration, Instant};
+    let fonts = fonts();
+    let (full, empty) = (list(&fonts), DrawList::default());
+    let mut e = Encoder::default();
+    let t = Instant::now();
+    let at = |s: u64| t + Duration::from_secs(s);
+    let sent = e.encode_for(1, &full, at(0)).1.len();
+    assert!(sent > 0);
+    assert!(e.encode_for(2, &full, at(0)).1.is_empty());
+    e.encode_for(1, &empty, at(1));
+    assert!(e.stale(at(60)).is_empty(), "the other still shows it");
+    e.gone(2, at(61));
+    assert!(e.stale(at(70)).is_empty(), "too soon");
+    assert_eq!(e.stale(at(90)).len(), sent);
+    assert!(e.stale(at(120)).is_empty(), "told once");
+    assert_eq!(e.encode_for(1, &full, at(121)).1.len(), sent, "named again, sent again");
+    assert!(e.stale(at(200)).is_empty());
+}

@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Fixed
+
+- On Stroma, a shell's pictures, shapes and fields that nothing shows any
+  more are let go of in the compositor after 20 seconds: kept for as long
+  as the shell ran, each wallpaper shown left some 19 MB there.
+
 ## 0.1.60 — 2026-12-28
 
 ### Added

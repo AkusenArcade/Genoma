@@ -12,6 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -57,23 +58,81 @@ pub struct Resource {
     pub bytes: Vec<u8>,
 }
 
-/// Lists encoded for one receiver: it remembers what that receiver has.
+/// How long a resource no surface shows is kept by the receiver: what comes
+/// back soon (a glyph's glow, a cell closed and opened) is not sent twice.
+const KEPT: Duration = Duration::from_secs(20);
+/// How often what has aged is looked for.
+const SWEEP: Duration = Duration::from_secs(5);
+
+/// Lists encoded for one receiver: it remembers what that receiver has, and
+/// says what it can let go of (`stale`). An animated shape is a mesh of its
+/// own at every frame, a wallpaper tens of megabytes: never let go of, they
+/// were a gigabyte in the compositor after some hours (2026-12-28).
 #[derive(Default)]
 pub struct Encoder {
-    sent: HashSet<(Kind, u64)>,
+    /// What was sent, and when a surface last stopped showing it.
+    sent: HashMap<(Kind, u64), Option<Instant>>,
+    /// What each surface's last list names.
+    shown: HashMap<u32, Vec<(Kind, u64)>>,
+    swept: Option<Instant>,
 }
 
 impl Encoder {
     /// The list's bytes, and the resources the receiver needs first.
     pub fn encode(&mut self, list: &DrawList) -> (Vec<u8>, Vec<Resource>) {
-        let mut e = Enc { out: W::default(), sent: &mut self.sent, new: Vec::new() };
+        self.encode_for(0, list, Instant::now())
+    }
+
+    /// The same for one of several surfaces, whose last list this replaces.
+    pub fn encode_for(&mut self, surface: u32, list: &DrawList, now: Instant) -> (Vec<u8>, Vec<Resource>) {
+        let mut e = Enc { out: W::default(), sent: &mut self.sent, named: Vec::new(), new: Vec::new() };
         e.list(list);
-        (e.out.0, e.new)
+        let (bytes, named, new) = (e.out.0, e.named, e.new);
+        self.replace(surface, Some(named), now);
+        (bytes, new)
+    }
+
+    /// A surface gone: it shows nothing any more.
+    pub fn gone(&mut self, surface: u32, now: Instant) {
+        self.replace(surface, None, now);
+    }
+
+    fn replace(&mut self, surface: u32, named: Option<Vec<(Kind, u64)>>, now: Instant) {
+        let before = match named {
+            Some(n) => self.shown.insert(surface, n),
+            None => self.shown.remove(&surface),
+        };
+        for key in before.into_iter().flatten() {
+            if let Some(left) = self.sent.get_mut(&key) {
+                *left = Some(now);
+            }
+        }
+    }
+
+    /// What no surface has shown for a while, for the receiver to forget:
+    /// named again, it is sent again. Looked for every few seconds at most.
+    pub fn stale(&mut self, now: Instant) -> Vec<(Kind, u64)> {
+        if self.swept.is_some_and(|at| now.saturating_duration_since(at) < SWEEP) {
+            return Vec::new();
+        }
+        self.swept = Some(now);
+        let shown: HashSet<&(Kind, u64)> = self.shown.values().flatten().collect();
+        let old: Vec<(Kind, u64)> = self
+            .sent
+            .iter()
+            .filter(|(key, left)| left.is_some_and(|at| now.saturating_duration_since(at) >= KEPT) && !shown.contains(key))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in &old {
+            self.sent.remove(key);
+        }
+        old
     }
 
     /// The receiver lost everything (it reconnected): send it all again.
     pub fn reset(&mut self) {
         self.sent.clear();
+        self.shown.clear();
     }
 }
 
@@ -215,14 +274,16 @@ impl W {
 
 struct Enc<'a> {
     out: W,
-    sent: &'a mut HashSet<(Kind, u64)>,
+    sent: &'a mut HashMap<(Kind, u64), Option<Instant>>,
+    named: Vec<(Kind, u64)>,
     new: Vec<Resource>,
 }
 
 impl Enc<'_> {
     /// `key` of `kind` named; its bytes made and queued only if new.
     fn resource(&mut self, kind: Kind, key: u64, make: impl FnOnce(&mut W)) {
-        if self.sent.insert((kind, key)) {
+        self.named.push((kind, key));
+        if self.sent.insert((kind, key), None).is_none() {
             let mut w = W::default();
             make(&mut w);
             self.new.push(Resource { kind, key, bytes: w.0 });
