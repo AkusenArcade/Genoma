@@ -6,6 +6,14 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- `g.timer { beat = true }`: ticks on the beat that motion held to a rate
+  (`fps`) keeps, so a simulation stepped by the script moves evenly and is
+  drawn in the same frames as the rest.
+
 ## 0.1.59 — 2026-12-27
 
 ### Fixed

@@ -142,12 +142,28 @@ fn held(now: Instant, wait: f32, fps: f32) -> Duration {
     if fps <= 0.0 {
         return Duration::from_secs_f32(wait);
     }
+    on_beat(beat_time(now), f64::from(wait.max(1.0 / fps.max(1.0))), 1.0 / f64::from(fps.max(BEAT)))
+}
+
+/// Seconds since the shared beat began.
+fn beat_time(now: Instant) -> f64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let t = now.saturating_duration_since(*START.get_or_init(|| now)).as_secs_f64();
-    let beat = 1.0 / f64::from(fps.max(BEAT));
-    let due = t + f64::from(wait.max(1.0 / fps.max(1.0)));
-    // The beat nearest to it: at the least half of one away.
-    Duration::from_secs_f64(((due / beat).round() * beat - t).max(0.0))
+    now.saturating_duration_since(*START.get_or_init(|| now)).as_secs_f64()
+}
+
+/// From `t`, how long until the beat nearest to `wait` seconds later: at the
+/// least half of one away.
+fn on_beat(t: f64, wait: f64, beat: f64) -> Duration {
+    Duration::from_secs_f64((((t + wait) / beat).round() * beat - t).max(0.0))
+}
+
+/// How long until a script's step taken every `every` seconds on the same
+/// beat (`g.timer`'s `beat`): what it moves is drawn with everything else
+/// held to a rate, not in frames of its own between theirs, and a step that
+/// came late does not put off the ones after it.
+pub fn until_beat(now: Instant, every: Duration) -> Duration {
+    let every = every.as_secs_f64();
+    on_beat(beat_time(now), every, every.min(1.0 / f64::from(BEAT)))
 }
 
 /// Per-node state, kept as taffy's node context.
@@ -7474,6 +7490,16 @@ mod tests {
             let after = outer.origin[i] + outer.size[i] - inner.origin[i] - inner.size[i];
             assert_eq!(before, after, "centred on axis {i}: {before} and {after}");
             assert!((inner.size[i] - 22.1 * 1.5).abs() <= 1.0, "within a pixel of its size: {}", inner.size[i]);
+        }
+    }
+
+    #[test]
+    fn a_step_on_the_beat_keeps_to_it_when_it_comes_late() {
+        let beat = 1.0 / 60.0;
+        for (every, late) in [(1.0, 0.0), (1.0, 0.3), (1.0, -0.05), (2.0, 0.3)] {
+            let t = (100.0 + late) * beat;
+            let next = (t + on_beat(t, every * beat, beat).as_secs_f64()) / beat;
+            assert!((next - (100.0 + every)).abs() < 1e-3, "every {every}, late {late}: {next}");
         }
     }
 }

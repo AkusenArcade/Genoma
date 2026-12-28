@@ -442,10 +442,10 @@ g.crossing("theme", fn): what fn changes reaches every binding once, and the col
 ### `g.timer`
 
 ```luau
-timer: (t: { every: number, on_tick: () -> () }) -> Stoppable
+timer: (t: { every: number, beat: boolean?, on_tick: () -> () }) -> Stoppable
 ```
 
-g.timer { every = seconds, on_tick = fn }.
+g.timer { every = seconds, on_tick = fn }. With `beat = true` the ticks fall on the beat `fps` keeps, at most sixty a second: for a simulation stepped by the script, whose motion is then drawn evenly and in the same frames as the rest.
 
 ### `g.after`
 

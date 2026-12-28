@@ -774,8 +774,11 @@ export type G = {
     -- and the colours they set cross over that timing.
     crossing: (timing: string, f: () -> ()) -> (),
 
-    -- g.timer { every = seconds, on_tick = fn }.
-    timer: (t: { every: number, on_tick: () -> () }) -> Stoppable,
+    -- g.timer { every = seconds, on_tick = fn }. With `beat = true` the ticks
+    -- fall on the beat `fps` keeps, at most sixty a second: for a simulation
+    -- stepped by the script, whose motion is then drawn evenly and in the
+    -- same frames as the rest.
+    timer: (t: { every: number, beat: boolean?, on_tick: () -> () }) -> Stoppable,
     -- g.after(seconds, fn): once, later.
     after: (seconds: number, f: () -> ()) -> Stoppable,
     -- g.now(): seconds since the interface loaded.

@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use calloop::RegistrationToken;
@@ -325,21 +325,25 @@ impl UserData for Timer {
 }
 
 /// `g.timer { every = 2, on_tick = function() … end }`: for a value only
-/// polling can give, at the interval the service declares.
+/// polling can give, at the interval the service declares. With `beat = true`
+/// its ticks fall on the beat that motion held to a rate (`fps`) keeps, for a
+/// simulation stepped by the script.
 pub fn timer(host: &HostRef, t: Table) -> mlua::Result<Timer> {
     let every: f64 = t.get("every")?;
     if !(every > 0.0) {
         return Err(err("g.timer: every is seconds, above 0"));
     }
     let on_tick: Function = t.get("on_tick")?;
+    let beat = t.get::<Option<bool>>("beat")?.unwrap_or(false);
     let every = Duration::from_secs_f64(every);
+    let next = move || if beat { genoma_scene::until_beat(Instant::now(), every) } else { every };
     let stop = Stop::new(host);
     let owner = stop.owner;
     stop.hold(host.timer(
-        every,
+        next(),
         Box::new(move || {
             call(&on_tick, "g.timer", (), owner);
-            Some(every)
+            Some(next())
         }),
     ));
     Ok(Timer(stop))
