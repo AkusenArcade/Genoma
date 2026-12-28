@@ -6,13 +6,15 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
-## Unreleased
+## 0.1.60 — 2026-12-28
 
 ### Added
 
 - `g.timer { beat = true }`: ticks on the beat that motion held to a rate
   (`fps`) keeps, so a simulation stepped by the script moves evenly and is
   drawn in the same frames as the rest.
+- For compositors: `Profile::stages()` in genoma-render gives a matrix ICC
+  profile's curves and matrix, for a display engine to apply.
 
 ## 0.1.59 — 2026-12-27
 
