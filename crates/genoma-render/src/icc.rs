@@ -99,6 +99,14 @@ impl Profile {
         Ok(Profile { name, matrix: matrix.map(|r| r.map(|v| v as f32)), cube: None, curves })
     }
 
+    /// What the pass does, for a display engine to do in its place: a
+    /// linear BT.709 colour through the matrix (by rows), encoded with
+    /// gamma 2.2, then through a curve a channel, its entries evenly
+    /// spaced. None for a table profile, whose cube comes between.
+    pub fn stages(&self) -> Option<(&[[f32; 3]; 3], &[[f32; 4]])> {
+        self.cube.is_none().then_some((&self.matrix, &self.curves[..]))
+    }
+
     /// One pixel as the pass writes it, without its dither: SDR-encoded
     /// (gamma 2.2, or the piecewise sRGB curve when `srgb`) BT.709 to the
     /// panel's signal. For a cursor plane, and for tests.
