@@ -692,6 +692,9 @@ struct Animation {
     /// past 131072) an f32 step smaller than half its spacing was lost, and
     /// a spring stopped short of its target, asking for frames for ever.
     spring: Option<(Vec<f64>, Vec<f64>)>,
+    /// A spring whose node is not present: the time it has been stepped to.
+    /// It is owed what passes from then, given at once when the node is back.
+    owed: Option<Instant>,
 }
 
 /// Whether moving `prop` from `a` to `b` changes nothing anyone can see: a
@@ -1889,7 +1892,7 @@ impl Scene {
                     let v = carried.filter(|v| v.len() == x.len()).unwrap_or_else(|| vec![0.0; x.len()]);
                     (x, v)
                 });
-                self.animations.push(Animation { node, prop, from, to: value, start: Instant::now(), timing, spring });
+                self.animations.push(Animation { node, prop, from, to: value, start: Instant::now(), timing, spring, owed: None });
                 self.dirty = true;
                 return Ok(());
             }
@@ -2629,11 +2632,15 @@ impl Scene {
         // in nothing visible (a closed cell's panel, inside something of no
         // size) waits, its clock running, and goes on where it should be
         // once it is seen again. One on a node growing from nothing counts,
-        // as what holds it is seen.
+        // as what holds it is seen; one on a node that is not present does
+        // not, whatever holds it.
         let mut waiting_unseen = 0;
         for mut a in animations {
             if !self.moves(&a) {
                 waiting_unseen += 1;
+                if a.spring.is_some() && !self.present(a.node) {
+                    a.owed.get_or_insert(now.checked_sub(Duration::from_secs_f32(dt.min(1.0 / 30.0))).unwrap_or(now));
+                }
                 running.push(a);
                 continue;
             }
@@ -2644,9 +2651,12 @@ impl Scene {
                 if !waiting {
                     let target: Vec<f64> = components(&a.to).into_iter().map(f64::from).collect();
                     // After a quiet spell the last step can be seconds old; a
-                    // spring moves at most a frame's worth at a time.
-                    let sdt = f64::from(dt.min(1.0 / 30.0));
-                    let steps = ((sdt / (1.0 / 480.0)).ceil() as usize).clamp(1, 64);
+                    // spring moves at most a frame's worth at a time. One
+                    // whose node was away moves by all it missed: it is
+                    // where it would be, not setting off late.
+                    let missed = a.owed.take().map(|t| now.saturating_duration_since(t.max(a.start + Duration::from_secs_f64(a.timing.delay.max(0.0)))).as_secs_f64().min(5.0));
+                    let sdt = missed.unwrap_or(f64::from(dt.min(1.0 / 30.0)));
+                    let steps = ((sdt / (1.0 / 480.0)).ceil() as usize).clamp(1, if missed.is_some() { 2400 } else { 64 });
                     let h = sdt / steps as f64;
                     for _ in 0..steps {
                         for i in 0..x.len() {
@@ -2919,6 +2929,11 @@ impl Scene {
         self.tree.get_node_context(node).is_some_and(|n| n.present && n.laid_frame == self.frame && n.bounds[2] > 0.0 && n.bounds[3] > 0.0)
     }
 
+    /// Whether `node` is in the layout (`present`), shown or not.
+    fn present(&self, node: NodeId) -> bool {
+        self.tree.get_node_context(node).is_some_and(|n| n.present)
+    }
+
     /// Whether a transition has something to show: its node is seen, or
     /// what holds it is. A width or a height may be all that keeps what
     /// holds it from being seen: a box as large as its content, with
@@ -2926,6 +2941,9 @@ impl Scene {
     fn moves(&self, a: &Animation) -> bool {
         if self.seen(a.node) {
             return true;
+        }
+        if !self.present(a.node) {
+            return false;
         }
         let mut node = a.node;
         while let Some(p) = self.parent(node) {
@@ -7275,6 +7293,37 @@ mod tests {
         let _ = scene.draw_list(1.0);
         scene.set(shoot, Prop::Width, Value::Number(40.0), Some(grow)).unwrap();
         assert!(!scene.advance(Instant::now() + Duration::from_millis(16), 1.0).moving, "closed, it waits");
+    }
+
+    /// A node taken out of the layout asks for no frames, though what holds
+    /// it is seen; back, its transitions are where they would have been.
+    #[test]
+    fn a_node_not_present_asks_for_no_frames_and_comes_back_on_time() {
+        let curve = Timing { duration: 0.4, curve: genoma_core::timing::Curve::LINEAR, delay: 0.0, spring: None };
+        for springs in [true, false] {
+            let (mut scene, n, spring) = spring_scene();
+            let timing = if springs { spring } else { curve };
+            let t0 = Instant::now();
+            scene.advance(t0, 1.0);
+            scene.set(n, Prop::Present, Value::Bool(false), None).unwrap();
+            scene.layout(Some(200.0), Some(100.0));
+            let _ = scene.draw_list(1.0);
+            scene.set(n, Prop::OffsetX, Value::Number(100.0), Some(timing)).unwrap();
+            assert_eq!(scene.advance(t0 + Duration::from_millis(16), 1.0), Motion::default(), "not present, it asks for nothing");
+            assert!(!scene.transitions_seen());
+            // Back halfway: neither at its start nor at its end.
+            scene.set(n, Prop::Present, Value::Bool(true), None).unwrap();
+            assert!(scene.advance(t0 + Duration::from_millis(100), 1.0).moving, "back, it moves");
+            let at = offset(&scene, n);
+            assert!(at > 15.0 && at < 100.0, "on its way, springs {springs}: {at}");
+            // Away again and back long after: there already.
+            scene.set(n, Prop::Present, Value::Bool(false), None).unwrap();
+            scene.advance(t0 + Duration::from_millis(116), 1.0);
+            scene.set(n, Prop::Present, Value::Bool(true), None).unwrap();
+            scene.advance(t0 + Duration::from_secs(20), 1.0);
+            assert_eq!(offset(&scene, n), 100.0, "there already, springs {springs}");
+            assert!(!scene.transitioning());
+        }
     }
 
     #[test]
