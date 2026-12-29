@@ -2638,10 +2638,23 @@ impl Scene {
         for mut a in animations {
             if !self.moves(&a) {
                 waiting_unseen += 1;
-                if a.spring.is_some() && !self.present(a.node) {
-                    a.owed.get_or_insert(now.checked_sub(Duration::from_secs_f32(dt.min(1.0 / 30.0))).unwrap_or(now));
+                // Over by now, it is where it was going: kept, a shell's
+                // closed panels held over a thousand of them, looked at
+                // every frame.
+                let over = if a.spring.is_none() {
+                    now.saturating_duration_since(a.start).as_secs_f64() >= a.timing.delay + a.timing.duration
+                } else if !self.present(a.node) {
+                    let since = *a.owed.get_or_insert(now.checked_sub(Duration::from_secs_f32(dt.min(1.0 / 30.0))).unwrap_or(now));
+                    now.saturating_duration_since(since).as_secs_f64() >= a.timing.delay.max(0.0) + 5.0
+                } else {
+                    false
+                };
+                if over {
+                    waiting_unseen -= 1;
+                    let _ = self.apply(a.node, a.prop, a.to.clone());
+                } else {
+                    running.push(a);
                 }
-                running.push(a);
                 continue;
             }
             // A spring integrates; it is done when it is within a quarter
@@ -7293,6 +7306,27 @@ mod tests {
         let _ = scene.draw_list(1.0);
         scene.set(shoot, Prop::Width, Value::Number(40.0), Some(grow)).unwrap();
         assert!(!scene.advance(Instant::now() + Duration::from_millis(16), 1.0).moving, "closed, it waits");
+    }
+
+    /// What waited unseen past its end is where it was going, and is kept no
+    /// longer.
+    #[test]
+    fn a_transition_over_while_unseen_is_not_kept() {
+        let curve = Timing { duration: 0.2, curve: genoma_core::timing::Curve::LINEAR, delay: 0.1, spring: None };
+        for (springs, before, after) in [(false, 250, 350), (true, 4000, 6000)] {
+            let (mut scene, n, spring) = spring_scene();
+            scene.set(n, Prop::Present, Value::Bool(false), None).unwrap();
+            scene.layout(Some(200.0), Some(100.0));
+            let _ = scene.draw_list(1.0);
+            scene.set(n, Prop::OffsetX, Value::Number(100.0), Some(if springs { spring } else { curve })).unwrap();
+            let t0 = Instant::now();
+            scene.advance(t0, 1.0);
+            scene.advance(t0 + Duration::from_millis(before), 1.0);
+            assert!(scene.transitioning(), "not over yet, springs {springs}");
+            assert_eq!(scene.advance(t0 + Duration::from_millis(after), 1.0), Motion::default());
+            assert!(!scene.transitioning(), "over, springs {springs}");
+            assert_eq!(offset(&scene, n), 100.0);
+        }
     }
 
     /// A node taken out of the layout asks for no frames, though what holds

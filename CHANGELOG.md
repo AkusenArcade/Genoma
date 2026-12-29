@@ -13,6 +13,8 @@ changes what a shell sees.
 - A transition on a node that is not `present` no longer asks for
   frames while what holds it is seen. Back in the layout, a spring is where
   it would have been instead of setting off late.
+- A transition that ends while nothing shows it is dropped, where it was
+  going: a shell's closed panels kept over a thousand, looked at every frame.
 - On Stroma, a shell's pictures, shapes and fields that nothing shows any
   more are let go of in the compositor after 20 seconds: kept for as long
   as the shell ran, each wallpaper shown left some 19 MB there.
