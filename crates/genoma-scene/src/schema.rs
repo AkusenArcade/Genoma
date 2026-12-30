@@ -284,7 +284,7 @@ pub const PROPS: &[PropInfo] = &[
     p("mark_color", Prop::MarkColor, Ty::Color, false, "The colour of the characters `marks` names."),
     p("runs", Prop::Runs, Ty::Runs, false, "Stretches of the text set apart, characters counted from 1, `to` included: each may set its own weight, italic, font, size (on the text's lines), colour, or strike it through. The words a line makes bold, italic or code."),
     p("ellipsize", Prop::Ellipsize, Ty::Choice(&["end", "middle", "start"]), false, "Where a text cut by its `max_width` loses its letters: at the end, the default, or in the middle, so a file name keeps its beginning and its extension."),
-    p("text_align", Prop::TextAlign, Ty::Choice(&["start", "center", "end"]), false, "Where each line of a text sits within its `max_width`: a paragraph centred under a title."),
+    p("text_align", Prop::TextAlign, Ty::Choice(&["start", "center", "end"]), false, "Where each line of a text sits within its `max_width`: a paragraph centred under a title. Unset, each line starts where it is read from: a line in Hebrew or Arabic at the right."),
     p("color", Prop::Color, Ty::Color, true, "Text colour."),
     p("shadow", Prop::Shadow, Ty::Color, true, "A shadow in this colour. A text's: its glyphs blurred under it, so a name reads over whatever moves behind it. A capsule's: as CSS's box-shadow, its shape moved, grown and blurred, outside it only (a glass fill does not darken over it); a coloured one with no offset is a glow."),
     p("shadow_blur", Prop::ShadowBlur, Ty::Number, true, "The shadow's radius."),

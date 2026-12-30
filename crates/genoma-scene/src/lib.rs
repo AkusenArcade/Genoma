@@ -1521,6 +1521,22 @@ impl Scene {
                 moved = true;
             }
         }
+        // Left and Right go where they point. In a line read from right to
+        // left the text goes on to the left.
+        let name = match name {
+            "Left" | "KP_Left" | "Right" | "KP_Right" => {
+                let rtl = match page::parts(n) {
+                    Some((page, edit, look)) => page.rtl(&mut fonts, &look, edit),
+                    None => n.edit.as_ref().is_some_and(|e| !e.text().is_empty()) && page::reads_left(&shape(&mut fonts, n)),
+                };
+                match (rtl, name) {
+                    (false, _) => name,
+                    (true, "Left" | "KP_Left") => "Right",
+                    (true, _) => "Left",
+                }
+            }
+            _ => name,
+        };
         drop(fonts);
         let n = self.tree.get_node_context_mut(node)?;
         let out = if moved {
@@ -3689,6 +3705,28 @@ fn shape(fonts: &mut ct::FontSystem, n: &mut Node) -> Arc<ct::Buffer> {
     buffer
 }
 
+/// A shaped text's lines placed in a box `room` wide: those read from right
+/// to left start at its right side, the others at its left. With how far
+/// across the box they are drawn. cosmic-text places them in the width a
+/// text may take, not the one it took, which is its box.
+fn to_the_right(fonts: &mut ct::FontSystem, n: &mut Node, room: f32) -> (Arc<ct::Buffer>, f32) {
+    let (max, aligned) = (n.max_width, n.text_align != 0);
+    let Some(buffer) = n.buffer.as_mut() else { return (shape(fonts, n), 0.0) };
+    if aligned || !buffer.layout_runs().any(|r| r.rtl) {
+        return (buffer.clone(), 0.0);
+    }
+    // No narrower than its widest line and no wider than it was cut to:
+    // its lines break where they did.
+    let widest = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max).ceil();
+    let width = room.min(max.unwrap_or(f32::INFINITY)).max(widest);
+    if buffer.size().0 != Some(width) {
+        let b = Arc::make_mut(buffer);
+        b.set_size(Some(width), None);
+        b.shape_until_scroll(fonts, false);
+    }
+    (buffer.clone(), room - width)
+}
+
 /// Where the caret stands before byte `at` of a one-line buffer, logical
 /// units from the line's start.
 fn caret_x(buffer: &ct::Buffer, at: usize) -> f32 {
@@ -3749,7 +3787,10 @@ fn draw_field(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout
     let width = if empty { 0.0 } else { buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max) };
     let Some(edit) = n.edit.as_mut() else { return };
     // The line scrolls under the caret, and never leaves room empty past
-    // its end while some of it is out of sight before.
+    // its end while some of it is out of sight before. One read from right
+    // to left starts at the right: the room it leaves is before it, a
+    // scroll below 0. So does an empty field whose placeholder is.
+    let rtl = page::reads_left(&buffer);
     let mut scroll = edit.scroll;
     if caret - scroll > room - 1.0 {
         scroll = caret - room + 1.0;
@@ -3760,7 +3801,7 @@ fn draw_field(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout
     if width - scroll < room - 1.0 {
         scroll = width - room + 1.0;
     }
-    edit.scroll = scroll.max(0.0);
+    edit.scroll = if rtl { scroll.max((width - room + 1.0).min(0.0)) } else { scroll.max(0.0) };
     let left = left0 - edit.scroll;
     let saved = out.clip;
     out.clip = [
@@ -3770,11 +3811,13 @@ fn draw_field(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout
         saved[3].min((origin[1] + layout.size.height) * scale),
     ];
     let px = |v: f32| (v * scale).round();
+    let stretches = |a: usize, b: usize| buffer.layout_runs().next().map_or(Vec::new(), |run| page::stretches(&run, a, b));
     if let Some((a, b)) = display.selection {
-        let (x0, x1) = (x_at(a), x_at(b));
         let colour = if n.selection_color[3] > 0.0 { n.selection_color } else { [n.color[0], n.color[1], n.color[2], n.color[3] * 0.25] };
-        let rect = flat([px(left + x0), px(top)], [px(left + x1) - px(left + x0), px(line)], 2.0 * scale, fade(colour), out);
-        out.list.push_rect(rect);
+        for (x0, x1) in stretches(a, b) {
+            let rect = flat([px(left + x0), px(top)], [px(left + x1) - px(left + x0), px(line)], 2.0 * scale, fade(colour), out);
+            out.list.push_rect(rect);
+        }
     }
     let colour = match (empty, n.placeholder_color[3] > 0.0) {
         (true, true) => n.placeholder_color,
@@ -3786,13 +3829,18 @@ fn draw_field(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout
         // Its letters in the middle of the line, as a text's; the caret and
         // the selection keep the line.
         let shift = optical_shift(fonts.db(), &buffer);
-        out.list.push_text(Text { buffer: buffer.clone(), origin: [px(left0 - if empty { 0.0 } else { edit.scroll }), text_top(top + shift, &buffer, scale)], scale, color: fade(colour), clip: out.clip }, [shown * scale, line * scale]);
+        out.list.push_text(Text { buffer: buffer.clone(), origin: [px(match (empty, rtl) {
+            (true, true) => left0 + room - 1.0 - shown,
+            (true, false) => left0,
+            _ => left,
+        }), text_top(top + shift, &buffer, scale)], scale, color: fade(colour), clip: out.clip }, [shown * scale, line * scale]);
     }
     let hair = scale.round().max(1.0);
     if let Some((a, b)) = display.composing {
-        let (x0, x1) = (x_at(a), x_at(b));
-        let rect = flat([px(left + x0), px(top + line) - hair], [px(left + x1) - px(left + x0), hair], 0.0, fade(n.color), out);
-        out.list.push_rect(rect);
+        for (x0, x1) in stretches(a, b) {
+            let rect = flat([px(left + x0), px(top + line) - hair], [px(left + x1) - px(left + x0), hair], 0.0, fade(n.color), out);
+            out.list.push_rect(rect);
+        }
     }
     n.caret_rect = Some([left + caret, top, 1.0, line]);
     if n.focused {
@@ -5815,7 +5863,8 @@ fn collect_turned(
                     n.buffer = None;
                 }
             }
-            let buffer = shape(fonts, n);
+            shape(fonts, n);
+            let (buffer, across) = to_the_right(fonts, n, layout.size.width - layout.padding.left - layout.padding.right);
             // On a whole pixel, as the box it is centred in is, its letters
             // in the middle of their lines whatever the face. A box centred
             // in its parent can be drawn a pixel shorter or taller than its
@@ -5826,7 +5875,7 @@ fn collect_turned(
             let snapped = if ((room - lines) * scale).abs() <= 1.0 + 1e-3 { (room - lines) / 2.0 } else { 0.0 };
             let shift = optical_shift(fonts.db(), &buffer) + snapped;
             let at = [
-                ((origin[0] + layout.padding.left) * scale).round(),
+                ((origin[0] + layout.padding.left + across) * scale).round(),
                 text_top(origin[1] + layout.padding.top + shift, &buffer, scale),
             ];
             // Lit by a gradient: rasterised with it, as tilted text is.

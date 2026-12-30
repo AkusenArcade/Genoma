@@ -6,6 +6,17 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Fixed
+
+- Text read from right to left (Hebrew, Arabic). A label with a `max_width`
+  is drawn in its own box, not to the right of it, and one with room to spare
+  starts at its right side. In a `g.field` the text starts at the right, the
+  caret, a press and the selection are where the letters are, in a line
+  written both ways too, and Left and Right go where they point (by the
+  direction of the whole line, as elsewhere). A letter with its marks is one.
+
 ## 0.1.63 — 2026-12-30
 
 ### Added

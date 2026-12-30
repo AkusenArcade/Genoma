@@ -94,7 +94,7 @@ Each takes the properties below; a property given a function is a binding, re-ru
 | `mark_color` | colour |  | The colour of the characters `marks` names. |
 | `runs` | { run } |  | Stretches of the text set apart, characters counted from 1, `to` included: each may set its own weight, italic, font, size (on the text's lines), colour, or strike it through. The words a line makes bold, italic or code. |
 | `ellipsize` | "end" \| "middle" \| "start" |  | Where a text cut by its `max_width` loses its letters: at the end, the default, or in the middle, so a file name keeps its beginning and its extension. |
-| `text_align` | "start" \| "center" \| "end" |  | Where each line of a text sits within its `max_width`: a paragraph centred under a title. |
+| `text_align` | "start" \| "center" \| "end" |  | Where each line of a text sits within its `max_width`: a paragraph centred under a title. Unset, each line starts where it is read from: a line in Hebrew or Arabic at the right. |
 | `color` | colour | yes | Text colour. |
 | `shadow` | colour | yes | A shadow in this colour. A text's: its glyphs blurred under it, so a name reads over whatever moves behind it. A capsule's: as CSS's box-shadow, its shape moved, grown and blurred, outside it only (a glass fill does not darken over it); a coloured one with no offset is a glow. |
 | `shadow_blur` | number | yes | The shadow's radius. |

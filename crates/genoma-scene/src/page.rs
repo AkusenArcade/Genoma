@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use genoma_render::{Text, cosmic_text as ct};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Node, Out, TextStyle, field::Editor, flat, optical_shift};
 
@@ -278,6 +279,12 @@ impl Page {
         }
     }
 
+    /// Whether the caret's line is read from right to left.
+    pub fn rtl(&mut self, fonts: &mut ct::FontSystem, look: &Look<'_>, edit: &Editor) -> bool {
+        let buffer = self.shape(self.line_of(edit.caret()), fonts, look, edit);
+        reads_left(&buffer)
+    }
+
     /// The start or the end of the caret's row.
     pub fn row_end(&mut self, end: bool, fonts: &mut ct::FontSystem, look: &Look<'_>, edit: &Editor) -> (usize, bool) {
         let spot = self.spot(edit.caret(), edit.upstream, fonts, look, edit);
@@ -361,6 +368,12 @@ impl Page {
     }
 }
 
+/// Whether a one-line buffer is read from right to left: as its first letter
+/// that says so is.
+pub fn reads_left(buffer: &ct::Buffer) -> bool {
+    buffer.layout_runs().next().is_some_and(|r| r.rtl)
+}
+
 /// Where each row of a line begins and ends, bytes of the line: a row ends
 /// where the next begins.
 fn rows(buffer: &ct::Buffer) -> Vec<(usize, usize)> {
@@ -387,31 +400,123 @@ fn row_of(buffer: &ct::Buffer, at: usize, upstream: bool) -> usize {
     if upstream && row > 0 && rows[row].0 == at { row - 1 } else { row }
 }
 
-/// Where the caret stands before byte `at` in a row, logical units from the
-/// row's start.
-pub fn caret_in(run: &ct::LayoutRun<'_>, at: usize) -> f32 {
-    let mut end = 0.0f32;
-    for g in run.glyphs.iter() {
-        if at <= g.start {
-            return g.x;
-        }
-        // Inside a cluster (a ligature): a share of its width.
-        if at < g.end {
-            return g.x + g.w * (at - g.start) as f32 / (g.end - g.start).max(1) as f32;
-        }
-        end = end.max(g.x + g.w);
+/// What one or more characters are drawn as, in one piece: a letter with its
+/// marks, two joined into one shape. Bytes of the line, and its two edges,
+/// logical units from the row's start.
+#[derive(Clone, Copy)]
+struct Cluster {
+    from: usize,
+    to: usize,
+    left: f32,
+    right: f32,
+    rtl: bool,
+}
+
+impl Cluster {
+    /// How far along it byte `at` stands: from its left edge for what is
+    /// written from the left, from its right edge for what is not.
+    fn at(&self, text: &str, at: usize) -> f32 {
+        let share = if at <= self.from {
+            0.0
+        } else if at >= self.to {
+            1.0
+        } else {
+            let (mut before, mut all) = (0, 0);
+            for (i, _) in text[self.from..self.to].grapheme_indices(true) {
+                before += usize::from(self.from + i < at);
+                all += 1;
+            }
+            before as f32 / all.max(1) as f32
+        };
+        let along = (self.right - self.left) * share;
+        if self.rtl { self.right - along } else { self.left + along }
     }
-    end
+}
+
+/// A row's clusters, each beside the one before it: from left to right, or
+/// from right to left in a line read so. A mark has a glyph of its own
+/// beside its letter's, before or after it: they are one here.
+fn clusters<'a>(run: &'a ct::LayoutRun<'_>) -> impl Iterator<Item = Cluster> + 'a {
+    let mut glyphs = run.glyphs.iter().peekable();
+    std::iter::from_fn(move || {
+        let g = glyphs.next()?;
+        let mut c = Cluster { from: g.start, to: g.end, left: g.x, right: g.x + g.w, rtl: g.level.is_rtl() };
+        while let Some(g) = glyphs.next_if(|g| g.start == c.from) {
+            c.to = c.to.max(g.end);
+            c.left = c.left.min(g.x);
+            c.right = c.right.max(g.x + g.w);
+        }
+        Some(c)
+    })
+}
+
+/// Where the caret stands before byte `at` in a row, logical units from the
+/// row's start: at the edge the character there begins from, and past the
+/// last one at the edge that one ends at.
+pub fn caret_in(run: &ct::LayoutRun<'_>, at: usize) -> f32 {
+    let mut before: Option<Cluster> = None;
+    let mut first: Option<Cluster> = None;
+    for c in clusters(run) {
+        if c.from <= at && at < c.to {
+            return c.at(run.text, at);
+        }
+        if c.to <= at && before.is_none_or(|b| b.to < c.to) {
+            before = Some(c);
+        }
+        if first.is_none_or(|f| c.from < f.from) {
+            first = Some(c);
+        }
+    }
+    before.or(first).map_or(0.0, |c| c.at(run.text, at))
 }
 
 /// The byte of a row nearest to `x`, logical units from the row's start.
+/// Past either end of the row, that end of it as it is read.
 pub fn byte_near(run: &ct::LayoutRun<'_>, x: f32) -> usize {
-    for g in run.glyphs.iter() {
-        if x < g.x + g.w / 2.0 {
-            return g.start;
+    let (mut from, mut to) = (usize::MAX, 0);
+    let (mut left, mut right) = (f32::MAX, f32::MIN);
+    let mut near: Option<(f32, usize)> = None;
+    for c in clusters(run) {
+        (from, to) = (from.min(c.from), to.max(c.to));
+        (left, right) = (left.min(c.left), right.max(c.right));
+        if x < c.left || x > c.right {
+            continue;
+        }
+        let inside = run.text[c.from..c.to].grapheme_indices(true).map(|(i, _)| c.from + i);
+        for at in inside.chain([c.to]) {
+            let far = (c.at(run.text, at) - x).abs();
+            if near.is_none_or(|(d, _)| far < d) {
+                near = Some((far, at));
+            }
         }
     }
-    run.glyphs.iter().map(|g| g.end).max().unwrap_or(0)
+    match near {
+        _ if to == 0 => 0,
+        _ if x <= left => if run.rtl { to } else { from },
+        _ if x >= right => if run.rtl { from } else { to },
+        Some((_, at)) => at,
+        None => to,
+    }
+}
+
+/// Where the characters `from..to` of a row are drawn, from left to right,
+/// logical units from the row's start. One stretch, but for a row written
+/// both ways: what is next to each other to read may not be so to see.
+pub fn stretches(run: &ct::LayoutRun<'_>, from: usize, to: usize) -> Vec<(f32, f32)> {
+    let mut found: Vec<(f32, f32)> = clusters(run)
+        .filter(|c| c.from < to && c.to > from)
+        .map(|c| (c.at(run.text, from), c.at(run.text, to)))
+        .map(|(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (a, b) in found {
+        match out.last_mut() {
+            Some(last) if a - last.1 < 0.5 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
 }
 
 /// A page's parts, borrowed apart: the page, its text, and how it is set.
@@ -522,7 +627,8 @@ pub fn draw(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout: 
     let across = left - scroll[0] as f32;
 
     if let Some(b) = hinted {
-        let w = b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+        // Read from right to left, it is against the right side.
+        let w = if reads_left(&b) && wraps { room[0] } else { b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max) };
         let h = b.layout_runs().count() as f32 * line;
         let line_y = b.layout_runs().next().map_or(0.0, |r| r.line_y);
         let y = row_y(0.0) + ((baseline + shift) * scale).round() - (line_y * scale).round();
@@ -544,18 +650,18 @@ pub fn draw(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout: 
                 if let Some((s, e)) = selection {
                     let (from, to) = (s.max(a) - a, e.min(b) - a);
                     let (from, to) = (from.max(ra), to.min(rb));
-                    let (mut x0, mut x1) = (caret_in(&run, from), caret_in(&run, to));
-                    if x0 > x1 {
-                        (x0, x1) = (x1, x0);
-                    }
-                    if from >= to {
-                        x1 = x0;
-                    }
+                    let mut marked = stretches(&run, from, to);
                     // The newline taken too shows past the line's end.
                     if r + 1 == bounds.len() && e > b && s <= b {
-                        x1 += look.size * 0.35;
+                        let end = caret_in(&run, rb);
+                        let more = look.size * 0.35;
+                        let (x0, x1) = if run.rtl { (end - more, end) } else { (end, end + more) };
+                        match marked.iter_mut().find(|m| m.0 <= x1 + 0.5 && m.1 >= x0 - 0.5) {
+                            Some(m) => *m = (m.0.min(x0), m.1.max(x1)),
+                            None => marked.push((x0, x1)),
+                        }
                     }
-                    if x1 > x0 && from <= to {
+                    for (x0, x1) in marked {
                         let rect = flat([px(across + x0), y], [px(across + x1) - px(across + x0), height], 2.0 * scale, fade(selected), out);
                         out.list.push_rect(rect);
                     }
@@ -565,9 +671,8 @@ pub fn draw(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout: 
                 {
                     let at = edit.caret() - a;
                     let (from, to) = (at.max(ra), (at + len).min(rb));
-                    if from < to {
-                        let (x0, x1) = (caret_in(&run, from), caret_in(&run, to));
-                        let rect = flat([px(across + x0.min(x1)), y + height - hair], [px((x1 - x0).abs()), hair], 0.0, fade(colour), out);
+                    for (x0, x1) in stretches(&run, from, to) {
+                        let rect = flat([px(across + x0), y + height - hair], [px(across + x1) - px(across + x0), hair], 0.0, fade(colour), out);
                         out.list.push_rect(rect);
                     }
                 }
@@ -579,7 +684,8 @@ pub fn draw(fonts: &mut ct::FontSystem, n: &mut Node, origin: [f32; 2], layout: 
             // baseline.
             let line_y = buffer.layout_runs().next().map_or(0.0, |r| r.line_y);
             let y = row_y(down) + ((baseline + shift) * scale).round() - (line_y * scale).round();
-            let size = [page.lines[i].width * scale, count as f32 * line * scale];
+            let width = if wraps && reads_left(&buffer) { room[0] } else { page.lines[i].width };
+            let size = [width * scale, count as f32 * line * scale];
             out.list.push_text(Text { buffer, origin: [px(across), y], scale, color: fade(colour), clip: out.clip }, size);
         }
         down += f64::from(count) * f64::from(line);
@@ -882,6 +988,139 @@ mod tests {
                     let again = page.spot(back, false, &mut fonts, &look, edit);
                     // A space that hangs past the edge has its caret at the edge.
                     assert!(back == at || (again.x - s.x).abs() < if s.x >= page.width - 1.0 { 5.0 } else { 0.01 }, "round {round}: {at} {s:?} came back {back} {again:?} in {t:?}");
+                }
+            }
+        }
+    }
+
+    const HEBREW: &str = "שלום עולם";
+    const ARABIC: &str = "السلام عليكم";
+
+    /// A line's shape, `width` wide if it has one.
+    fn line(text: &str, width: Option<f32>) -> ct::Buffer {
+        let mut fonts = ct::FontSystem::new();
+        let mut b = ct::Buffer::new_empty(ct::Metrics::new(SIZE, LINE));
+        b.set_size(width, None);
+        b.set_text(text, &ct::Attrs::new(), ct::Shaping::Advanced, None);
+        b.shape_until_scroll(&mut fonts, false);
+        b
+    }
+
+    fn letters(text: &str) -> Vec<usize> {
+        text.grapheme_indices(true).map(|(i, _)| i).chain([text.len()]).collect()
+    }
+
+    #[test]
+    fn a_line_read_from_the_right_is_walked_from_its_right() {
+        // The last has marks over its letters, drawn as glyphs of their own.
+        for text in [HEBREW, ARABIC, "שָׁלוֹם", "مَرْحَبًا"] {
+            let b = line(text, None);
+            assert!(reads_left(&b), "{text}");
+            let run = b.layout_runs().next().unwrap();
+            let at: Vec<f32> = letters(text).iter().map(|i| caret_in(&run, *i)).collect();
+            assert!((at[0] - run.line_w).abs() < 0.5, "{text} starts at the right: {at:?}");
+            assert!(at.last().unwrap().abs() < 0.5, "{text} ends at the left: {at:?}");
+            assert!(at.windows(2).all(|w| w[1] < w[0]), "{text}: {at:?}");
+            for (i, x) in letters(text).into_iter().zip(at) {
+                assert_eq!(byte_near(&run, x), i, "{text} at {x}");
+            }
+            assert_eq!(byte_near(&run, -50.0), text.len());
+            assert_eq!(byte_near(&run, run.line_w + 50.0), 0);
+        }
+    }
+
+    #[test]
+    fn a_selection_both_ways_is_marked_where_it_is_drawn() {
+        let text = "abc שלום def";
+        let b = line(text, None);
+        let run = b.layout_runs().next().unwrap();
+        let whole = stretches(&run, 0, text.len());
+        assert_eq!(whole.len(), 1, "{whole:?}");
+        assert!((whole[0].1 - run.line_w).abs() < 0.5);
+        // "c", the space and the first Hebrew letter, which is drawn at the
+        // right end of its word: two pieces, with the rest of it between.
+        let some = stretches(&run, 2, 6);
+        assert_eq!(some.len(), 2, "{some:?}");
+        assert!(some[0].1 + 5.0 < some[1].0, "{some:?}");
+        // No more is marked than what is selected.
+        let wide: f32 = some.iter().map(|s| s.1 - s.0).sum();
+        let of: f32 = run.glyphs.iter().filter(|g| g.start >= 2 && g.end <= 6).map(|g| g.w).sum();
+        assert!((wide - of).abs() < 0.5, "{wide} for {of}");
+        assert!(stretches(&run, 3, 3).is_empty());
+        // All one way, it is one piece from caret to caret.
+        for text in [HEBREW, ARABIC] {
+            let b = line(text, Some(300.0));
+            let run = b.layout_runs().next().unwrap();
+            for (from, to) in [(0, text.len()), (2, 8), (0, 4)] {
+                let some = stretches(&run, from, to);
+                assert_eq!(some.len(), 1, "{text} {from}..{to}: {some:?}");
+                let ends = (caret_in(&run, to), caret_in(&run, from));
+                assert!((some[0].0 - ends.0).abs() < 0.5 && (some[0].1 - ends.1).abs() < 0.5, "{some:?} for {ends:?}");
+            }
+        }
+        // The ends of the line are its ends, whatever is drawn there.
+        for text in ["abc שלום", "שלום abc"] {
+            let b = line(text, None);
+            let run = b.layout_runs().next().unwrap();
+            let ends = if run.rtl { [text.len(), 0] } else { [0, text.len()] };
+            assert_eq!([byte_near(&run, -9.0), byte_near(&run, run.line_w + 9.0)], ends, "{text}");
+        }
+    }
+
+    #[test]
+    fn left_goes_left_whichever_way_the_line_is_read() {
+        for lines in [false, true] {
+            let mut scene = Scene::new(Arc::new(std::sync::Mutex::new(ct::FontSystem::new())));
+            let node = scene.create(Kind::Field, Role::None);
+            scene.append(scene.root(), node);
+            for (p, v) in [
+                (Prop::Multiline, Value::Bool(lines)),
+                (Prop::Wrap, Value::Bool(lines)),
+                (Prop::FontSize, Value::Number(SIZE)),
+                (Prop::Width, Value::Number(300.0)),
+                (Prop::Focused, Value::Bool(true)),
+                (Prop::Text, Value::Text(HEBREW.into())),
+            ] {
+                scene.set(node, p, v, None).unwrap();
+            }
+            let caret = |scene: &mut Scene, key: &str| {
+                scene.field_key(node, key, None, false, false);
+                frame(scene);
+                scene.tree.get_node_context(node).unwrap().caret_rect.unwrap()[0]
+            };
+            let start = caret(&mut scene, "Home");
+            assert!((298.0..=300.0).contains(&start), "it starts at the field's right side: {start}");
+            let left = caret(&mut scene, "Left");
+            assert!(left < start, "{left} from {start}");
+            assert_eq!(caret(&mut scene, "Right"), start);
+            let end = caret(&mut scene, "End");
+            assert!(end < left && end > 150.0, "{end}");
+            // A press where the caret stood puts it there again.
+            scene.field_press(node, left, 5.0, false);
+            assert_eq!(scene.tree.get_node_context(node).unwrap().edit.as_ref().unwrap().caret(), 2);
+        }
+    }
+
+    #[test]
+    fn a_label_read_from_the_right_stays_in_its_box() {
+        let mut fonts = ct::FontSystem::new();
+        for (text, max, wrap) in [(HEBREW, None, false), (HEBREW, Some(400.0), false), (ARABIC, Some(60.0), true), (ARABIC, Some(50.0), false)] {
+            let mut n = Node::new(Kind::Text, Role::None);
+            (n.text, n.font_size, n.max_width, n.wrap) = (text.into(), SIZE, max, wrap);
+            let b = crate::shape(&mut fonts, &mut n);
+            let rows = b.layout_runs().count();
+            let own = b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max).ceil();
+            // As wide as itself, and in a box with room to spare.
+            for room in [own, own + 80.0] {
+                let (b, across) = crate::to_the_right(&mut fonts, &mut n, room);
+                assert_eq!(b.layout_runs().count(), rows, "{text} breaks where it did");
+                let edges = |r: &ct::LayoutRun<'_>| {
+                    let left = r.glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+                    (left + across, r.glyphs.iter().map(|g| g.x + g.w).fold(f32::MIN, f32::max) + across)
+                };
+                for r in b.layout_runs() {
+                    let (left, right) = edges(&r);
+                    assert!(left > -1.0 && (right - room).abs() < 1.0, "{text} {max:?} in {room}: {left}..{right}");
                 }
             }
         }
