@@ -2216,7 +2216,8 @@ export type LocalSendTransfer = {
     outgoing: boolean,
     peer: LocalSendDevice,
     -- "asking" (coming in, waiting for `answer`), "waiting" (going out,
-    -- waiting for the other side), "moving", "done", "declined", "busy"
+    -- waiting for the other side), "pin" (going out: the other side wants a
+    -- PIN, waiting for `pin`), "moving", "done", "declined", "busy"
     -- (the other side has another transfer), "cancelled", "failed".
     stage: string,
     -- Past moving: done, declined, busy, cancelled or failed.
@@ -2225,7 +2226,7 @@ export type LocalSendTransfer = {
     total: number,
     moved: number,
     rate: number,
-    -- Why it failed, in words.
+    -- Why it failed, in words; in "pin", what was wrong with the last one.
     error: string,
     -- Where what comes in is written.
     folder: string?,
@@ -2244,10 +2245,15 @@ export type LocalSend = {
     read devices: { LocalSendDevice },
     -- Those of this run, until forgotten.
     read transfers: { LocalSendTransfer },
+    -- The devices whose PIN is kept, by name. The PINs themselves stay in
+    -- the state folder, readable by their owner alone.
+    read remembered: { { id: string, alias: string } },
     -- Serves and says this machine is here; running, takes a new alias,
-    -- folder or receive. `alias` defaults to the host's name, `folder` to
-    -- the XDG downloads folder, `receive` to true; `port` and `discovery`
-    -- (a UDP port, or false for none) are for tests.
+    -- folder or receive, and starts again for a new port. `alias` defaults
+    -- to the host's name, `folder` to the XDG downloads folder, `receive` to
+    -- true, `port` (TCP) to 53317. Devices are looked for on 53317 whatever
+    -- the port, so they still find this machine; `discovery` (another UDP
+    -- port, or false for none) and `state` are for tests.
     start: (self: LocalSend, options: { alias: string?, folder: string?, receive: boolean?, port: number?, discovery: (number | boolean)?, state: string? }?) -> (),
     stop: (self: LocalSend) -> (),
     -- Says this machine is here now: the others answer.
@@ -2256,6 +2262,11 @@ export type LocalSend = {
     send: (self: LocalSend, device: string, paths: { string }) -> (number?, string?),
     -- Yes or no to a transfer asking.
     answer: (self: LocalSend, id: number, yes: boolean) -> (),
+    -- The PIN a transfer in "pin" waits for. Right, and with `remember`, it
+    -- is kept for that device and not asked for again until it is refused.
+    pin: (self: LocalSend, id: number, pin: string, remember: boolean?) -> (),
+    -- Forgets the PIN kept for a device, by id.
+    forget_pin: (self: LocalSend, id: string) -> (),
     -- Stops a transfer, either way; for one asking, no.
     cancel: (self: LocalSend, id: number) -> (),
     -- Takes an ended transfer off the list.

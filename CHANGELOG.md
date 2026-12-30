@@ -6,6 +6,11 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+- **LocalSend, a device that wants a PIN.** A transfer going out to one waits in the new stage `"pin"`; `localsend:pin(id, pin, remember)` gives it, and a wrong one is asked for again. One kept is tried first the next time, `localsend.remembered` lists the devices it is kept for and `localsend:forget_pin(id)` forgets it. They are written in the state folder, readable by their owner alone. It failed before, saying the device asked for a PIN.
+- `localsend:start` with another `port` moves the server there; the devices are still looked for on 53317. A transfer's id is never given twice after such a move.
+
 ## 0.1.65 — 2026-12-30
 
 Names that change before the 1.0 freezes them. The old ones still answer,

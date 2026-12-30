@@ -2993,13 +2993,21 @@ read transfers: { LocalSendTransfer }
 
 Those of this run, until forgotten.
 
+### `localsend.remembered`
+
+```luau
+read remembered: { { id: string, alias: string } }
+```
+
+The devices whose PIN is kept, by name. The PINs themselves stay in the state folder, readable by their owner alone.
+
 ### `localsend:start`
 
 ```luau
 start: (self: LocalSend, options: { alias: string?, folder: string?, receive: boolean?, port: number?, discovery: (number | boolean)?, state: string? }?) -> ()
 ```
 
-Serves and says this machine is here; running, takes a new alias, folder or receive. `alias` defaults to the host's name, `folder` to the XDG downloads folder, `receive` to true; `port` and `discovery` (a UDP port, or false for none) are for tests.
+Serves and says this machine is here; running, takes a new alias, folder or receive, and starts again for a new port. `alias` defaults to the host's name, `folder` to the XDG downloads folder, `receive` to true, `port` (TCP) to 53317. Devices are looked for on 53317 whatever the port, so they still find this machine; `discovery` (another UDP port, or false for none) and `state` are for tests.
 
 ### `localsend:stop`
 
@@ -3030,6 +3038,22 @@ answer: (self: LocalSend, id: number, yes: boolean) -> ()
 ```
 
 Yes or no to a transfer asking.
+
+### `localsend:pin`
+
+```luau
+pin: (self: LocalSend, id: number, pin: string, remember: boolean?) -> ()
+```
+
+The PIN a transfer in "pin" waits for. Right, and with `remember`, it is kept for that device and not asked for again until it is refused.
+
+### `localsend:forget_pin`
+
+```luau
+forget_pin: (self: LocalSend, id: string) -> ()
+```
+
+Forgets the PIN kept for a device, by id.
 
 ### `localsend:cancel`
 
@@ -4445,12 +4469,12 @@ What a field somewhere says of itself while it wants text.
 | `id` | `number` |  |
 | `outgoing` | `boolean` |  |
 | `peer` | `LocalSendDevice` |  |
-| `stage` | `string` | "asking" (coming in, waiting for `answer`), "waiting" (going out, waiting for the other side), "moving", "done", "declined", "busy" (the other side has another transfer), "cancelled", "failed". |
+| `stage` | `string` | "asking" (coming in, waiting for `answer`), "waiting" (going out, waiting for the other side), "pin" (going out: the other side wants a PIN, waiting for `pin`), "moving", "done", "declined", "busy" (the other side has another transfer), "cancelled", "failed". |
 | `over` | `boolean` | Past moving: done, declined, busy, cancelled or failed. |
 | `total` | `number` | Bytes, all of them and those moved so far; and bytes a second. |
 | `moved` | `number` |  |
 | `rate` | `number` |  |
-| `error` | `string` | Why it failed, in words. |
+| `error` | `string` | Why it failed, in words; in "pin", what was wrong with the last one. |
 | `folder` | `string?` | Where what comes in is written. |
 | `files` | `{ { name: string, size: number, type: string, path: string? } }` | Each file as sent ("Trip/1.jpg" for a folder's), and where it is or, received and whole, where it was written. |
 

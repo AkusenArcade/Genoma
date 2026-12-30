@@ -2051,6 +2051,17 @@ impl UserData for LocalSendRef {
             }
             Ok(list)
         });
+        // localsend.remembered → { { id, alias }, … }
+        fields.add_field_method_get("remembered", |lua, this| {
+            let list = lua.create_table()?;
+            for (i, (id, alias)) in this.0.remembered().into_iter().enumerate() {
+                let d = lua.create_table()?;
+                d.set("id", id)?;
+                d.set("alias", alias)?;
+                list.set(i + 1, d)?;
+            }
+            Ok(list)
+        });
         // localsend.transfers → { { id, outgoing, peer, stage, … }, … }
         fields.add_field_method_get("transfers", |lua, this| {
             let list = lua.create_table()?;
@@ -2111,6 +2122,15 @@ impl UserData for LocalSendRef {
         });
         methods.add_method("answer", |_, this, (id, yes): (u64, bool)| {
             this.0.answer(id, yes);
+            Ok(())
+        });
+        // localsend:pin(id, pin, remember): what a transfer in "pin" waits for.
+        methods.add_method("pin", |_, this, (id, pin, remember): (u64, String, Option<bool>)| {
+            this.0.pin(id, &pin, remember.unwrap_or(false));
+            Ok(())
+        });
+        methods.add_method("forget_pin", |_, this, id: String| {
+            this.0.forget_pin(&id);
             Ok(())
         });
         methods.add_method("cancel", |_, this, id: u64| {

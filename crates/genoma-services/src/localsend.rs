@@ -16,6 +16,11 @@
 //! place only whole (and when the sender gave its SHA-256, only matching).
 //! One transfer in at a time, as the protocol has it: a second is told 409.
 //!
+//! A device may want a PIN first (401): the transfer going out waits for the
+//! person here to give it (`pin`), and asks again with it. One worth keeping
+//! is written beside the certificate, readable by its owner alone, and tried
+//! first the next time; refused, it is forgotten and asked for.
+//!
 //! The server speaks TLS with a self-signed certificate kept in the state
 //! folder, so that the fingerprint a device knows this machine by (the
 //! SHA-256 of the certificate) stays across restarts. Peers' certificates
@@ -64,6 +69,8 @@ const FORGOTTEN_AFTER: Duration = Duration::from_secs(75);
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 /// How long a transfer asked of the person there may take to be answered.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(300);
+/// How long a transfer waits for the person here to give a PIN.
+const PIN_WITHIN: Duration = Duration::from_secs(300);
 /// A transfer under way with nothing moving for this long has failed.
 const STILL_FOR: Duration = Duration::from_secs(60);
 /// How often a transfer's progress is told to the loop.
@@ -106,6 +113,8 @@ pub enum Stage {
     Asking,
     /// Going out, waiting for the person there to answer.
     Waiting,
+    /// Going out, waiting for the person here to give that device's PIN.
+    Pin,
     Moving,
     Done,
     /// The other side said no.
@@ -121,6 +130,7 @@ impl Stage {
         match self {
             Stage::Asking => "asking",
             Stage::Waiting => "waiting",
+            Stage::Pin => "pin",
             Stage::Moving => "moving",
             Stage::Done => "done",
             Stage::Declined => "declined",
@@ -130,7 +140,7 @@ impl Stage {
         }
     }
     pub fn over(self) -> bool {
-        !matches!(self, Stage::Asking | Stage::Waiting | Stage::Moving)
+        !matches!(self, Stage::Asking | Stage::Waiting | Stage::Pin | Stage::Moving)
     }
 }
 
@@ -179,6 +189,8 @@ pub enum Update {
     Started(Result<String, String>),
     Devices(Vec<Device>),
     Transfer(Transfer),
+    /// The devices whose PIN is kept: fingerprint and name.
+    Remembered(Vec<(String, String)>),
 }
 
 pub struct LocalSend {
@@ -187,11 +199,15 @@ pub struct LocalSend {
     fingerprint: Signal<String>,
     devices: Signal<Vec<Device>>,
     transfers: Signal<Vec<Transfer>>,
+    remembered: Signal<Vec<(String, String)>>,
     post: Mutex<Option<Sender<Update>>>,
     shared: Mutex<Option<Arc<Shared>>>,
     /// Started before the loop connected it (an interface starts it as it
     /// loads, and the loop starts a service's source after): started then.
     pending: Mutex<Option<Options>>,
+    /// The next transfer's id: one count across restarts, as the list keeps
+    /// the transfers that ended before one.
+    next: Arc<AtomicU64>,
 }
 
 impl Default for LocalSend {
@@ -202,9 +218,11 @@ impl Default for LocalSend {
             fingerprint: Signal::new(String::new()),
             devices: Signal::new(Vec::new()),
             transfers: Signal::new(Vec::new()),
+            remembered: Signal::new(Vec::new()),
             post: Mutex::new(None),
             shared: Mutex::new(None),
             pending: Mutex::new(None),
+            next: Arc::new(AtomicU64::new(1)),
         }
     }
 }
@@ -244,6 +262,7 @@ impl LocalSend {
                 }
                 self.transfers.set(all);
             }
+            Update::Remembered(list) => self.remembered.set(list),
         });
     }
 
@@ -263,8 +282,14 @@ impl LocalSend {
         self.transfers.get()
     }
 
+    /// The devices whose PIN is kept: fingerprint and name.
+    pub fn remembered(&self) -> Vec<(String, String)> {
+        self.remembered.get()
+    }
+
     /// Starts serving and saying so; started already, takes the options
-    /// that can change while running (name, folder, receiving).
+    /// that can change while running (name, folder, receiving), and starts
+    /// again for the others (the port).
     pub fn start(&self, options: Options) {
         let mut shared = self.shared.lock().unwrap();
         let mut moved = false;
@@ -285,6 +310,8 @@ impl LocalSend {
                 return;
             }
             s.stop();
+            // Those it heard are heard again, or are not there.
+            let _ = s.post.send(Update::Devices(Vec::new()));
         }
         if moved {
             *shared = None;
@@ -293,11 +320,12 @@ impl LocalSend {
             *self.pending.lock().unwrap() = Some(options);
             return;
         };
-        match Shared::new(options, post.clone()) {
+        match Shared::new(options, post.clone(), self.next.clone()) {
             Ok(s) => {
                 let s = Arc::new(s);
                 match s.clone().run() {
                     Ok(()) => {
+                        s.tell_remembered();
                         let _ = post.send(Update::Started(Ok(s.fingerprint.clone())));
                         *shared = Some(s);
                     }
@@ -356,6 +384,23 @@ impl LocalSend {
         }
     }
 
+    /// The PIN a transfer waits for; kept for the next time when it is right
+    /// and `remember` says so.
+    pub fn pin(&self, id: u64, pin: &str, remember: bool) {
+        if let Some(s) = self.shared.lock().unwrap().as_ref()
+            && let Some(given) = s.pins_asked.lock().unwrap().remove(&id)
+        {
+            let _ = given.send((pin.to_string(), remember));
+        }
+    }
+
+    /// Forgets the PIN kept for a device.
+    pub fn forget_pin(&self, fingerprint: &str) {
+        if let Some(s) = self.shared.lock().unwrap().as_ref() {
+            s.keep_pin(fingerprint, None);
+        }
+    }
+
     pub fn cancel(&self, id: u64) {
         if let Some(s) = self.shared.lock().unwrap().as_ref() {
             s.cancel(id);
@@ -387,9 +432,13 @@ struct Shared {
     session: Mutex<Option<Session>>,
     /// What stops a transfer going out: its flag and its connection.
     outgoing: Mutex<HashMap<u64, (Arc<AtomicBool>, Option<TcpStream>)>>,
+    /// The transfers waiting for a PIN, and where it is given.
+    pins_asked: Mutex<HashMap<u64, mpsc::Sender<(String, bool)>>>,
+    /// The PINs kept, by fingerprint: the device's name and the PIN.
+    pins: Mutex<HashMap<String, (String, String)>>,
     /// The session the other side gave each transfer going out.
     sessions_out: Mutex<HashMap<u64, String>>,
-    next: AtomicU64,
+    next: Arc<AtomicU64>,
     connections: AtomicU64,
     stopped: AtomicBool,
     /// Asks the discovery thread to say this machine is here.
@@ -412,8 +461,9 @@ struct Session {
 }
 
 impl Shared {
-    fn new(options: Options, post: Sender<Update>) -> Result<Shared, String> {
+    fn new(options: Options, post: Sender<Update>, next: Arc<AtomicU64>) -> Result<Shared, String> {
         let (cert, key) = identity(&options.state)?;
+        let pins = kept_pins(&options.state);
         let fingerprint = fingerprint_of(&cert);
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server = ServerConfig::builder_with_provider(provider.clone())
@@ -445,8 +495,10 @@ impl Shared {
             answers: Mutex::default(),
             session: Mutex::new(None),
             outgoing: Mutex::default(),
+            pins_asked: Mutex::default(),
+            pins: Mutex::new(pins),
             sessions_out: Mutex::default(),
-            next: AtomicU64::new(1),
+            next,
             connections: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             announce: AtomicBool::new(true),
@@ -995,6 +1047,7 @@ impl Shared {
     fn cancel(&self, id: u64) {
         if let Some((flag, conn)) = self.outgoing.lock().unwrap().get(&id) {
             flag.store(true, Ordering::SeqCst);
+            self.pins_asked.lock().unwrap().remove(&id);
             if let Some(c) = conn {
                 let _ = c.shutdown(Shutdown::Both);
             }
@@ -1008,6 +1061,67 @@ impl Shared {
         if ours {
             self.end_session(Stage::Cancelled, String::new());
         }
+    }
+
+    // ---- PINs ---------------------------------------------------------------
+
+    fn tell_remembered(&self) {
+        let mut list: Vec<(String, String)> = self.pins.lock().unwrap().iter().map(|(f, (alias, _))| (f.clone(), alias.clone())).collect();
+        list.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
+        let _ = self.post.send(Update::Remembered(list));
+    }
+
+    /// Keeps a device's name and PIN, or (None) forgets them.
+    fn keep_pin(&self, fingerprint: &str, kept: Option<(String, String)>) {
+        let written = {
+            let mut pins = self.pins.lock().unwrap();
+            let changed = match kept {
+                Some(k) if pins.get(fingerprint) == Some(&k) => false,
+                Some(k) => {
+                    pins.insert(fingerprint.to_string(), k);
+                    true
+                }
+                None => pins.remove(fingerprint).is_some(),
+            };
+            if !changed {
+                return;
+            }
+            let all: serde_json::Map<String, Value> = pins.iter().map(|(f, (alias, pin))| (f.clone(), json!({ "alias": alias, "pin": pin }))).collect();
+            let state = self.options.lock().unwrap().state.clone();
+            write_private(&state.join(PINS), Value::Object(all).to_string().as_bytes())
+        };
+        if let Err(e) = written {
+            log::warn!("localsend: the PINs were not kept: {e}");
+        }
+        self.tell_remembered();
+    }
+
+    /// Asks the person here for the PIN `t` waits for.
+    fn ask_pin(&self, t: &mut Transfer, flag: &AtomicBool) -> io::Result<(String, bool)> {
+        let (give, given) = mpsc::channel();
+        self.pins_asked.lock().unwrap().insert(t.id, give);
+        t.stage = Stage::Pin;
+        let _ = self.post.send(Update::Transfer(t.clone()));
+        let asked_at = Instant::now();
+        let answer = loop {
+            // Cancelled before the question was there to be taken away.
+            if flag.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
+                break Err(io::Error::other("cancelled"));
+            }
+            match given.recv_timeout(Duration::from_millis(250)) {
+                Ok(answer) => break Ok(answer),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err(io::Error::other("cancelled")),
+                Err(mpsc::RecvTimeoutError::Timeout) if asked_at.elapsed() >= PIN_WITHIN => break Err(io::Error::other("no PIN was given in time")),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        self.pins_asked.lock().unwrap().remove(&t.id);
+        t.error.clear();
+        if answer.is_ok() {
+            t.stage = Stage::Waiting;
+            let _ = self.post.send(Update::Transfer(t.clone()));
+        }
+        answer
     }
 
     // ---- Sending ----------------------------------------------------------
@@ -1076,7 +1190,30 @@ impl Shared {
             ids.push(file_id);
         }
         let body = json!({ "info": self.info(None), "files": files }).to_string();
-        let (status, answer) = self.call(&t.peer, "POST", &format!("{API}/prepare-upload"), Body::Json(&body), Some((t.id, flag)), ANSWERED_WITHIN)?;
+        // The PIN kept for this device first, if any; then the one given,
+        // as long as the other side wants one.
+        let kept = self.pins.lock().unwrap().get(&t.peer.fingerprint).map(|(_, pin)| pin.clone());
+        let mut pin = kept.map(|p| (p, true));
+        let mut given = false;
+        let (status, answer) = loop {
+            let query = pin.as_ref().map_or(String::new(), |(p, _)| format!("?pin={}", encode(p)));
+            let (status, answer) = self.call(&t.peer, "POST", &format!("{API}/prepare-upload{query}"), Body::Json(&body), Some((t.id, flag)), ANSWERED_WITHIN)?;
+            if status != 401 {
+                // Past the PIN, whatever the person there answered.
+                if status != 429
+                    && let Some((p, remember)) = pin
+                {
+                    self.keep_pin(&t.peer.fingerprint, remember.then(|| (t.peer.alias.clone(), p)));
+                }
+                break (status, answer);
+            }
+            if pin.is_some() {
+                self.keep_pin(&t.peer.fingerprint, None);
+                t.error = if given { "that PIN is not right".into() } else { "the PIN kept is not right any more".into() };
+            }
+            pin = Some(self.ask_pin(t, flag)?);
+            given = true;
+        };
         match status {
             200 => {}
             204 => {
@@ -1091,9 +1228,9 @@ impl Shared {
                 t.stage = Stage::Busy;
                 return Ok(());
             }
-            401 => {
+            429 => {
                 t.stage = Stage::Failed;
-                t.error = format!("{} asks for a PIN", t.peer.alias);
+                t.error = format!("{} takes no more PINs, after too many wrong ones", t.peer.alias);
                 return Ok(());
             }
             _ => return Err(io::Error::other(format!("{} answered {status}", t.peer.alias))),
@@ -1490,13 +1627,28 @@ fn identity(state: &Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     let cert = made.cert.der().to_vec();
     let key = made.signing_key.serialize_der();
     fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let write = |path: &Path, bytes: &[u8]| -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-        f.write_all(bytes)
-    };
-    write(&key_path, &key).and_then(|()| write(&cert_path, &cert)).map_err(|e| format!("{}: {e}", state.display()))?;
+    write_private(&key_path, &key).and_then(|()| write_private(&cert_path, &cert)).map_err(|e| format!("{}: {e}", state.display()))?;
     Ok((cert, key))
+}
+
+/// A file its owner alone can read.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    f.write_all(bytes)
+}
+
+/// The PINs kept, in the state folder.
+const PINS: &str = "pins.json";
+
+fn kept_pins(state: &Path) -> HashMap<String, (String, String)> {
+    let Ok(text) = fs::read(state.join(PINS)) else { return HashMap::new() };
+    let all = serde_json::from_slice::<Value>(&text).unwrap_or_default();
+    all.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(f, k)| Some((f.clone(), (k["alias"].as_str().unwrap_or("").to_string(), k["pin"].as_str()?.to_string()))))
+        .collect()
 }
 
 #[derive(Debug)]
@@ -1834,6 +1986,123 @@ mod tests {
         a.service.stop();
         b.service.stop();
         assert!(!a.service.running());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A device that wants a PIN, as LocalSend's server does: 401 without
+    /// it or with a wrong one, 429 from the third wrong one on; and says no
+    /// to the transfer itself (403). What each request asked goes out.
+    fn wants_a_pin(pin: Arc<Mutex<String>>) -> (u16, mpsc::Receiver<String>) {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let (told, asked) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut wrong = 0;
+            for conn in server.incoming() {
+                let mut conn = BufReader::new(conn.unwrap());
+                let (mut first, mut length) = (String::new(), 0);
+                conn.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    conn.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                conn.read_exact(&mut vec![0; length]).unwrap();
+                let path = first.split(' ').nth(1).unwrap().to_string();
+                let given = path.split_once("?pin=").map(|(_, p)| decode(p));
+                let status = if wrong >= 3 {
+                    429
+                } else if given.as_ref() == Some(&*pin.lock().unwrap()) {
+                    403
+                } else {
+                    wrong += i32::from(given.is_some());
+                    401
+                };
+                let _ = told.send(path);
+                write!(conn.get_mut(), "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        (port, asked)
+    }
+
+    #[test]
+    fn a_pin_is_asked_for_tried_and_kept() {
+        let root = std::env::temp_dir().join(format!("genoma-localsend-pin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut ev: EventLoop<'static, ()> = EventLoop::try_new().unwrap();
+        let a = side(&ev, &root, "Alpha");
+        until(&mut ev, "it to run", || a.service.running());
+        let pin = Arc::new(Mutex::new("12 é".to_string()));
+        let (port, asked) = wants_a_pin(pin.clone());
+        let see = |s: &Side| shared(s).seen(&json!({ "fingerprint": "F", "alias": "Phone", "port": port, "protocol": "http" }), Ipv4Addr::LOCALHOST.into());
+        see(&a);
+        until(&mut ev, "the phone", || a.service.devices().len() == 1);
+        let file = root.join("a.txt");
+        fs::write(&file, "x").unwrap();
+        let send = |s: &Side| s.service.send("F", std::slice::from_ref(&file)).unwrap();
+        let kept = root.join("Alpha/state").join(PINS);
+
+        // Asked, wrong, asked again, right: the answer is the phone's own.
+        let id = send(&a);
+        until(&mut ev, "the question", || a.service.transfers().last().is_some_and(|t| t.stage == Stage::Pin));
+        assert_eq!((last(&a).error.as_str(), asked.recv().unwrap().contains("pin")), ("", false));
+        a.service.pin(id, "00", true);
+        until(&mut ev, "the wrong one", || last(&a).stage == Stage::Pin && !last(&a).error.is_empty());
+        assert_eq!(last(&a).error, "that PIN is not right");
+        assert!(!kept.exists() && a.service.remembered().is_empty());
+        a.service.pin(id, "12 é", true);
+        until(&mut ev, "the phone's no", || last(&a).stage == Stage::Declined);
+        assert_eq!(last(&a).error, "");
+        until(&mut ev, "it kept", || a.service.remembered() == [("F".to_string(), "Phone".to_string())]);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(asked.try_iter().count(), 2);
+
+        // Kept across a restart, on another port; the ids go on.
+        let options = Options { port: 1, ..shared(&a).options.lock().unwrap().clone() };
+        a.service.start(options.clone());
+        until(&mut ev, "a port not ours to fail", || !a.service.running() && !a.service.error().is_empty());
+        a.service.start(Options { port: 0, ..options });
+        until(&mut ev, "it to run again", || a.service.running() && a.service.devices().is_empty());
+        see(&a);
+        until(&mut ev, "the phone again", || a.service.devices().len() == 1);
+        let second = send(&a);
+        until(&mut ev, "no question", || last(&a).id == second && last(&a).stage == Stage::Declined);
+        assert_eq!(asked.try_iter().count(), 1);
+
+        // Changed there: the one kept goes, and it is asked for.
+        *pin.lock().unwrap() = "77".into();
+        let third = send(&a);
+        until(&mut ev, "the question again", || last(&a).id == third && last(&a).stage == Stage::Pin);
+        assert_eq!(last(&a).error, "the PIN kept is not right any more");
+        assert!(a.service.remembered().is_empty());
+        // Right, not to be kept.
+        a.service.pin(third, "77", false);
+        until(&mut ev, "the no again", || last(&a).stage == Stage::Declined);
+        assert!(a.service.remembered().is_empty() && kept_pins(&root.join("Alpha/state")).is_empty());
+
+        // Cancelled at the question.
+        let fourth = send(&a);
+        until(&mut ev, "the fourth question", || last(&a).id == fourth && last(&a).stage == Stage::Pin);
+        a.service.cancel(fourth);
+        until(&mut ev, "it cancelled", || last(&a).stage == Stage::Cancelled);
+
+        // Too many wrong ones.
+        let fifth = send(&a);
+        until(&mut ev, "the fifth question", || last(&a).id == fifth && last(&a).stage == Stage::Pin);
+        a.service.pin(fifth, "0", false);
+        until(&mut ev, "no more", || last(&a).stage == Stage::Failed || (last(&a).stage == Stage::Pin && !last(&a).error.is_empty()));
+        if last(&a).stage == Stage::Pin {
+            a.service.pin(fifth, "0", false);
+        }
+        until(&mut ev, "no more at all", || last(&a).stage == Stage::Failed);
+        assert_eq!(last(&a).error, "Phone takes no more PINs, after too many wrong ones");
+        a.service.stop();
         fs::remove_dir_all(&root).unwrap();
     }
 
