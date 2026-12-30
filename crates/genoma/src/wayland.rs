@@ -308,8 +308,8 @@ struct Surface {
     /// The surface as assistive technology sees it, checked at most every
     /// quarter second: motion never changes it, so it is not looked at per
     /// frame.
-    access: crate::access::Access,
-    access_checked: Option<Instant>,
+    /// What assistive technology is told of it, while it is shown.
+    access: Option<crate::access::Access>,
     /// Since when a lock surface's first frame has waited for its pictures.
     held: Option<Instant>,
     /// Nothing to be (its description's `present` said so): one logical
@@ -432,8 +432,7 @@ impl Surface {
             area: None,
             built: None,
             wake: None,
-            access: crate::access::Access::new(),
-            access_checked: None,
+            access: None,
             held: None,
         }
     }
@@ -451,6 +450,8 @@ pub struct App {
     /// None where the compositor has none (GNOME): windows open all the same.
     layer_shell: Option<LayerShell>,
     viewporter: Option<WpViewporter>,
+    /// Where assistive technology's requests go, once the loop runs.
+    access_asks: Option<crate::access::Asks>,
     /// Videos the compositor shows itself.
     straights: straight::Straights,
     /// Stroma's: layer surfaces sent as lists (scene_out.rs).
@@ -645,6 +646,7 @@ impl App {
             layer_shell: LayerShell::bind(&globals, &qh).ok(),
             viewporter: globals.bind(&qh, 1..=1, Ignore).ok(),
             straights: straight::Straights::default(),
+            access_asks: None,
             scene_out: scene_out::SceneOut::bind(&globals, &qh),
             fractional: globals.bind(&qh, 1..=1, Ignore).ok(),
             conn: conn.clone(),
@@ -845,6 +847,9 @@ impl App {
         self.keyboard_on = wl;
         if let Some(gamepad) = self.gamepad.clone() {
             gamepad.focus(self.keyboard_on.is_some());
+        }
+        for i in 0..self.surfaces.len() {
+            self.tell_access(i, true);
         }
     }
 
@@ -1236,6 +1241,7 @@ impl App {
             s.target_made = false;
             s.straight = None;
             s.fitted = None;
+            s.access = None;
         }
         if let Some(viewport) = s.viewport.take() {
             viewport.destroy();
@@ -1464,6 +1470,7 @@ impl App {
             s.target_made = false;
             s.straight = None;
             s.fitted = None;
+            s.access = None;
         }
         if let Some(viewport) = s.viewport.take() {
             viewport.destroy();
@@ -1755,6 +1762,7 @@ impl App {
             s.target_made = false;
             s.straight = None;
             s.fitted = None;
+            s.access = None;
         }
         if let Some(viewport) = s.viewport.take() {
             viewport.destroy();
@@ -2040,6 +2048,7 @@ impl App {
     /// the press keys; the rest goes to the focused node and on up.
     fn walk_key(&mut self, i: usize, scope: NodeId, event: &KeyEvent) {
         let key = self.key_of(event);
+        self.walk_from_field(i);
         let focused = {
             let scene = self.surfaces[i].scene.borrow();
             self.surfaces[i].focused.filter(|f| scene.within(*f, scope))
@@ -2083,13 +2092,28 @@ impl App {
             }
         }
         self.serve_focus(i, scope);
-        let ring = self.surfaces[i].focused;
-        self.surfaces[i].scene.borrow_mut().set_focus_ring(ring);
+        self.ring_focus(i);
+    }
+
+    /// A field the pointer gave the keys to is where the walk goes on from.
+    fn walk_from_field(&mut self, i: usize) {
+        if self.surfaces[i].focused.is_none() {
+            let field = self.surfaces[i].scene.borrow().walked_fields().first().copied();
+            self.surfaces[i].focused = field;
+        }
+    }
+
+    /// The ring round what has the focus; a field shows its caret.
+    fn ring_focus(&mut self, i: usize) {
+        let scene = self.surfaces[i].scene.clone();
+        let ring = self.surfaces[i].focused.filter(|f| !scene.borrow().is_field(*f));
+        scene.borrow_mut().set_focus_ring(ring);
     }
 
     pub fn start(&mut self, renderer: Renderer, fonts: Fonts, handle: LoopHandle<'static, App>) {
         self.renderer = Some(renderer);
         self.fonts = Some(fonts);
+        self.hear_access(&handle);
         self.handle = Some(handle);
         if let Some(seat) = self.keyboard_seat.take() {
             self.take_keyboard(&seat);
@@ -3021,15 +3045,6 @@ impl App {
             );
             s.tally = (0, Duration::ZERO, Instant::now());
         }
-        if s.access_checked.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
-            s.access_checked = Some(Instant::now());
-            let title = match &s.output {
-                Some(o) => format!("Genoma on {o}"),
-                None => "Genoma".to_owned(),
-            };
-            let nodes = s.scene.borrow().accessible();
-            s.access.update(&title, nodes);
-        }
         log::debug!(
             "surface {} frame {} at {:.3} s: {}×{} px, scale {}{}",
             s.id,
@@ -3082,6 +3097,7 @@ impl App {
                 self.deliver(i, node, Input::Scrolled(s));
             }
         }
+        self.tell_access(i, false);
 
         // What this surface takes moved, so a surface catching on the same
         // output cuts its holes again.
@@ -3164,7 +3180,16 @@ impl App {
                 self.ensure_clipboard();
                 scene.borrow_mut().field_press(node, lx, ly, self.modifiers.shift);
             }
+            let had = scene.borrow().walked_fields();
             self.deliver(i, node, Input::Press(button, lx, ly, touch));
+            // The press gave another field the keys: the one that had them
+            // hears them go.
+            let have = scene.borrow().walked_fields();
+            if have.iter().any(|f| !had.contains(f)) {
+                for old in had {
+                    self.deliver(i, old, Input::Focus(false));
+                }
+            }
             self.await_long_press(i);
         }
     }
@@ -4504,6 +4529,7 @@ delegate_registry!(App);
 mod capture;
 mod displays;
 mod gamma;
+mod access;
 mod keys;
 mod typing;
 mod gesture;

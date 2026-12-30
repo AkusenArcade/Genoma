@@ -24,7 +24,7 @@ export type Slider = {
     step: number?,
     snap: boolean?,
     disabled: (boolean | () -> boolean)?,
-    name: string?,
+    name: (string | () -> string)?,
     [any]: any,
 }
 
@@ -50,6 +50,8 @@ return function(t: Slider): any
     local node: { [any]: any } = {
         role = "slider",
         name = t.name or "Level",
+        value = value,
+        disabled = disabled,
         cursor = function() return if disabled() then "default" else "pointer" end,
         width = width,
         height = HANDLE,
@@ -120,7 +122,7 @@ return function(t: Slider): any
             transition = { shadow_blur = "kit_quick" },
         },
     }
-    for _, k in { "id", "present", "grow" } do
+    for _, k in { "id", "present", "grow", "description" } do
         if t[k] ~= nil then node[k] = t[k] end
     end
     return g.box(node)

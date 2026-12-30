@@ -1424,6 +1424,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "smithay-client-toolkit",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-scanner",
  "xkbcommon",

@@ -273,6 +273,15 @@ return g.surface {
   [`kit/`](kit). Its times are `kit_quick`, `kit_move` and `kit_open`,
   defined with `g.timing_default`, so a shell retimes them with
   `g.timing` before or after requiring the kit. See `examples/kit`.
+- **Accessibility:** every surface is told to a screen reader (AT-SPI,
+  through AccessKit; tried with Orca), and nothing is built while none
+  listens. The kit does it by itself. A node of one's own says what it is
+  with `role`, what it is called with `name` (something pressed is called
+  what is written in it) and how it stands with `checked`, `selected`,
+  `expanded`, `disabled`, `value` and `description`, all of which can be
+  functions. A `status` is read out when it changes, an `alert` at once.
+  What a screen reader asks for, a press, the focus, a value, a caret put
+  elsewhere, is done as a hand would do it.
 - **A theme of one's own:** `require("@genoma/theme").new { roles,
   derive, fixed, sizes, steps, fonts, type, timing }` gives a shell's
   tokens as values every node binds to: `t.colour("surface")`,

@@ -21,7 +21,7 @@ export type Button = {
     kind: (string | () -> string)?,
     disabled: (boolean | () -> boolean)?,
     on_click: (() -> ())?,
-    name: string?,
+    name: (string | () -> string)?,
     [any]: any,
 }
 
@@ -58,7 +58,8 @@ return function(t: Button): any
 
     local node: { [any]: any } = {
         role = "button",
-        name = t.name or (if type(t.text) == "string" then t.text else nil),
+        name = t.name or t.text,
+        disabled = disabled,
         cursor = function() return if disabled() then "default" else "pointer" end,
         height = t.height or function() return theme.get("control_height") end,
         padding_x = t.padding_x or function() return if t.text then 14 else 8 end,

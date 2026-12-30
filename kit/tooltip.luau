@@ -30,6 +30,7 @@ export type Tooltip = {
 return function(t: Tooltip): any
     local node = t[1]
     assert(type(node) == "table", "tooltip wraps one node")
+    if node.description == nil then node.description = t.text end
     local shown = g.signal(false)
     local waiting: any = nil
     local function hide()
@@ -63,6 +64,7 @@ return function(t: Tooltip): any
         grab = false,
         present = function() return shown.value end,
         g.capsule {
+            role = "tooltip",
             padding_x = 8,
             padding_y = 5,
             radius = function() return theme.get("radius") - 2 end,

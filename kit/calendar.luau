@@ -216,6 +216,15 @@ setmetatable(M, {
             local function can(): boolean return allowed(t, d()) end
             return g.capsule {
                 role = "button",
+                name = function() return d().day .. " " .. names.months[d().month] .. " " .. d().year end,
+                description = function() return if is_today() then "Today" else nil end,
+                selected = function() return lit() or between() end,
+                active = function()
+                    local from, to = chosen(t)
+                    local at = to or from
+                    return at ~= nil and M.stamp(d()) == M.stamp(at)
+                end,
+                disabled = function() return not can() end,
                 cursor = function() return if can() then "pointer" else "not-allowed" end,
                 width = size,
                 height = size - 4,

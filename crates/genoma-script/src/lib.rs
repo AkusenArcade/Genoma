@@ -4867,16 +4867,8 @@ fn kind_of(t: &Table) -> mlua::Result<Kind> {
 }
 
 fn role_of(name: Option<String>) -> mlua::Result<Role> {
-    Ok(match name.as_deref() {
-        None => Role::None,
-        Some("group") => Role::Group,
-        Some("label") => Role::Label,
-        Some("button") => Role::Button,
-        Some("slider") => Role::Slider,
-        Some("timer") => Role::Timer,
-        Some("status") => Role::Status,
-        Some(other) => return Err(err(format!("unknown role {other}"))),
-    })
+    let Some(name) = name else { return Ok(Role::None) };
+    Role::from_name(&name).ok_or_else(|| err(format!("unknown role {name}")))
 }
 
 fn color(text: &str) -> Option<[f32; 4]> {
@@ -5075,7 +5067,6 @@ fn mount(
     let list = made_as.as_deref() == Some("list");
     let role = role_of(t.get("role")?)?;
     let node = scene.borrow_mut().create(kind, role);
-    scene.borrow_mut().set_name(node, t.get("name")?);
     // Only a string names a node for the runtime; an interface may keep
     // other ids of its own there.
     if let LuaValue::String(id) = t.get::<LuaValue>("id")? {
@@ -5140,7 +5131,7 @@ fn mount(
         let (key, value) = pair?;
         let LuaValue::String(key) = key else { continue };
         let key = key.to_string_lossy();
-        if matches!(key.as_str(), "__kind" | "role" | "name" | "id" | "transition") || (pages && key == "multiline") {
+        if matches!(key.as_str(), "__kind" | "role" | "id" | "transition") || (pages && key == "multiline") {
             continue;
         }
         // A terminal view's terminal: drawn from it, again as it changes.
@@ -5167,6 +5158,8 @@ fn mount(
             }
             if name == "on_size" {
                 scene.borrow_mut().watch_size(node);
+            } else if name == "on_focus" && kind == Kind::Field {
+                scene.borrow_mut().set_takes_focus(node);
             } else if matches!(name, "on_caret" | "on_scroll") {
                 if kind != Kind::Field {
                     return Err(err(format!("{name} is a field's{}", if name == "on_scroll" { ", or a scroll node's" } else { "" })));
@@ -5262,6 +5255,11 @@ fn bind(scene: Rc<RefCell<Scene>>, node: genoma_scene::NodeId, prop: Prop, f: Fu
                 return;
             }
         };
+        // Nothing said any more (a branch that became a leaf).
+        if value.is_nil() && prop.is_told() {
+            scene.borrow_mut().unsay(node, prop);
+            return;
+        }
         match convert(prop, &value) {
             Ok(value) => {
                 // A colour set while a crossing is under way crosses over

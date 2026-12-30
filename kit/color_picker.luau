@@ -129,6 +129,11 @@ local function picker(t: Picker): any
     -- Saturation across, brightness up: the hue's own colour, white laid
     -- over from the left, black from the foot.
     local sv = g.capsule {
+        role = "group",
+        name = "Saturation and brightness",
+        description = function()
+            return string.format("Saturation %d%%, brightness %d%%", math.floor(c().s * 100 + 0.5), math.floor(c().v * 100 + 0.5))
+        end,
         width = width,
         height = field_h,
         radius = function() return theme.get("radius") end,
@@ -159,9 +164,17 @@ local function picker(t: Picker): any
         ),
     }
 
-    local function bar(which: string, fill: any, value: () -> number, set: (x: number) -> ()): any
+    local function bar(which: string, name: string, fill: any, value: () -> number, set: (x: number) -> ()): any
         return g.capsule {
             id = t.id and (t.id .. "-" .. which) or nil,
+            role = "slider",
+            name = name,
+            value = value,
+            on_key = function(key: string)
+                if key == "Left" then set(g.untracked(value) - 0.02)
+                elseif key == "Right" then set(g.untracked(value) + 0.02)
+                end
+            end,
             width = width,
             height = strip,
             cursor = "pointer",
@@ -177,8 +190,8 @@ local function picker(t: Picker): any
         }
     end
 
-    local hue = bar("hue", HUES, function() return c().h end, function(x) s.set { h = x } end)
-    local opacity = bar("alpha", function()
+    local hue = bar("hue", "Hue", HUES, function() return c().h end, function(x) s.set { h = x } end)
+    local opacity = bar("alpha", "Opacity", function()
         local solid = g.colour.hsva(c().h, c().s, c().v, 1)
         return { { 0, g.colour.alpha(solid, 0) }, { 1, solid } }
     end, function() return c().a end, function(x) s.set { a = x } end)
@@ -186,6 +199,7 @@ local function picker(t: Picker): any
     -- The hex, typed: taken when it reads as a colour.
     local typed = g.signal(nil :: string?)
     local hex = field {
+        name = "Hex",
         width = width - 44,
         text = function() return typed.value or hex_of(t, c()) end,
         on_change = function(text: string) typed.value = text end,
@@ -257,6 +271,8 @@ function M.button(t: Picker): any
         id = t.id,
         role = "button",
         name = t.name or "Colour",
+        description = function() return read(t.color) or "#000000" end,
+        expanded = function() return open.value end,
         cursor = "pointer",
         width = 44,
         height = function() return theme.get("control_height") end,

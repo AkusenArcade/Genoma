@@ -31,7 +31,7 @@ return function(t: Tabs): any
         return out
     end
     local node: { [any]: any } = {
-        role = "group",
+        role = "tab_list",
         name = t.name or "Tabs",
         padding = 3,
         gap = 2,
@@ -47,8 +47,9 @@ return function(t: Tabs): any
                 local hovered = g.signal(false)
                 local function chosen(): boolean return read(t.selected) == entry().place end
                 return g.capsule {
-                    role = "button",
-                    name = (function() local e = g.untracked(entry); return tostring(e.name) end)(),
+                    role = "tab",
+                    name = function() return tostring(entry().name) end,
+                    selected = chosen,
                     cursor = "pointer",
                     height = function() return theme.get("control_height") - 6 end,
                     padding_x = 14,

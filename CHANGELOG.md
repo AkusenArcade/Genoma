@@ -6,6 +6,39 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- Accessibility, tried with Orca. New roles: `alert`, `checkbox`, `switch`,
+  `radio`, `link`, `heading`, `image`, `progress`, `field`, `combo`,
+  `tab_list`, `tab`, `list`, `list_item`, `tree`, `tree_item`, `menu`,
+  `menu_item`, `dialog`, `tooltip`. New properties on every node, told to
+  assistive technology alone: `description`, `value` with `value_min` and
+  `value_max`, `checked`, `selected`, `expanded`, `disabled`, and `active`
+  for the row the arrows are on where an interface walks its rows by itself.
+  They take a function, as `name` now does.
+- A screen reader follows the keyboard's focus, a field's text, caret and
+  selection (a password's length only), a `status` or an `alert` that
+  changes. What it asks for is done: a press, the focus, a slider's value, a
+  field's text, caret and selection.
+- Something pressed, a heading, a label, a status, a timer or a tooltip
+  without a `name` is called what is written in it.
+- `on_focus` on a `g.field`: the keyboard's walk (Tab in a `navigate` node)
+  reaches the field and leaves it, and a press on another such field tells
+  the first that the keys went.
+- The kit: every component has its role, name and state. Menu items take
+  `checked`; `chart` takes `name`; `list`, `tree` and `calendar` say which
+  row is the chosen one; the colour picker's strips are sliders.
+
+### Changed
+
+- The keyboard's focus walks every role that is pressed, not `button` and
+  `slider` alone, and passes over what is `disabled`. The kit's disabled
+  buttons, toggles and sliders are.
+- `kit.field` gives its keys back when Tab leaves it or another is pressed,
+  and `kit.dialog`'s buttons are walked with Tab and the arrows.
+
 ## 0.1.62 — 2026-12-30
 
 ### Added

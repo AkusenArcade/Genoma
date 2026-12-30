@@ -308,6 +308,7 @@ local function picker(t: Picker): any
     }
 
     local filter = field {
+        name = "Filter",
         width = 180,
         placeholder = "Filter…",
         clearable = true,
@@ -327,7 +328,8 @@ local function picker(t: Picker): any
     local place_rows = {}
     for _, p in places do
         table.insert(place_rows, g.capsule {
-            role = "button",
+            role = "list_item",
+            selected = function() return s.here.value == p.path end,
             cursor = "pointer",
             height = function() return theme.get("control_height") - 4 end,
             padding_x = 10,
@@ -348,6 +350,8 @@ local function picker(t: Picker): any
     end
 
     local list = g.list {
+        role = "list",
+        name = "Files",
         width = width - side - look - 24,
         height = height,
         row_height = g.untracked(function() return theme.get("control_height") end),
@@ -364,7 +368,10 @@ local function picker(t: Picker): any
             local function marked(): boolean return s.marked.value[e().path] == true end
             local hovered = g.signal(false)
             return g.capsule {
-                role = "button",
+                role = "list_item",
+                description = function() return if e().dir then "Folder" else nil end,
+                selected = function() return lit() or marked() end,
+                active = lit,
                 cursor = "pointer",
                 padding_x = 10,
                 gap = 10,

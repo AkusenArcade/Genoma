@@ -39,11 +39,11 @@ end
 
 local NODE = {
     "id", "width", "height", "grow", "overlay", "attach", "offset_x", "offset_y", "opacity", "present",
-    "follow", "min_width", "max_width", "radius",
+    "follow", "min_width", "max_width", "radius", "name", "description",
 }
 
 local function chart(t: { [any]: any }, kind: string): any
-    local node: { [any]: any } = { src = "genoma:chart" }
+    local node: { [any]: any } = { src = "genoma:chart", role = if t.name then "image" else nil }
     for _, k in NODE do
         if t[k] ~= nil and not (k == "radius" and kind == "bars") then node[k] = t[k] end
     end

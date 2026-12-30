@@ -24,7 +24,7 @@ export type Dropdown = {
     placeholder: string?,
     width: number?,
     disabled: (boolean | () -> boolean)?,
-    name: string?,
+    name: (string | () -> string)?,
     [any]: any,
 }
 
@@ -44,7 +44,11 @@ return function(t: Dropdown): any
 
     return button {
         id = t.id,
-        name = t.name,
+        role = "combo",
+        name = t.name or label,
+        -- Its name says what is chosen among, this what is.
+        description = if t.name then label else nil,
+        expanded = function() return open.value end,
         width = t.width,
         grow = t.grow,
         disabled = t.disabled,
@@ -72,7 +76,8 @@ return function(t: Dropdown): any
                 local at = read(t.selected)
                 for i, text in options() do
                     table.insert(items, {
-                        text = if i == at then text .. "  ✓" else text,
+                        text = text,
+                        checked = i == at,
                         on_select = function() if t.on_select then t.on_select(i) end end,
                     })
                 end

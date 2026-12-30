@@ -28,7 +28,7 @@ export type Field = {
     secret: (boolean | () -> boolean)?,
     clearable: boolean?,
     width: (number | () -> number)?,
-    name: string?,
+    name: (string | () -> string)?,
     [any]: any,
 }
 
@@ -41,8 +41,6 @@ return function(t: Field): any
         return own.value
     end
     local node: { [any]: any } = {
-        role = "group",
-        name = t.name,
         gap = 8,
         padding_x = 12,
         height = function() return theme.get("control_height") + 4 end,
@@ -54,6 +52,8 @@ return function(t: Field): any
         transition = { rim_top = "kit_quick", rim_bottom = "kit_quick" },
         on_press = function() if t.focused == nil then own.value = true end end,
         g.field {
+            name = t.name,
+            description = t.description,
             grow = 1,
             size = function() return theme.get("text_size") end,
             color = function() return theme.get("text") end,
@@ -66,6 +66,10 @@ return function(t: Field): any
             text = text,
             on_change = function(value: string) if t.on_change then t.on_change(value) end end,
             on_submit = function(value: string) if t.on_submit then t.on_submit(value) end end,
+            on_focus = function(on: boolean)
+                if t.focused == nil then own.value = on end
+                if t.on_focus then t.on_focus(on) end
+            end,
             on_key = function(name: string, typed: string?, mods: any)
                 if name == "Escape" and t.focused == nil then own.value = false end
                 if t.on_key then t.on_key(name, typed, mods) end

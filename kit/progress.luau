@@ -17,7 +17,7 @@ export type Progress = {
     width: (number | () -> number)?,
     height: number?,
     color: (string | () -> string)?,
-    name: string?,
+    name: (string | () -> string)?,
     [any]: any,
 }
 
@@ -26,8 +26,9 @@ return function(t: Progress): any
     local function width(): number return read(t.width) or 200 end
     local function value(): number return math.clamp(read(t.value) or 0, 0, 1) end
     local node: { [any]: any } = {
-        role = "status",
+        role = "progress",
         name = t.name or "Progress",
+        value = value,
         width = width,
         height = height,
         radius = height / 2,
@@ -47,7 +48,7 @@ return function(t: Progress): any
             transition = { width = "kit_move", fill = "kit_move" },
         },
     }
-    for _, k in { "id", "present", "grow" } do
+    for _, k in { "id", "present", "grow", "description" } do
         if t[k] ~= nil then node[k] = t[k] end
     end
     return g.capsule(node)

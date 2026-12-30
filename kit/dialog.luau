@@ -98,10 +98,13 @@ return function(t: Dialog): any
                 },
                 g.capsule {
                     catch = true,
+                    -- Tab and the arrows walk its buttons and fields.
+                    navigate = true,
+                    focus_color = function() return theme.get("accent") end,
                     opacity = function() return if shown() then 1 else 0 end,
                     transition = { opacity = "kit_open" },
-                    role = "group",
-                    name = if type(t.title) == "string" then t.title else nil,
+                    role = "dialog",
+                    name = t.title or "Dialog",
                     on_key = function(name: string)
                         if name == "Escape" then close()
                         elseif name == "Return" or name == "KP_Enter" then act(actions[#actions])

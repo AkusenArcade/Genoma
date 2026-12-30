@@ -248,7 +248,7 @@ pub fn reference() -> String {
             p.doc.replace('|', "\\|")
         );
     }
-    let _ = writeln!(out, "\nEvery node also takes `role`, `name` (for assistive technology), `id` (what a popup's anchor or `combine_with` names it by) and `transition` (property → timing name).\n");
+    let _ = writeln!(out, "\nEvery node also takes `role` (what it is, for assistive technology: one of `Role`'s names), `id` (what a popup's anchor or `combine_with` names it by) and `transition` (property → timing name).\n");
 
     let _ = writeln!(out, "## Input\n");
     // Node's own, before Each and List repeat them.

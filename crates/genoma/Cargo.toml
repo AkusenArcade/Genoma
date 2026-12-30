@@ -19,6 +19,7 @@ png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
 accesskit = "0.25"
+unicode-segmentation = "1"
 accesskit_unix = "0.24"
 notify = "8"
 smithay-client-toolkit.workspace = true

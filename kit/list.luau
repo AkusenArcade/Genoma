@@ -39,6 +39,7 @@ return function(t: List): any
     local row_height = t.row_height or g.untracked(function() return theme.get("control_height") end)
     local function selected(): number? return read(t.selected) end
     local node: { [any]: any } = {
+        role = "list",
         row_height = row_height,
         items = t.items,
         key = t.key or t.label,
@@ -47,7 +48,9 @@ return function(t: List): any
             local function lit(): boolean return selected() == place() end
             local hovered = g.signal(false)
             return g.capsule {
-                role = "button",
+                role = "list_item",
+                selected = lit,
+                active = lit,
                 cursor = "pointer",
                 padding_x = 10,
                 gap = 12,

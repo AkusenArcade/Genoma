@@ -179,6 +179,7 @@ setmetatable(M, {
         local indent = t.indent or 16
         local function selected(): any return read(t.selected) end
         local node: { [any]: any } = {
+            role = "tree",
             row_height = row_height,
             items = function() return s.rows.value end,
             key = function(r: Row) return r.key end,
@@ -187,7 +188,10 @@ setmetatable(M, {
                 local function lit(): boolean return selected() == r().key end
                 local hovered = g.signal(false)
                 return g.capsule {
-                    role = "button",
+                    role = "tree_item",
+                    selected = lit,
+                    active = lit,
+                    expanded = function() local now = r(); return if now.branch then now.open else nil end,
                     cursor = "pointer",
                     padding_left = function() return 6 + r().depth * indent end,
                     padding_right = 10,
@@ -212,6 +216,8 @@ setmetatable(M, {
                         height = 14,
                         justify = "center",
                         role = "button",
+                        name = function() return if r().open then "Collapse" else "Expand" end,
+                        disabled = function() return not r().branch end,
                         on_click = function(b: number)
                             local row = g.untracked(r)
                             if b == 272 and row.branch then toggle(t, row, not row.open) end

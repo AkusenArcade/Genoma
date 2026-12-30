@@ -7,6 +7,7 @@
 //! when it next will (`Motion`); the surface asks the compositor for a frame
 //! only then.
 
+pub mod access;
 pub mod contours;
 pub mod palette;
 mod distance;
@@ -44,6 +45,7 @@ use taffy::{
     LengthPercentage, LengthPercentageAuto, Size, Style, TaffyTree,
 };
 
+pub use access::{Accessible, Role};
 pub use schema::{CURSORS, PROPS, Prop, PropInfo, Ty, luau_definitions};
 pub use taffy::NodeId;
 
@@ -72,20 +74,6 @@ pub enum Kind {
     /// A terminal's grid of cells (`g.terminal_view`), from a
     /// [`grid::GridSource`].
     Grid,
-}
-
-/// The node's meaning for assistive technology (PRD §12, question 5). Carried
-/// from the start; the AT-SPI adapter reads it from M3.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Role {
-    #[default]
-    None,
-    Group,
-    Label,
-    Button,
-    Slider,
-    Timer,
-    Status,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -282,6 +270,11 @@ pub struct Node {
     inhibit_shortcuts: bool,
     /// The session stays awake while this node is seen.
     inhibit_idle: bool,
+    /// A field that listens for the keyboard's focus (`on_focus`), and so
+    /// is among what the focus walks.
+    takes_focus: bool,
+    /// What it tells assistive technology of its state.
+    said: Option<Box<access::Said>>,
     /// An animated image: whether it plays, how far into it, and the
     /// seconds its frame has left as last drawn.
     playing: bool,
@@ -546,6 +539,8 @@ impl Node {
             catch: false,
             inhibit_shortcuts: false,
             inhibit_idle: false,
+            takes_focus: false,
+            said: None,
             playing: true,
             play_time: 0.0,
             frame_left: f32::INFINITY,
@@ -864,17 +859,6 @@ impl Emit {
     }
 }
 
-/// One node as assistive technology sees it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Accessible {
-    pub id: u64,
-    pub role: Role,
-    pub name: Option<String>,
-    /// x, y, width, height, logical units, as last drawn.
-    pub bounds: [f32; 4],
-    pub children: Vec<u64>,
-}
-
 /// What the scene needs from the clock after a step.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
@@ -918,6 +902,8 @@ pub struct Inspected {
 pub struct Scene {
     tree: TaffyTree<Node>,
     root: NodeId,
+    /// Assistive technology listens (`set_heard`).
+    heard: bool,
     fonts: Fonts,
     animations: Vec<Animation>,
     /// Nodes with a pulse or an orbit, stepped on every advance.
@@ -1000,6 +986,7 @@ impl Scene {
             root,
             fonts,
             animations: Vec::new(),
+            heard: false,
             movers: Vec::new(),
             shots: std::collections::HashMap::new(),
             morphing: Vec::new(),
@@ -1189,50 +1176,6 @@ impl Scene {
         self.dirty = true;
     }
 
-    /// What assistive technology sees: every node with a role or a text, by
-    /// a stable id, with its name, its bounds as last drawn (logical units)
-    /// and its nearest such descendants. The first entry is the root.
-    pub fn accessible(&self) -> Vec<Accessible> {
-        let mut out = vec![Accessible {
-            id: u64::from(self.root),
-            role: Role::Group,
-            name: None,
-            bounds: [0.0; 4],
-            children: Vec::new(),
-        }];
-        let mut children = Vec::new();
-        self.accessible_under(self.root, &mut out, &mut children);
-        out[0].children = children;
-        out
-    }
-
-    fn accessible_under(&self, node: NodeId, out: &mut Vec<Accessible>, found: &mut Vec<u64>) {
-        for child in self.tree.children(node).unwrap_or_default() {
-            let Some(n) = self.tree.get_node_context(child) else { continue };
-            if !n.present || n.opacity <= 0.0 {
-                continue;
-            }
-            let speaks = n.role != Role::None || n.kind == Kind::Text;
-            if speaks {
-                let index = out.len();
-                let name = n.name.clone().or_else(|| (n.kind == Kind::Text && !n.text.is_empty()).then(|| n.text.clone()));
-                out.push(Accessible {
-                    id: u64::from(child),
-                    role: if n.role == Role::None { Role::Label } else { n.role },
-                    name,
-                    bounds: n.bounds,
-                    children: Vec::new(),
-                });
-                found.push(u64::from(child));
-                let mut inner = Vec::new();
-                self.accessible_under(child, out, &mut inner);
-                out[index].children = inner;
-            } else {
-                self.accessible_under(child, out, found);
-            }
-        }
-    }
-
     /// The node's parent, for an event that bubbles up; none for a node
     /// no longer in the tree: the pointer may still name one that a
     /// change of the list it was in took away.
@@ -1355,7 +1298,8 @@ impl Scene {
         if !n.present {
             return;
         }
-        if n.interactive && matches!(n.role, Role::Button | Role::Slider) && n.drawn_frame == self.frame {
+        let reached = n.takes_focus || (n.interactive && (n.role.is_pressed() || n.role == Role::Slider));
+        if reached && !n.said.as_ref().is_some_and(|s| s.disabled) && n.drawn_frame == self.frame {
             out.push(node);
         }
         for child in self.tree.children(node).unwrap_or_default() {
@@ -2056,12 +2000,6 @@ impl Scene {
         found
     }
 
-    pub fn set_name(&mut self, node: NodeId, name: Option<String>) {
-        if let Some(n) = self.tree.get_node_context_mut(node) {
-            n.name = name;
-        }
-    }
-
     /// Sets a property. With a timing, an animatable property moves to the
     /// new value over that timing instead of jumping, except the first time
     /// it is set.
@@ -2356,6 +2294,16 @@ impl Scene {
             Prop::Catch => n.catch = take!(flag),
             Prop::InhibitShortcuts => n.inhibit_shortcuts = take!(flag),
             Prop::InhibitIdle => n.inhibit_idle = take!(flag),
+            Prop::Name => n.name = Some(take!(text)),
+            Prop::Description => n.said.get_or_insert_default().description = Some(take!(text)),
+            Prop::Value => n.said.get_or_insert_default().value = Some(take!(number)),
+            Prop::ValueMin => n.said.get_or_insert_default().value_min = Some(take!(number)),
+            Prop::ValueMax => n.said.get_or_insert_default().value_max = Some(take!(number)),
+            Prop::Checked => n.said.get_or_insert_default().checked = Some(take!(flag)),
+            Prop::Selected => n.said.get_or_insert_default().selected = Some(take!(flag)),
+            Prop::Expanded => n.said.get_or_insert_default().expanded = Some(take!(flag)),
+            Prop::Disabled => n.said.get_or_insert_default().disabled = take!(flag),
+            Prop::Active => n.said.get_or_insert_default().active = take!(flag),
             Prop::Playing => n.playing = take!(flag),
             Prop::Mask => n.mask = take!(flag),
             Prop::Cache => n.cache = take!(flag),
@@ -2874,7 +2822,8 @@ impl Scene {
         if prop == Prop::Src {
             self.ready.remove(&node);
         }
-        self.dirty = true;
+        // Nothing drawn reads what only assistive technology is told.
+        self.dirty |= self.heard || !prop.is_told();
         Ok(())
     }
 
@@ -6446,7 +6395,7 @@ mod tests {
         let _ = scene.draw_list(1.0);
     }
 
-    fn empty_scene() -> Scene {
+    pub(crate) fn empty_scene() -> Scene {
         Scene::new(Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty()))))
     }
 

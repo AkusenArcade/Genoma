@@ -19,7 +19,7 @@ export type Toggle = {
     on: (boolean | () -> boolean)?,
     on_toggle: ((on: boolean) -> ())?,
     disabled: (boolean | () -> boolean)?,
-    name: string?,
+    name: (string | () -> string)?,
     [any]: any,
 }
 
@@ -30,8 +30,10 @@ return function(t: Toggle): any
     local inset = (HEIGHT - KNOB) / 2
 
     local node: { [any]: any } = {
-        role = "button",
+        role = "switch",
         name = t.name or "Switch",
+        checked = on,
+        disabled = disabled,
         cursor = function() return if disabled() then "default" else "pointer" end,
         width = WIDTH,
         height = HEIGHT,
@@ -63,7 +65,7 @@ return function(t: Toggle): any
             transition = { offset_x = "kit_move", fill = "kit_move" },
         },
     }
-    for _, k in { "id", "present" } do
+    for _, k in { "id", "present", "description" } do
         if t[k] ~= nil then node[k] = t[k] end
     end
     return g.capsule(node)

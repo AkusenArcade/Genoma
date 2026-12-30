@@ -34,6 +34,7 @@ export type MenuItem = {
     on_select: (() -> ())?,
     disabled: (boolean | () -> boolean)?,
     danger: boolean?,
+    checked: boolean?,
     -- A shortcut's keys, said at the right.
     keys: string?,
 }
@@ -103,6 +104,8 @@ return function(t: Menu): any
         on_dismiss = close,
 
         g.capsule {
+            role = "menu",
+            name = t.name,
             catch = true,
             on_key = function(name: string)
                 if name == "Escape" then close()
@@ -144,8 +147,12 @@ return function(t: Menu): any
                         return theme.get("text")
                     end
                     return g.capsule {
-                        role = if g.untracked(separator) then "group" else "button",
-                        name = (function() local it = g.untracked(item); return if type(it) == "table" then it.text else nil end)(),
+                        role = if g.untracked(separator) then nil else "menu_item",
+                        name = function() local it = item(); return if type(it) == "table" then it.text else nil end,
+                        description = function() local it = item(); return if type(it) == "table" then it.keys else nil end,
+                        checked = function() local it = item(); return if type(it) == "table" then it.checked else nil end,
+                        disabled = disabled,
+                        active = lit,
                         cursor = function() return if separator() or disabled() then "default" else "pointer" end,
                         height = function() return if separator() then 9 else ROW end,
                         padding_x = 10,
@@ -181,7 +188,11 @@ return function(t: Menu): any
                             present = function() return not separator() end,
                             size = function() return theme.get("text_size") end,
                             color = ink,
-                            text = function() local it = item(); return if type(it) == "table" then it.text or "" else "" end,
+                            text = function()
+                                local it = item()
+                                if type(it) ~= "table" then return "" end
+                                return (it.text or "") .. (if it.checked then "  ✓" else "")
+                            end,
                         },
                         -- A shortcut's keys, said at the right.
                         g.text {

@@ -219,6 +219,16 @@ Each takes the properties below; a property given a function is a binding, re-ru
 | `cursor` | "default" \| "pointer" \| "crosshair" \| "text" \| "grab" \| "grabbing" \| "not-allowed" \| "none" |  | The pointer's shape over this node and what it holds, unless a node inside names its own; "none" hides it (a video playing with its controls gone). |
 | `inhibit_shortcuts` | boolean |  | While true on a catching surface, the compositor's own shortcuts stand aside and their keys reach on_key: a field recording a key combination. |
 | `inhibit_idle` | boolean |  | While true on a node that is shown (present and given a size), the session does not go idle: no blanking, no lock for idleness, while the compositor sees its surface. A video, a presentation, a timer being watched. |
+| `name` | string |  | What assistive technology calls it. Something pressed, a heading, a status without one is called what is written in it. |
+| `description` | string |  | What assistive technology adds after the name: a tooltip's words, what a press does. |
+| `value` | number |  | Where a slider or a progress is, for assistive technology, from `value_min` to `value_max`. A progress without one goes on with no end known. |
+| `value_min` | number |  | The least `value` can be; 0 unless said. |
+| `value_max` | number |  | The most `value` can be; 1 unless said. |
+| `checked` | boolean |  | Whether a checkbox, a switch, a radio, a button that stays down or a menu item is on, for assistive technology. |
+| `selected` | boolean |  | Whether a tab, a row or an item is the one chosen, for assistive technology. |
+| `expanded` | boolean |  | Whether what a node opens is open, for assistive technology: a combo, a branch of a tree, a button with a menu. |
+| `disabled` | boolean |  | It is seen and does nothing: said to assistive technology, and passed over by the keyboard's focus. How it looks, and not hearing presses, stay the interface's. |
+| `active` | boolean |  | The one the arrows are on, where an interface walks its rows by itself (`on_key`) rather than with `navigate`: what assistive technology reads as they move. |
 | `placeholder` | string |  | Shown in a field while it is empty. |
 | `placeholder_color` | colour |  | The placeholder's colour; unset, the text's, faded. |
 | `selection_color` | colour |  | What is selected in a field, drawn behind its text; unset, the text's colour at a quarter. |
@@ -273,7 +283,7 @@ Each takes the properties below; a property given a function is a binding, re-ru
 | `move_window` | boolean |  | In a g.window, pressing it moves the window, as a title bar does, and pressing it twice maximizes the window or gives back its size. In a g.popup, dragging it moves the popup, until it closes (with the compositor's xdg_popup.reposition). A button inside it keeps its own press. |
 | `combine_soft` | number | yes | How softly `combine` meets the other shape, logical units: 0 is a sharp edge; a union this soft grows a neck between shapes that come close. |
 
-Every node also takes `role`, `name` (for assistive technology), `id` (what a popup's anchor or `combine_with` names it by) and `transition` (property → timing name).
+Every node also takes `role` (what it is, for assistive technology: one of `Role`'s names), `id` (what a popup's anchor or `combine_with` names it by) and `transition` (property → timing name).
 
 ## Input
 
