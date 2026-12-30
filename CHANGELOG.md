@@ -6,7 +6,7 @@ on every later 1.x (`docs/compatibility.md`). What breaks one is marked
 **Breaking** with what to change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
-## Unreleased
+## 1.0.0 — 2026-12-30
 
 The interface is frozen: what 1.0 promises is in `docs/compatibility.md`.
 
