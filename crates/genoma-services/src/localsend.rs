@@ -2064,9 +2064,10 @@ mod tests {
         assert_eq!(asked.try_iter().count(), 2);
 
         // Kept across a restart, on another port; the ids go on.
-        let options = Options { port: 1, ..shared(&a).options.lock().unwrap().clone() };
+        let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let options = Options { port: taken.local_addr().unwrap().port(), ..shared(&a).options.lock().unwrap().clone() };
         a.service.start(options.clone());
-        until(&mut ev, "a port not ours to fail", || !a.service.running() && !a.service.error().is_empty());
+        until(&mut ev, "a port taken to fail", || !a.service.running() && !a.service.error().is_empty());
         a.service.start(Options { port: 0, ..options });
         until(&mut ev, "it to run again", || a.service.running() && a.service.devices().is_empty());
         see(&a);
