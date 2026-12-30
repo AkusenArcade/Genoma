@@ -57,7 +57,11 @@ local function hsla(h: number, s: number, l: number, a: number): RGB
     return { r = channel(p, q, h + 1 / 3), g = channel(p, q, h), b = channel(p, q, h - 1 / 3), a = a }
 end
 
-local palette = g.json("~/.config/bioma/generated/palette.json")
+-- Bioma's own where it runs, these otherwise.
+local found, palette = pcall(g.json.read, "~/.config/bioma/generated/palette.json")
+if not found then
+    palette = { background = "#1a1b26", text = "#c0caf5", primary = "#7aa2f7" }
+end
 local background = parse(palette.background)
 local text = parse(palette.text)
 local primary = parse(palette.primary)
