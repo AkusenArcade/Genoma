@@ -16,6 +16,8 @@ changes what a shell sees.
   caret, a press and the selection are where the letters are, in a line
   written both ways too, and Left and Right go where they point (by the
   direction of the whole line, as elsewhere). A letter with its marks is one.
+- `@genoma/localsend`: LocalSend 1.19 can add this machine to its favourites.
+  Its fingerprint is told in upper case, as LocalSend writes its own.
 
 ## 0.1.63 — 2026-12-30
 

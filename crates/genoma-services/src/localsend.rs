@@ -414,7 +414,7 @@ struct Session {
 impl Shared {
     fn new(options: Options, post: Sender<Update>) -> Result<Shared, String> {
         let (cert, key) = identity(&options.state)?;
-        let fingerprint = hex(&Sha256::digest(&cert));
+        let fingerprint = fingerprint_of(&cert);
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server = ServerConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
@@ -1617,6 +1617,13 @@ fn random_id() -> String {
     hex(&b)
 }
 
+/// The name a certificate goes by, in upper case as LocalSend writes it: from
+/// 1.19 on it compares letter by letter, and one in lower case was not "the
+/// selected device" (a favourite could not be added).
+fn fingerprint_of(cert: &[u8]) -> String {
+    hex(&Sha256::digest(cert)).to_uppercase()
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -1750,7 +1757,8 @@ mod tests {
         assert_ne!(a.service.fingerprint(), b.service.fingerprint());
         // The fingerprint is the kept certificate's: the same after a restart.
         let fingerprint = a.service.fingerprint();
-        assert_eq!(identity(&root.join("Alpha/state")).map(|(c, _)| hex(&Sha256::digest(&c))), Ok(fingerprint));
+        assert_eq!(identity(&root.join("Alpha/state")).map(|(c, _)| fingerprint_of(&c)), Ok(fingerprint.clone()));
+        assert!(fingerprint.len() == 64 && !fingerprint.contains(|c: char| c.is_ascii_lowercase()), "as LocalSend writes it: {fingerprint}");
 
         // Found: Beta registers with Alpha, as it would answering a datagram.
         let alpha_port = *shared(&a).port.lock().unwrap();
