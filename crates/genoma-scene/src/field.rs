@@ -5,12 +5,33 @@
 
 use std::time::{Duration, Instant};
 
-/// A field's text as it was, for undo.
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+/// One stretch of the text replaced by another.
 #[derive(Clone, Debug, PartialEq)]
-struct Snapshot {
-    text: String,
-    caret: usize,
-    anchor: Option<usize>,
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+/// What one undo takes back: what changed, not the text as it was, so a
+/// long text does not keep a copy of itself for every word typed.
+#[derive(Clone, Debug, PartialEq)]
+struct Step {
+    edits: Vec<Edit>,
+    /// The caret and the selection's other end, before and after.
+    before: (usize, Option<usize>),
+    after: (usize, Option<usize>),
+}
+
+/// The stretch of the text that is not as it was when last asked for
+/// (`Editor::take_changed`), bytes: `from..old_to` became `from..new_to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Changed {
+    pub from: usize,
+    pub old_to: usize,
+    pub new_to: usize,
 }
 
 /// What the last change was, so that typing a word undoes as one step.
@@ -47,17 +68,32 @@ pub struct Editor {
     text: String,
     caret: usize,
     anchor: Option<usize>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     run: Option<Run>,
+    /// It holds several lines: Return and what is pasted keep them.
+    lines: bool,
+    /// What Tab types, on several lines; nothing, and Tab goes on.
+    tab: String,
+    changed: Option<Changed>,
+    /// Counts the changes, for who asks whether there was one.
+    revision: u64,
+    /// The caret stands at the end of a wrapped row rather than at the
+    /// start of the next, which is the same place in the text.
+    pub upstream: bool,
+    /// Where Up and Down keep the caret across lines shorter than where
+    /// they began, logical units from the line's start.
+    pub goal: Option<f32>,
+    /// The caret has moved: it is brought into sight when next drawn.
+    pub reveal: bool,
     /// What an input method is composing at the caret, and the cursor
     /// inside it (bytes), before it commits.
     preedit: Option<(String, Option<usize>)>,
     /// How far the line is scrolled to keep the caret in sight, logical
     /// units.
     pub scroll: f32,
-    /// The last press and how many came in a row there.
-    clicks: Option<(Instant, usize)>,
+    /// The last press, how many came in a row there, and where (bytes).
+    clicks: Option<(Instant, usize, usize)>,
 }
 
 /// What of a field is selected as it takes the keys.
@@ -92,41 +128,131 @@ impl Editor {
         self.preedit.as_ref()
     }
 
-    /// The text set from outside (its binding changed): the caret goes to
-    /// the end, and the change can be undone like any other.
+    /// Whether it holds several lines.
+    pub fn set_lines(&mut self, lines: bool) {
+        self.lines = lines;
+    }
+
+    pub fn set_tab(&mut self, tab: String) {
+        self.tab = tab;
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// What changed since last asked.
+    pub fn take_changed(&mut self) -> Option<Changed> {
+        self.changed.take()
+    }
+
+    fn note(&mut self, at: usize, removed: usize, inserted: usize) {
+        self.changed = Some(match self.changed {
+            None => Changed { from: at, old_to: at + removed, new_to: at + inserted },
+            // Both stretches and what is between them, as one.
+            Some(c) => {
+                let end = c.new_to.max(at + removed);
+                Changed { from: c.from.min(at), old_to: c.old_to + (end - c.new_to), new_to: end - removed + inserted }
+            }
+        });
+    }
+
+    /// The text set from outside (its binding changed), which can be undone
+    /// like any other change, but for the first: nothing was there before.
+    /// On one line the caret goes to the end; on several it stays by the
+    /// text it was in, so that a page changed elsewhere does not run away.
     pub fn set_text(&mut self, text: &str) {
         if text == self.text {
             return;
         }
-        self.remember(None);
-        self.text = text.to_owned();
-        self.caret = self.text.len();
+        let (old, new) = (self.text.as_bytes(), text.as_bytes());
+        let mut from = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        while !self.text.is_char_boundary(from) || !text.is_char_boundary(from) {
+            from -= 1;
+        }
+        let mut same = old[from..].iter().rev().zip(new[from..].iter().rev()).take_while(|(a, b)| a == b).count();
+        while !self.text.is_char_boundary(old.len() - same) || !text.is_char_boundary(new.len() - same) {
+            same -= 1;
+        }
+        let (to, end) = (self.text.len() - same, text.len() - same);
+        let caret = match self.caret {
+            _ if !self.lines => text.len(),
+            _ if self.text.is_empty() => 0,
+            c if c < from => c,
+            c if c > to => c - to + end,
+            _ => end,
+        };
+        let first = self.text.is_empty() && self.undo.is_empty() && self.redo.is_empty();
+        self.splice(from, to, &text[from..end], None);
+        if first {
+            self.undo.clear();
+        }
+        self.place(caret);
         self.anchor = None;
+        self.settle();
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot { text: self.text.clone(), caret: self.caret, anchor: self.anchor }
+    /// The caret put at `at`. What an input method composes is drawn at the
+    /// caret, so the lines it leaves and comes to are not as they were.
+    fn place(&mut self, at: usize) {
+        if self.preedit.is_some() && at != self.caret {
+            self.note(self.caret, 0, 0);
+            self.note(at, 0, 0);
+        }
+        self.caret = at;
+        self.upstream = false;
+        self.goal = None;
+        self.reveal = true;
     }
 
-    /// Keeps the text as it is for undo, unless this change goes on the
-    /// same run of typing or erasing as the last.
-    fn remember(&mut self, run: Option<Run>) {
-        if run.is_none() || run != self.run {
-            self.undo.push(self.snapshot());
+    /// Replaces `from..to`, going on with the last step when it is on the
+    /// same `run`, and leaves the caret after what was put in.
+    fn splice(&mut self, from: usize, to: usize, insert: &str, run: Option<Run>) {
+        if run.is_none() || run != self.run || self.undo.is_empty() {
+            let here = (self.caret, self.anchor);
+            self.undo.push(Step { edits: Vec::new(), before: here, after: here });
             if self.undo.len() > UNDO_DEPTH {
                 self.undo.remove(0);
             }
         }
         self.redo.clear();
         self.run = run;
+        let removed = self.text[from..to].to_owned();
+        self.text.replace_range(from..to, insert);
+        self.note(from, to - from, insert.len());
+        self.revision += 1;
+        self.place(from + insert.len());
+        self.anchor = None;
+        let after = (self.caret, self.anchor);
+        let Some(step) = self.undo.last_mut() else { return };
+        step.after = after;
+        // A run of keys is one edit that grows, not one for each.
+        match step.edits.last_mut() {
+            Some(e) if removed.is_empty() && e.removed.is_empty() && e.at + e.inserted.len() == from => e.inserted.push_str(insert),
+            Some(e) if insert.is_empty() && e.inserted.is_empty() && from + removed.len() == e.at => {
+                e.removed.insert_str(0, &removed);
+                e.at = from;
+            }
+            Some(e) if insert.is_empty() && e.inserted.is_empty() && from == e.at => e.removed.push_str(&removed),
+            _ => step.edits.push(Edit { at: from, removed, inserted: insert.to_owned() }),
+        }
     }
 
+    /// The last step ends where the caret now is.
+    fn settle(&mut self) {
+        if let Some(step) = self.undo.last_mut() {
+            step.after = (self.caret, self.anchor);
+        }
+    }
+
+    /// The character before `at`, whole: a letter with its accents, a face
+    /// with its skin, a line's end of two bytes.
     fn prev(&self, at: usize) -> usize {
-        self.text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+        GraphemeCursor::new(at, self.text.len(), true).prev_boundary(&self.text, 0).ok().flatten().unwrap_or(0)
     }
 
     fn next(&self, at: usize) -> usize {
-        self.text[at..].chars().next().map_or(at, |c| at + c.len_utf8())
+        self.text[at..].graphemes(true).next().map_or(at, |g| at + g.len())
     }
 
     /// Where the word before `at` starts: spaces skipped, then letters.
@@ -159,13 +285,13 @@ impl Editor {
         i
     }
 
-    fn move_to(&mut self, to: usize, extend: bool) {
+    pub fn move_to(&mut self, to: usize, extend: bool) {
         if extend {
             self.anchor.get_or_insert(self.caret);
         } else {
             self.anchor = None;
         }
-        self.caret = to.min(self.text.len());
+        self.place(to.min(self.text.len()));
         self.run = None;
     }
 
@@ -175,28 +301,29 @@ impl Editor {
     fn replace(&mut self, insert: &str, run: Option<Run>, fresh: bool) {
         let (from, to) = self.selection().unwrap_or((self.caret, self.caret));
         // A selection replaced is never part of a run.
-        self.remember(if from == to && !fresh { run } else { None });
-        self.run = run;
-        self.text.replace_range(from..to, insert);
-        self.caret = from + insert.len();
-        self.anchor = None;
+        if from != to || fresh {
+            self.run = None;
+        }
+        self.splice(from, to, insert, run);
     }
 
     fn erase(&mut self, from: usize, to: usize) -> bool {
         if from >= to {
             return false;
         }
-        self.remember(Some(Run::Erasing));
-        self.text.replace_range(from..to, "");
-        self.caret = from;
-        self.anchor = None;
+        self.splice(from, to, "", Some(Run::Erasing));
         true
     }
 
     /// Inserts text as typed or pasted. A line takes no newline: what was
-    /// copied on several becomes one, its lines joined by spaces.
+    /// copied on several becomes one, its lines joined by spaces. On
+    /// several, every line ends in a newline alone.
     pub fn insert(&mut self, text: &str) {
-        let one: String = text.split(['\n', '\r']).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        let one: String = if self.lines {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text.split(['\n', '\r']).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+        };
         if one.is_empty() && self.selection().is_none() {
             return;
         }
@@ -206,8 +333,17 @@ impl Editor {
     }
 
     pub fn select_all(&mut self) {
-        self.anchor = Some(0);
-        self.caret = self.text.len();
+        self.select(0, self.text.len());
+        // Everything chosen is no reason to leave what is being read.
+        self.reveal = !self.lines;
+    }
+
+    /// Selects `from..to`, the caret at its end; the same twice only puts
+    /// the caret there.
+    pub fn select(&mut self, from: usize, to: usize) {
+        let (from, to) = (self.boundary(from), self.boundary(to));
+        self.place(to);
+        self.anchor = (from != to).then_some(from);
         self.run = None;
     }
 
@@ -220,9 +356,7 @@ impl Editor {
             Some(j) if j > 0 && j + 4 == i => j,
             _ => i,
         });
-        self.anchor = Some(0);
-        self.caret = dot.unwrap_or(self.text.len());
-        self.run = None;
+        self.select(0, dot.unwrap_or(self.text.len()));
     }
 
     pub fn selected(&self) -> &str {
@@ -230,26 +364,39 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(back) = self.undo.pop() else { return false };
-        self.redo.push(self.snapshot());
-        (self.text, self.caret, self.anchor) = (back.text, back.caret, back.anchor);
-        self.run = None;
+        let Some(step) = self.undo.pop() else { return false };
+        for e in step.edits.iter().rev() {
+            self.text.replace_range(e.at..e.at + e.inserted.len(), &e.removed);
+            self.note(e.at, e.inserted.len(), e.removed.len());
+        }
+        self.went(step.before);
+        self.redo.push(step);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(forward) = self.redo.pop() else { return false };
-        self.undo.push(self.snapshot());
-        (self.text, self.caret, self.anchor) = (forward.text, forward.caret, forward.anchor);
-        self.run = None;
+        let Some(step) = self.redo.pop() else { return false };
+        for e in &step.edits {
+            self.text.replace_range(e.at..e.at + e.removed.len(), &e.inserted);
+            self.note(e.at, e.removed.len(), e.inserted.len());
+        }
+        self.went(step.after);
+        self.undo.push(step);
         true
+    }
+
+    fn went(&mut self, (caret, anchor): (usize, Option<usize>)) {
+        self.revision += 1;
+        self.place(caret);
+        self.anchor = anchor;
+        self.run = None;
     }
 
     /// A key, by its xkb name, with the text it types (none while Ctrl or
     /// Alt is held). `secret`: a password, never copied out.
     pub fn key(&mut self, name: &str, typed: Option<&str>, ctrl: bool, shift: bool, secret: bool) -> Outcome {
         let mut out = Outcome { used: true, ..Outcome::default() };
-        let was = self.text.clone();
+        let was = self.revision;
         let selection = self.selection();
         let caret = self.caret;
         match (ctrl, name) {
@@ -301,14 +448,21 @@ impl Editor {
                 Some((a, b)) => _ = self.erase(a, b),
                 None => _ = self.erase(caret, self.next(caret)),
             },
+            // On several lines Return is a line more, and Ctrl+Return what
+            // it is on one.
+            (false, "Return" | "KP_Enter") if self.lines => self.insert("\n"),
             (_, "Return" | "KP_Enter") => out.submit = true,
+            (false, "Tab") if self.lines && !shift && !self.tab.is_empty() => {
+                let tab = self.tab.clone();
+                self.insert(&tab);
+            }
             (false, _) => match typed {
                 Some(t) if !t.is_empty() => self.insert(t),
                 _ => out.used = false,
             },
             (true, _) => out.used = false,
         }
-        out.changed = self.text != was;
+        out.changed = self.revision != was;
         out
     }
 
@@ -317,18 +471,22 @@ impl Editor {
     /// With Shift, the selection reaches to it.
     pub fn press(&mut self, at: usize, shift: bool, now: Instant) {
         let count = match self.clicks {
-            Some((when, n)) if !shift && now.duration_since(when) < MULTI_CLICK => n % 3 + 1,
+            // Elsewhere on the page it is another first press.
+            Some((when, n, there)) if !shift && now.duration_since(when) < MULTI_CLICK && (!self.lines || at.abs_diff(there) <= 4) => n % 3 + 1,
             _ => 1,
         };
-        self.clicks = Some((now, count));
+        self.clicks = Some((now, count, at));
         let at = self.boundary(at);
         match count {
             2 => {
                 let from = if self.text[..at].chars().next_back().is_some_and(is_word) { self.word_back(at) } else { at };
                 let to = if self.text[at..].chars().next().is_some_and(is_word) { self.word_forward(at) } else { at };
-                self.anchor = Some(from);
-                self.caret = to;
-                self.run = None;
+                self.select(from, to);
+            }
+            3 if self.lines => {
+                let from = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+                let to = self.text[at..].find('\n').map_or(self.text.len(), |i| at + i);
+                self.select(from, to);
             }
             3 => self.select_all(),
             _ => self.move_to(at, shift),
@@ -340,11 +498,11 @@ impl Editor {
     pub fn drag(&mut self, at: usize) {
         let at = self.boundary(at);
         self.anchor.get_or_insert(self.caret);
-        self.caret = at;
+        self.place(at);
     }
 
     /// The nearest character boundary at or before `at`.
-    fn boundary(&self, at: usize) -> usize {
+    pub fn boundary(&self, at: usize) -> usize {
         let mut at = at.min(self.text.len());
         while !self.text.is_char_boundary(at) {
             at -= 1;
@@ -356,6 +514,8 @@ impl Editor {
     /// has stopped.
     pub fn set_preedit(&mut self, preedit: Option<(String, Option<usize>)>) {
         self.preedit = preedit.filter(|(s, _)| !s.is_empty());
+        self.note(self.caret, 0, 0);
+        self.reveal = true;
     }
 
     /// An input method deleting around the caret, bytes before and after,
@@ -367,6 +527,15 @@ impl Editor {
             to += 1;
         }
         self.erase(from, to)
+    }
+
+    /// At most `max` bytes around the caret, and where in them the caret and
+    /// the selection's other end are, as an input method is told them.
+    pub fn surrounding(&self, max: usize) -> (String, usize, usize) {
+        let anchor = self.anchor.unwrap_or(self.caret);
+        let (from, to) = window(&self.text, self.caret.min(anchor), self.caret.max(anchor), max);
+        let inside = |i: usize| i.clamp(from, to) - from;
+        (self.text[from..to].to_owned(), inside(self.caret), inside(anchor))
     }
 
     /// The text as drawn and where the caret and selection fall in it: a
@@ -395,6 +564,24 @@ impl Editor {
             self.boundary(at)
         }
     }
+}
+
+/// At most `max` bytes of `text` around `from..to`, on character boundaries:
+/// what of a long text an input method is told.
+fn window(text: &str, from: usize, to: usize, max: usize) -> (usize, usize) {
+    if text.len() <= max {
+        return (0, text.len());
+    }
+    let mut a = from.saturating_sub(max.saturating_sub(to - from) / 2);
+    let mut b = (a + max).min(text.len());
+    a = a.min(b.saturating_sub(max));
+    while !text.is_char_boundary(a) {
+        a += 1;
+    }
+    while !text.is_char_boundary(b) {
+        b -= 1;
+    }
+    (a, b)
 }
 
 /// A field as drawn: its text and where things fall in it, bytes.
@@ -526,6 +713,125 @@ mod tests {
         e.press(2, false, t + Duration::from_secs(2));
         e.drag(8);
         assert_eq!(e.selected(), "pha be");
+    }
+
+    #[test]
+    fn several_lines_are_kept_and_return_makes_one_more() {
+        let mut e = Editor::default();
+        e.set_lines(true);
+        e.insert("a\r\nb\rc");
+        assert_eq!(e.text(), "a\nb\nc");
+        let out = key(&mut e, "Return");
+        assert!(out.used && out.changed && !out.submit);
+        assert_eq!(e.text(), "a\nb\nc\n");
+        assert!(e.key("Return", None, true, false, false).submit, "Ctrl+Return submits");
+        assert!(!key(&mut e, "Tab").used, "Tab goes on until it is told what to type");
+        e.set_tab("  ".into());
+        key(&mut e, "Tab");
+        assert_eq!(e.text(), "a\nb\nc\n  ");
+        assert!(!e.key("ISO_Left_Tab", None, false, true, false).used);
+        let t = Instant::now();
+        for i in 0..3 {
+            e.press(2, false, t + Duration::from_millis(100 * i));
+        }
+        assert_eq!(e.selected(), "b", "a third press takes the line, not the text");
+    }
+
+    #[test]
+    fn a_text_set_from_outside_leaves_the_caret_by_what_it_was_in() {
+        let mut e = Editor::default();
+        e.set_lines(true);
+        e.set_text("one\ntwo\nthree");
+        assert_eq!(e.caret(), 0, "a page opens at its start");
+        assert!(!e.undo(), "opening it is no step to undo");
+        e.move_to(9, false);
+        e.set_text("zero\none\ntwo\nthree");
+        assert_eq!(&e.text()[e.caret()..], "hree");
+        assert!(e.undo());
+        assert_eq!((e.text(), e.caret()), ("one\ntwo\nthree", 9));
+        assert!(e.redo());
+        assert_eq!(&e.text()[e.caret()..], "hree");
+    }
+
+    #[test]
+    fn a_character_of_several_parts_is_one() {
+        let mut e = Editor::default();
+        typed(&mut e, "a");
+        e.insert("e\u{301}👩‍👩‍👧");
+        key(&mut e, "Left");
+        assert_eq!(&e.text()[e.caret()..], "👩‍👩‍👧");
+        key(&mut e, "Left");
+        assert_eq!(e.caret(), 1);
+        key(&mut e, "Delete");
+        assert_eq!(e.text(), "a👩‍👩‍👧");
+    }
+
+    /// Whatever is done, undone and done again: the text is what it was at
+    /// each step, and what is told as changed turns one into the other.
+    #[test]
+    fn every_change_is_told_and_undone() {
+        let mut seed = 7u64;
+        let mut dice = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let mut e = Editor::default();
+        e.set_lines(true);
+        let mut told = String::new();
+        for round in 0..4000 {
+            let at = dice(e.text().len() + 1);
+            match dice(9) {
+                0 => e.insert("é\n"),
+                1 => typed(&mut e, "ab"),
+                2 => _ = key(&mut e, "BackSpace"),
+                3 => _ = key(&mut e, "Delete"),
+                4 => e.move_to(e.boundary(at), dice(2) == 0),
+                5 => _ = e.undo(),
+                6 => _ = e.redo(),
+                7 => _ = e.key("BackSpace", None, true, false, false),
+                _ => {
+                    let mut t = e.text().to_owned();
+                    t.insert_str(e.boundary(at), "x\ny");
+                    e.set_text(&t);
+                }
+            }
+            if e.text().len() > 300 {
+                e.select_all();
+                key(&mut e, "Delete");
+            }
+            // Asked for now and then, so that several come as one.
+            if dice(3) == 0 {
+                if let Some(c) = e.take_changed() {
+                    told.replace_range(c.from..c.old_to, &e.text()[c.from..c.new_to]);
+                }
+                assert_eq!(told, e.text(), "round {round}");
+            }
+        }
+        let last = e.text().to_owned();
+        let mut steps = 0;
+        while e.undo() {
+            steps += 1;
+        }
+        assert!(steps > 50);
+        while e.redo() {}
+        assert_eq!(e.text(), last);
+    }
+
+    #[test]
+    fn an_input_method_is_told_a_stretch_around_the_caret() {
+        assert_eq!(window("short", 2, 2, 4000), (0, 5));
+        let long = "é".repeat(5000); // 10000 bytes
+        let (a, b) = window(&long, 6000, 6000, 4000);
+        assert!(b - a <= 4000 && a <= 6000 && 6000 <= b, "{a}..{b}");
+        assert!(long.is_char_boundary(a) && long.is_char_boundary(b));
+        let (a, b) = window(&long, 10000, 10000, 4000);
+        assert_eq!(b, 10000);
+        assert!(b - a <= 4000);
+        let mut e = Editor::default();
+        e.set_text(&long);
+        e.move_to(6000, false);
+        let (text, caret, anchor) = e.surrounding(4000);
+        assert!(text.len() <= 4000 && caret == anchor && caret <= text.len());
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub mod grid;
 mod glyphs;
 mod icons;
 mod images;
+mod page;
 pub mod schema;
 mod vector;
 
@@ -217,6 +218,11 @@ pub struct Node {
     cells_cache: grid::GridCache,
     /// A field's editing state; `None` on every other node.
     edit: Option<Box<field::Editor>>,
+    /// A field on several lines: how they are laid; `None` on one.
+    page: Option<Box<page::Page>>,
+    /// What the interface asked to be selected (`selection`), as it gives
+    /// it, to be done once the text is in.
+    selection_due: Option<[f32; 2]>,
     placeholder: String,
     placeholder_color: [f32; 4],
     selection_color: [f32; 4],
@@ -442,6 +448,8 @@ pub struct Node {
     reads_backdrop: bool,
     /// The keyboard walks inside it, the focused node ringed in this.
     navigate: bool,
+    /// Its arrows go by where things are, not by their order.
+    by_place: bool,
     focus_color: [f32; 4],
     /// In a window, a press on it moves the window (a title bar).
     move_window: bool,
@@ -496,6 +504,8 @@ impl Node {
             cells: None,
             cells_cache: grid::GridCache::default(),
             edit: (kind == Kind::Field).then(Box::default),
+            page: None,
+            selection_due: None,
             placeholder: String::new(),
             placeholder_color: [0.0; 4],
             selection_color: [0.0; 4],
@@ -637,6 +647,7 @@ impl Node {
             backdrop_blur: 0.0,
             reads_backdrop: false,
             navigate: false,
+            by_place: false,
             focus_color: [0.478, 0.635, 0.969, 1.0],
             move_window: false,
             rows_list: false,
@@ -651,13 +662,18 @@ impl Node {
     /// A field that just took the keys: what it starts with selected, once
     /// it has its text.
     fn settle_selection(&mut self) {
-        if !std::mem::take(&mut self.select_due) {
-            return;
+        if std::mem::take(&mut self.select_due) {
+            match (self.edit.as_mut(), self.select) {
+                (Some(e), field::Select::All) => e.select_all(),
+                (Some(e), field::Select::Stem) => e.select_stem(),
+                _ => {}
+            }
         }
-        match (self.edit.as_mut(), self.select) {
-            (Some(e), field::Select::All) => e.select_all(),
-            (Some(e), field::Select::Stem) => e.select_stem(),
-            _ => {}
+        // From 1, both included, as string.find says it; the place before a
+        // byte is that byte and the one before it.
+        if let (Some([from, to]), Some(e)) = (self.selection_due.take(), self.edit.as_mut()) {
+            let from = (from as usize).max(1) - 1;
+            e.select(from, (to.max(0.0) as usize).max(from));
         }
     }
 
@@ -937,6 +953,11 @@ pub struct Scene {
     /// one after each layout (`stretch_pinned`).
     pinned: std::collections::HashSet<NodeId>,
     newly_sized: Vec<(NodeId, f32, f32)>,
+    /// Fields that tell where their caret and text are, and what they told.
+    fields: std::collections::HashMap<NodeId, FieldTold>,
+    /// A drag held past the edge of a field on several lines: the field,
+    /// where on it, and how far past on each axis.
+    pull: Option<(NodeId, f32, f32, [f32; 2])>,
     /// The nodes made since `trying`, while a tree is being built.
     trying: Option<Vec<NodeId>>,
     /// The node an inspector points at, outlined over everything.
@@ -998,6 +1019,8 @@ impl Scene {
             sized: Default::default(),
             pinned: Default::default(),
             newly_sized: Vec::new(),
+            fields: std::collections::HashMap::new(),
+            pull: None,
             trying: None,
             highlight: None,
             focus_ring: None,
@@ -1103,7 +1126,16 @@ impl Scene {
         Some(ScrollInfo {
             axes: [n.scroll_axes & 1 != 0, n.scroll_axes & 2 != 0],
             snap: n.snap,
-            room: [l.scroll_width(), l.scroll_height()],
+            room: match &n.page {
+                // A page scrolls its text, which the layout does not know.
+                Some(page) => {
+                    let size = page.extent((n.font_size * 1.2).ceil());
+                    let inner = [l.size.width - l.padding.left - l.padding.right, l.size.height - l.padding.top - l.padding.bottom];
+                    [0, 1].map(|a| (size[a] as f32 - inner[a].max(0.0)).max(0.0))
+                }
+                None => [l.scroll_width(), l.scroll_height()],
+            },
+            shifted: n.page.as_ref().map_or(0.0, |p| p.shifted),
             view: [
                 (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right).max(0.0),
                 (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom).max(0.0),
@@ -1444,6 +1476,10 @@ impl Scene {
         self.animations.retain(|a| a.node != node);
         self.movers.retain(|&m| m != node);
         self.sized.remove(&node);
+        self.fields.remove(&node);
+        if self.pull.is_some_and(|p| p.0 == node) {
+            self.pull = None;
+        }
         self.pinned.remove(&node);
         self.newly_sized.retain(|&(n, ..)| n != node);
         let _ = self.tree.remove(node);
@@ -1478,16 +1514,11 @@ impl Scene {
         self.tree.get_node_context(node)?.edit.as_ref().map(|e| e.text().to_owned())
     }
 
-    /// The field's text, caret and selection's other end (bytes), as an
-    /// input method is told them.
-    pub fn field_surrounding(&self, node: NodeId) -> Option<(String, usize, usize)> {
-        let e = self.tree.get_node_context(node)?.edit.as_ref()?;
-        let (caret, anchor) = match e.selection() {
-            Some((a, b)) if e.caret() == a => (a, b),
-            Some((a, b)) => (b, a),
-            None => (e.caret(), e.caret()),
-        };
-        Some((e.text().to_owned(), caret, anchor))
+    /// At most `max` bytes of the field's text around its caret, and where
+    /// in them the caret and the selection's other end are, as an input
+    /// method is told them.
+    pub fn field_surrounding(&self, node: NodeId, max: usize) -> Option<(String, usize, usize)> {
+        Some(self.tree.get_node_context(node)?.edit.as_ref()?.surrounding(max))
     }
 
     /// Whether the field is a password's.
@@ -1512,23 +1543,69 @@ impl Scene {
 
     /// A key for the field: what it did.
     pub fn field_key(&mut self, node: NodeId, name: &str, typed: Option<&str>, ctrl: bool, shift: bool) -> Option<field::Outcome> {
+        let height = self.field_room(node)[1];
+        let mut fonts = self.fonts.lock().unwrap();
         let n = self.tree.get_node_context_mut(node)?;
         n.settle_selection();
         let secret = n.secret;
-        let out = n.edit.as_mut()?.key(name, typed, ctrl, shift, secret);
+        // What only a page's rows can say: where up, down and a row's ends
+        // are.
+        let mut moved = false;
+        if let Some((page, edit, look)) = page::parts(n) {
+            let screen = ((height / look.line()).floor() as i64 - 1).max(1);
+            let rows = match name {
+                "Up" | "KP_Up" => Some(-1),
+                "Down" | "KP_Down" => Some(1),
+                "Page_Up" | "Prior" | "KP_Page_Up" | "KP_Prior" => Some(-screen),
+                "Page_Down" | "Next" | "KP_Page_Down" | "KP_Next" => Some(screen),
+                _ => None,
+            };
+            let end = match name {
+                "Home" | "KP_Home" => Some(false),
+                "End" | "KP_End" => Some(true),
+                _ => None,
+            };
+            if let (Some(by), false) = (rows, ctrl) {
+                let (at, upstream, goal) = page.step(by, &mut fonts, &look, edit);
+                edit.move_to(at, shift);
+                (edit.upstream, edit.goal) = (upstream, Some(goal));
+                moved = true;
+            } else if let (Some(end), false) = (end, ctrl) {
+                let (at, upstream) = page.row_end(end, &mut fonts, &look, edit);
+                edit.move_to(at, shift);
+                edit.upstream = upstream;
+                moved = true;
+            }
+        }
+        drop(fonts);
+        let n = self.tree.get_node_context_mut(node)?;
+        let out = if moved {
+            field::Outcome { used: true, ..Default::default() }
+        } else {
+            n.edit.as_mut()?.key(name, typed, ctrl, shift, secret)
+        };
         if out.used {
-            self.edited(node, true);
+            // On several lines a move changes nothing of their shape.
+            let page = n.page.is_some();
+            self.edited(node, !page || out.changed);
         }
         Some(out)
+    }
+
+    /// The room a field shows its text in, logical units.
+    fn field_room(&self, node: NodeId) -> [f32; 2] {
+        self.tree.layout(node).map_or([0.0; 2], |l| {
+            [(l.size.width - l.padding.left - l.padding.right).max(0.0), (l.size.height - l.padding.top - l.padding.bottom).max(0.0)]
+        })
     }
 
     /// Text inserted at the caret (pasted, or committed by an input
     /// method): whether the field's text changed.
     pub fn field_insert(&mut self, node: NodeId, text: &str) -> bool {
         let Some(edit) = self.tree.get_node_context_mut(node).and_then(|n| n.edit.as_mut()) else { return false };
-        let before = edit.text().to_owned();
+        let before = edit.revision();
         edit.insert(text);
-        let changed = edit.text() != before;
+        let changed = edit.revision() != before;
         self.edited(node, true);
         changed
     }
@@ -1550,37 +1627,138 @@ impl Scene {
         changed
     }
 
-    /// The byte under a point of the field, local to it, logical units.
-    fn field_byte(&mut self, node: NodeId, x: f32) -> Option<usize> {
-        let pad = self.tree.layout(node).map_or(0.0, |l| l.padding.left);
+    /// The byte under a point of the field, local to it, logical units, and
+    /// whether that is the end of a row that goes on in the next.
+    fn field_byte(&mut self, node: NodeId, x: f32, y: f32) -> Option<(usize, bool)> {
+        let pad = self.tree.layout(node).map_or([0.0; 2], |l| [l.padding.left, l.padding.top]);
         let mut fonts = self.fonts.lock().unwrap();
         let n = self.tree.get_node_context_mut(node)?;
+        n.settle_selection();
+        let (sx, sy) = (n.scroll_x, f64::from(n.scroll_y));
+        if let Some((page, edit, look)) = page::parts(n) {
+            return Some(page.hit(x - pad[0] + sx, f64::from(y - pad[1]) + sy, &mut fonts, &look, edit));
+        }
         let buffer = shape(&mut fonts, n);
         let edit = n.edit.as_ref()?;
         if edit.display(n.secret).text.is_empty() {
-            return Some(0);
+            return Some((0, false));
         }
-        let at = byte_at(&buffer, x - pad + edit.scroll);
-        Some(edit.from_display(at, n.secret))
+        let at = byte_at(&buffer, x - pad[0] + edit.scroll);
+        Some((edit.from_display(at, n.secret), false))
     }
 
     /// A press on the field, local to it: the caret goes there (a second
     /// press selects the word, a third the line; Shift extends).
-    pub fn field_press(&mut self, node: NodeId, x: f32, shift: bool) {
-        let Some(at) = self.field_byte(node, x) else { return };
+    pub fn field_press(&mut self, node: NodeId, x: f32, y: f32, shift: bool) {
+        self.pull = None;
+        let Some((at, upstream)) = self.field_byte(node, x, y) else { return };
         if let Some(edit) = self.tree.get_node_context_mut(node).and_then(|n| n.edit.as_mut()) {
             edit.press(at, shift, std::time::Instant::now());
+            edit.upstream = upstream && edit.selection().is_none();
         }
         self.edited(node, false);
     }
 
-    /// The pointer dragged over the field after a press, local to it.
-    pub fn field_drag(&mut self, node: NodeId, x: f32) {
-        let Some(at) = self.field_byte(node, x) else { return };
+    /// The pointer dragged over the field after a press, local to it. Past
+    /// the edge of a page, the text comes along for as long as it is held
+    /// there (`advance`).
+    pub fn field_drag(&mut self, node: NodeId, x: f32, y: f32) {
+        let room = self.field_room(node);
+        let pad = self.tree.layout(node).map_or([0.0; 2], |l| [l.padding.left, l.padding.top]);
+        let (mut at_x, mut at_y) = (x, y);
+        self.pull = None;
+        if let Some(n) = self.tree.get_node_context(node).filter(|n| n.page.is_some()) {
+            let past = |v: f32, pad: f32, room: f32| if v < pad { v - pad } else { (v - pad - room).max(0.0) };
+            let over = [if n.wrap { 0.0 } else { past(x, pad[0], room[0]) }, past(y, pad[1], room[1])];
+            if over != [0.0; 2] {
+                self.pull = Some((node, x, y, over));
+            }
+            at_x = x.clamp(pad[0], pad[0] + room[0]);
+            at_y = y.clamp(pad[1], pad[1] + (room[1] - 1.0).max(0.0));
+        }
+        let Some((at, upstream)) = self.field_byte(node, at_x, at_y) else { return };
+        let pulled = self.pull.is_some();
         if let Some(edit) = self.tree.get_node_context_mut(node).and_then(|n| n.edit.as_mut()) {
             edit.drag(at);
+            edit.upstream = upstream;
+            edit.reveal &= !pulled;
         }
         self.edited(node, false);
+    }
+
+    /// The button let go, or the pointer gone: nothing is dragged any more.
+    pub fn field_let_go(&mut self) {
+        self.pull = None;
+    }
+
+    /// Whether the text a drag is held past the edge of has further to come,
+    /// moved by `dt` seconds of it: faster the further out it is held.
+    fn pull_field(&mut self, dt: f32) -> bool {
+        let Some((node, x, y, over)) = self.pull else { return false };
+        let Some(info) = self.scroll_info(node) else {
+            self.pull = None;
+            return false;
+        };
+        let Some(n) = self.tree.get_node_context_mut(node) else { return false };
+        let was = [n.scroll_x, n.scroll_y];
+        let speed = |over: f32| if over == 0.0 { 0.0 } else { over.signum() * (60.0 + over.abs() * 12.0).min(3000.0) };
+        n.scroll_x = (n.scroll_x + speed(over[0]) * dt).clamp(0.0, info.room[0]);
+        n.scroll_y = (n.scroll_y + speed(over[1]) * dt).clamp(0.0, info.room[1]);
+        if [n.scroll_x, n.scroll_y] == was {
+            // A step of no time says nothing of how far there is to go.
+            return dt <= 0.0;
+        }
+        self.field_drag(node, x, y);
+        true
+    }
+
+    /// Reports where `node`'s caret and its text are (`on_caret`,
+    /// `on_scroll` of a field) after the next frame, and again whenever they
+    /// change.
+    pub fn watch_field(&mut self, node: NodeId) {
+        self.fields.entry(node).or_default();
+        self.dirty = true;
+    }
+
+    /// The watched fields whose caret or text moved since the last take.
+    pub fn take_field_news(&mut self) -> Vec<(NodeId, FieldNews)> {
+        if self.fields.is_empty() {
+            return Vec::new();
+        }
+        let mut watched = std::mem::take(&mut self.fields);
+        watched.retain(|&node, _| self.tree.get_node_context(node).is_some());
+        let mut out = Vec::new();
+        for (&node, told) in &mut watched {
+            let scroll = self.scroll_info(node);
+            let Some(n) = self.tree.get_node_context_mut(node) else { continue };
+            let mut news = FieldNews::default();
+            if let Some(info) = scroll {
+                let now = [n.scroll_x, n.scroll_y, info.room[0], info.room[1]];
+                if told.scroll != Some(now) {
+                    told.scroll = Some(now);
+                    news.scroll = Some(now);
+                }
+            }
+            if let Some(e) = &n.edit {
+                let now = (e.revision(), e.caret(), e.selection());
+                if told.caret != Some(now) {
+                    told.caret = Some(now);
+                    let (from, to) = e.selection().unwrap_or((e.caret(), e.caret()));
+                    let before = &e.text()[..e.caret()];
+                    let start = before.rfind('\n').map_or(0, |i| i + 1);
+                    let line = match &n.page {
+                        Some(p) => p.line_of(e.caret()) + 1,
+                        None => 1,
+                    };
+                    news.caret = Some(Caret { from: from + 1, to, line, column: before[start..].chars().count() + 1 });
+                }
+            }
+            if news != FieldNews::default() {
+                out.push((node, news));
+            }
+        }
+        self.fields = watched;
+        out
     }
 
     pub fn set_id(&mut self, node: NodeId, id: Option<String>) {
@@ -1715,6 +1893,42 @@ impl Scene {
         if let Some(n) = self.tree.get_node_context_mut(node) {
             n.rows_list = true;
         }
+    }
+
+    /// Whether the arrows inside `scope` go by where things are.
+    pub fn by_place(&self, scope: NodeId) -> bool {
+        self.tree.get_node_context(scope).is_some_and(|n| n.by_place)
+    }
+
+    /// The one of `among` nearest to `from` on the side (`dx`, `dy`) points
+    /// to, as last drawn: what stands right across comes before what is
+    /// nearer but off to a side.
+    pub fn toward(&self, among: &[NodeId], from: NodeId, dx: f32, dy: f32) -> Option<NodeId> {
+        // Along the way and across it, each as start and end.
+        let spans = |[x, y, w, h]: [f32; 4]| {
+            if dx != 0.0 { ([x, x + w], [y, y + h]) } else { ([y, y + h], [x, x + w]) }
+        };
+        let forward = dx + dy > 0.0;
+        let (along, across) = spans(self.extent(from)?);
+        let middle = |[a, b]: [f32; 2]| (a + b) / 2.0;
+        among
+            .iter()
+            .filter(|n| **n != from)
+            .filter_map(|&n| {
+                let (a, c) = spans(self.extent(n)?);
+                let way = if forward { a[0] - along[1] } else { along[0] - a[1] };
+                // What begins before this one ends (half of it at most) is
+                // beside it, not past it.
+                let past = (middle(a) - middle(along)) * if forward { 1.0 } else { -1.0 };
+                if past <= (along[1] - along[0]) / 2.0 {
+                    return None;
+                }
+                let aside = (c[0] - across[1]).max(across[0] - c[1]).max(0.0);
+                let off = (middle(c) - middle(across)).abs();
+                Some((n, way.max(0.0) + aside * 3.0 + off * 0.01))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(n, _)| n)
     }
 
     /// The nearest `g.list` around `node`, not `node` itself.
@@ -2016,6 +2230,7 @@ impl Scene {
             Prop::MinWidth => {
                 (style.min_size.width, restyle) = (LengthPercentageAuto::length(take!(number)), true)
             }
+            Prop::MaxHeight => (style.max_size.height, restyle) = (LengthPercentageAuto::length(take!(number)), true),
             Prop::MaxWidth => {
                 let v = take!(number);
                 style.max_size.width = LengthPercentageAuto::length(v);
@@ -2190,7 +2405,46 @@ impl Scene {
             Prop::Dash => n.dash[0] = take!(number).max(0.0),
             Prop::DashGap => n.dash[1] = take!(number).max(0.0),
             Prop::Italic => (n.italic, reshape) = (take!(flag), true),
-            Prop::Wrap => (n.wrap, reshape) = (take!(flag), true),
+            Prop::Wrap => {
+                (n.wrap, reshape) = (take!(flag), true);
+                if n.page.is_some() {
+                    n.scroll_axes = if n.wrap { 2 } else { 3 };
+                }
+            }
+            Prop::Multiline => {
+                let on = take!(flag);
+                if let Some(edit) = n.edit.as_mut().filter(|_| on != n.page.is_some()) {
+                    edit.set_lines(on);
+                    n.page = on.then(|| {
+                        let mut page = page::Page::default();
+                        page.start(edit);
+                        Box::new(page)
+                    });
+                    // It scrolls its text itself, so what the text would
+                    // take does not set its least size.
+                    n.scroll_axes = match (on, n.wrap) {
+                        (false, _) => 0,
+                        (true, true) => 2,
+                        (true, false) => 3,
+                    };
+                    let overflow = if on { taffy::Overflow::Hidden } else { taffy::Overflow::Visible };
+                    style.overflow = taffy::Point { x: overflow, y: overflow };
+                    style.scrollbar_width = 0.0;
+                    // Given less room than its text wants, it scrolls.
+                    style.flex_shrink = if on { 1.0 } else { 0.0 };
+                    (restyle, reshape) = (true, true);
+                }
+            }
+            Prop::Tab => {
+                let tab = take!(text);
+                if let Some(edit) = n.edit.as_mut() {
+                    edit.set_tab(tab);
+                }
+            }
+            Prop::Selection => {
+                let at = take!(numbers);
+                n.selection_due = (at.len() >= 2).then(|| [at[0], at[1]]);
+            }
             Prop::Weight => (n.weight, reshape) = (Some(take!(number).clamp(100.0, 900.0) as u16), true),
             Prop::Tracking => (n.tracking, reshape) = (take!(number), true),
             Prop::Crisp => n.crisp = take!(flag),
@@ -2516,6 +2770,7 @@ impl Scene {
             }
             Prop::CombineSoft => n.combine_soft = take!(number).max(0.0),
             Prop::Navigate => n.navigate = take!(flag),
+            Prop::NavigateBy => n.by_place = take!(text) == "place",
             Prop::DragFiles => {
                 n.drag_files = Some(take!(text)).filter(|t| !t.is_empty());
                 n.interactive |= n.drag_files.is_some();
@@ -2586,6 +2841,12 @@ impl Scene {
             || n.kind == Kind::Shader;
         if reshape {
             n.buffer = None;
+            // Its lines follow what changes in the text by themselves.
+            if !matches!(prop, Prop::Text | Prop::Placeholder)
+                && let Some((page, edit, look)) = page::parts(n)
+            {
+                page.forget(edit, look.size);
+            }
             self.tree.mark_dirty(node).ok();
         }
         if matches!(prop, Prop::Left | Prop::Top | Prop::Right | Prop::Bottom | Prop::Width | Prop::Height)
@@ -2754,6 +3015,9 @@ impl Scene {
                 self.dirty = true;
                 motion.moving = true;
             }
+        }
+        if self.pull_field(dt.min(0.05)) {
+            motion.moving = true;
         }
         // An image that finished decoding is news; one still decoding is
         // looked for again on a short beat.
@@ -3479,31 +3743,13 @@ fn shape(fonts: &mut ct::FontSystem, n: &mut Node) -> Arc<ct::Buffer> {
 /// Where the caret stands before byte `at` of a one-line buffer, logical
 /// units from the line's start.
 fn caret_x(buffer: &ct::Buffer, at: usize) -> f32 {
-    let Some(run) = buffer.layout_runs().next() else { return 0.0 };
-    let mut end = 0.0f32;
-    for g in run.glyphs.iter() {
-        if at <= g.start {
-            return g.x;
-        }
-        // Inside a cluster (a ligature): a share of its width.
-        if at < g.end {
-            return g.x + g.w * (at - g.start) as f32 / (g.end - g.start).max(1) as f32;
-        }
-        end = end.max(g.x + g.w);
-    }
-    end
+    buffer.layout_runs().next().map_or(0.0, |run| page::caret_in(&run, at))
 }
 
 /// The byte of a one-line buffer nearest to `x`, logical units from the
 /// line's start.
 fn byte_at(buffer: &ct::Buffer, x: f32) -> usize {
-    let Some(run) = buffer.layout_runs().next() else { return 0 };
-    for g in run.glyphs.iter() {
-        if x < g.x + g.w / 2.0 {
-            return g.start;
-        }
-    }
-    run.glyphs.iter().map(|g| g.end).max().unwrap_or(0)
+    buffer.layout_runs().next().map_or(0, |run| page::byte_near(&run, x))
 }
 
 /// A plain rectangle: no rim, no gradient, no shape.
@@ -3653,6 +3899,13 @@ fn external_fit(at: [f32; 2], size: [f32; 2], uv: [f32; 4], natural: Option<[f32
             (at, size, [uv[0] + du, uv[1] + dv, uv[2] - du, uv[3] - dv])
         }
     }
+}
+
+/// A box's edges moved to the pixel nearest a whole logical unit.
+fn on_units(at: [f32; 2], size: [f32; 2], scale: f32) -> ([f32; 2], [f32; 2]) {
+    let unit = |v: f32| ((v / scale).round() * scale).round();
+    let start = at.map(unit);
+    (start, [(unit(at[0] + size[0]) - start[0]).max(1.0), (unit(at[1] + size[1]) - start[1]).max(1.0)])
 }
 
 /// The part of an image on the surface, in its decoded pixels (x, y, w,
@@ -4001,7 +4254,7 @@ fn place(tree: &TaffyTree<Node>, node: NodeId, parent: [f32; 4], parent_exact: [
 
 /// A leaf's size: a text's lines, a field's line, a path's reach.
 fn measure_leaf(fonts: &mut ct::FontSystem, inputs: taffy::LayoutInput, node: Option<&mut Node>, style: &Style) -> taffy::LayoutOutput {
-    taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, _available| match node {
+    taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match node {
         Some(n) if n.kind == Kind::Text => {
             let buffer = shape(fonts, n);
             let (mut w, mut h) = (0.0f32, 0.0f32);
@@ -4024,6 +4277,27 @@ fn measure_leaf(fonts: &mut ct::FontSystem, inputs: taffy::LayoutInput, node: Op
             width: known.width.unwrap_or(n.reach_of_path[0].ceil()),
             height: known.height.unwrap_or(n.reach_of_path[1].ceil()),
         },
+        // One on several lines is as tall as they are, in the width it is
+        // given: told none, all there is.
+        Some(n) if n.page.is_some() => {
+            let width = known.width.unwrap_or(match available.width {
+                AvailableSpace::Definite(w) => w,
+                AvailableSpace::MinContent => 0.0,
+                AvailableSpace::MaxContent => 20.0 * n.font_size,
+            });
+            let height = known.height.unwrap_or_else(|| match (known.width, available.width) {
+                // Asked how narrow it can be, not how it would look so.
+                (None, AvailableSpace::MinContent) => 0.0,
+                // One that takes what room there is wants none of its own:
+                // a page in a window, not a note as long as what it says.
+                _ if style.flex_grow > 0.0 && style.max_size.height.is_auto() => (n.font_size * 1.2).ceil(),
+                _ => {
+                    let enough = if let AvailableSpace::Definite(h) = available.height { h } else { f32::INFINITY };
+                    page::measure(fonts, n, width, enough)
+                }
+            });
+            Size { width, height }
+        }
         Some(n) if n.kind == Kind::Field => {
             let buffer = shape(fonts, n);
             let w = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max) + 1.0;
@@ -4032,6 +4306,32 @@ fn measure_leaf(fonts: &mut ct::FontSystem, inputs: taffy::LayoutInput, node: Op
         }
         _ => Size::ZERO,
     })
+}
+
+/// What a field tells of itself after a frame (`Scene::take_field_news`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldNews {
+    pub caret: Option<Caret>,
+    /// How far across and down its text is scrolled, and how far it can be.
+    pub scroll: Option<[f32; 4]>,
+}
+
+/// Where a field's caret is: the selection's first and last byte, counted
+/// from 1 (with nothing selected, the byte after the caret and the one
+/// before it), and the caret's line and character in it, from 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caret {
+    pub from: usize,
+    pub to: usize,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// What a watched field was last told to be.
+#[derive(Default)]
+struct FieldTold {
+    caret: Option<(u64, usize, Option<(usize, usize)>)>,
+    scroll: Option<[f32; 4]>,
 }
 
 /// A scroller's measures, logical units (`Scene::scroll_info`).
@@ -4043,6 +4343,9 @@ pub struct ScrollInfo {
     pub snap: u8,
     /// How far it can scroll along each axis.
     pub room: [f32; 2],
+    /// How far down its place has been moved, in all, by the scene itself
+    /// as it learned how tall what is above the view is.
+    pub shifted: f64,
     /// The content box it shows its content in.
     pub view: [f32; 2],
     /// Where that box begins inside the node: its padding and border.
@@ -5453,7 +5756,12 @@ fn collect_turned(
                 let uv = parts.next().and_then(external_part).unwrap_or([0.0, 0.0, 1.0, 1.0]);
                 let natural = parts.next().and_then(external_size);
                 let at = [(origin[0] * scale).round(), (origin[1] * scale).round()];
-                let (at, size, uv) = external_fit(at, [w as f32, h as f32], uv, natural, n.fit);
+                let (mut at, mut size, uv) = external_fit(at, [w as f32, h as f32], uv, natural, n.fit);
+                // A video, which may go to the compositor as it is: there it
+                // can only be on whole logical units.
+                if opaque && natural.is_some() && out.transform == Rect::IDENTITY {
+                    (at, size) = on_units(at, size, scale);
+                }
                 out.list.push_image(genoma_render::Image {
                     key,
                     pixels: Arc::default(),
@@ -5682,6 +5990,7 @@ fn collect_turned(
                 });
             }
         }
+        Kind::Field if n.page.is_some() => page::draw(fonts, n, origin, &layout, scale, alpha, out),
         Kind::Field => draw_field(fonts, n, origin, &layout, scale, alpha, out),
         Kind::Grid => {
             if let Some(source) = n.cells.clone() {
@@ -6022,6 +6331,8 @@ mod tests {
         // No size known (a window's buffer): stretched to the box, as before.
         assert_eq!(external_fit([0.0, 0.0], [200.0, 300.0], whole, None, images::Fit::Contain), ([0.0, 0.0], [200.0, 300.0], whole));
         assert_eq!(external_size("640x360"), Some([640.0, 360.0]));
+        assert_eq!(on_units([0.0, 353.0], [1200.0, 503.0], 2.0), ([0.0, 354.0], [1200.0, 502.0]), "on whole units at twice the size");
+        assert_eq!(on_units([10.0, 353.0], [1200.0, 503.0], 1.0), ([10.0, 353.0], [1200.0, 503.0]));
         assert_eq!(external_size("0x360"), None);
     }
 
@@ -6340,6 +6651,33 @@ mod tests {
         scene.set(row, Prop::MoveWindow, Value::Bool(true), None).unwrap();
         assert!(scene.moves_window(row));
         assert!(scene.tree.get_node_context(row).unwrap().interactive);
+    }
+
+    #[test]
+    fn the_nearest_on_a_side_is_the_one_across_and_none_past_the_edge() {
+        let fonts = Arc::new(std::sync::Mutex::new(ct::FontSystem::new_with_fonts(std::iter::empty())));
+        let mut scene = Scene::new(fonts);
+        let root = scene.root();
+        // Two rows of three, and one of a single wide one under them.
+        let places = [[0.0, 0.0], [60.0, 0.0], [120.0, 0.0], [0.0, 60.0], [60.0, 60.0], [120.0, 60.0], [0.0, 120.0]];
+        let tiles: Vec<NodeId> = places
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let t = scene.create(Kind::Capsule, Role::Button);
+                scene.append(root, t);
+                scene.tree.get_node_context_mut(t).unwrap().extent = [p[0], p[1], if i == 6 { 110.0 } else { 50.0 }, 50.0];
+                t
+            })
+            .collect();
+        let go = |from: usize, dx: f32, dy: f32| scene.toward(&tiles, tiles[from], dx, dy).map(|n| tiles.iter().position(|t| *t == n).unwrap());
+        assert_eq!(go(0, 1.0, 0.0), Some(1));
+        assert_eq!(go(1, 0.0, 1.0), Some(4));
+        assert_eq!(go(5, 0.0, -1.0), Some(2));
+        assert_eq!(go(2, 1.0, 0.0), None);
+        assert_eq!(go(0, 0.0, -1.0), None);
+        assert_eq!(go(5, 0.0, 1.0), Some(6), "nothing right under it: the nearest there is");
+        assert_eq!(go(6, 0.0, 1.0), None);
     }
 
     #[test]

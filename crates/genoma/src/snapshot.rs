@@ -208,7 +208,7 @@ fn snapshot(args: Vec<String>) -> Result<usize, String> {
             event_loop.dispatch(Some(Duration::from_millis(16)), &mut ()).map_err(|e| e.to_string())?;
             for (t, (spec, _, scene, _)) in targets.iter().enumerate() {
                 let (w, h) = bounds(&specs[*spec], o.size);
-                let (ready, sized) = {
+                let (ready, sized, news) = {
                     let mut s = scene.borrow_mut();
                     let _ = s.advance(Instant::now(), 1.0);
                     let size = s.layout(w, h);
@@ -217,7 +217,7 @@ fn snapshot(args: Vec<String>) -> Result<usize, String> {
                         let (pw, ph) = (size.0.ceil().max(1.0) as u32, size.1.ceil().max(1.0) as u32);
                         renderer.snapshot(pw, ph, list)?;
                     }
-                    (s.take_ready(), s.take_sized())
+                    (s.take_ready(), s.take_sized(), s.take_field_news())
                 };
                 // Told after the frame, as the runtime tells them: a node
                 // that sizes itself from its own size (a stage scaled to
@@ -227,6 +227,14 @@ fn snapshot(args: Vec<String>) -> Result<usize, String> {
                 }
                 for (node, w, h) in sized {
                     script.borrow().dispatch(t, node, genoma_script::Input::Size(w, h));
+                }
+                for (node, news) in news {
+                    if let Some(c) = news.caret {
+                        script.borrow().dispatch(t, node, genoma_script::Input::Caret(c));
+                    }
+                    if let Some(s) = news.scroll {
+                        script.borrow().dispatch(t, node, genoma_script::Input::Scrolled(s));
+                    }
                 }
             }
             if started.elapsed().as_secs_f64() >= seconds {

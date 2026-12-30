@@ -52,6 +52,61 @@ pub(crate) fn next_id() -> u64 {
     })
 }
 
+/// Waits, on GStreamer's own thread, for the GPU to have written a frame.
+/// It is handed over while the decoder still works on it, and Vulkan does
+/// not wait for that by itself: drawn at once, it was the frame that was in
+/// the buffer before, for good when paused.
+fn written(sample: &gst::Sample) {
+    let Some(memory) = sample.buffer().filter(|b| b.n_memory() > 0).map(|b| b.peek_memory(0)) else { return };
+    let raw = memory
+        .downcast_memory_ref::<gst_allocators::DmaBufMemory>()
+        .map(|m| m.fd())
+        .or_else(|| memory.downcast_memory_ref::<gst_allocators::FdMemory>().map(|m| m.fd()));
+    let Some(raw) = raw else { return };
+    // Safety: the sample keeps the memory and its fd open.
+    let fd = unsafe { BorrowedFd::borrow_raw(raw) };
+    let long = rustix::event::Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
+    let _ = rustix::event::poll(&mut [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)], Some(&long));
+}
+
+/// A frame where the decoder left it, for the compositor to show as it is
+/// (`crates/genoma/src/wayland/straight.rs`).
+pub struct Straight {
+    /// Which of the pool's buffers it is in.
+    pub buffer: u64,
+    pub fd: Rc<OwnedFd>,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub stride: u32,
+    pub offset: u32,
+    /// Kept while the frame is read: the decoder writes there again after.
+    pub held: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+thread_local! {
+    /// Each player's newest frame, by the key it is drawn by.
+    static STRAIGHT: RefCell<HashMap<u64, Straight>> = RefCell::default();
+    /// Buffers no player has any more.
+    static GONE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether any player's frames can be shown so.
+pub fn any_straight() -> bool {
+    STRAIGHT.with(|s| !s.borrow().is_empty())
+}
+
+/// The frame drawn by `key`, if a player shows it where it was decoded.
+pub fn straight<T>(key: u64, f: impl FnOnce(&Straight) -> T) -> Option<T> {
+    STRAIGHT.with(|s| s.borrow().get(&key).map(f))
+}
+
+/// The buffers let go of since the last time asked.
+pub fn gone() -> Vec<u64> {
+    GONE.with(|g| std::mem::take(&mut *g.borrow_mut()))
+}
+
 /// A decoded frame: tight BGRx rows.
 struct Frame {
     width: u32,
@@ -152,7 +207,7 @@ struct Player {
     copying: Cell<bool>,
     /// The pool's dmabufs brought in, by inode, and the shape they share
     /// (width, height, DRM format, modifier).
-    imports: RefCell<HashMap<u64, u64>>,
+    imports: RefCell<HashMap<u64, (u64, Rc<OwnedFd>)>>,
     shape: Cell<Option<(u32, u32, u32, u64)>>,
     /// The samples last shown: their buffers stay out of the pool while a
     /// frame drawn from them may still be on its way to the screen.
@@ -594,7 +649,12 @@ impl Player {
         };
         let shared = self.shared.clone();
         let on_sample = move |sample: gst::Sample| {
-            let picture = if copying { frame_of(&sample).map(Picture::Pixels) } else { Some(Picture::Dmabuf(sample)) };
+            let picture = if copying {
+                frame_of(&sample).map(Picture::Pixels)
+            } else {
+                written(&sample);
+                Some(Picture::Dmabuf(sample))
+            };
             if let Some(picture) = picture {
                 shared.post(|inbox| inbox.frame = Some(picture));
             }
@@ -812,12 +872,15 @@ impl Player {
         self.close_pipeline();
         if let Some(p) = self.host.pictures() {
             p.drop_buffer(self.buffer);
-            for (_, id) in self.imports.borrow_mut().drain() {
+            for (_, (id, _)) in self.imports.borrow_mut().drain() {
                 p.drop_buffer(id);
+                GONE.with(|g| g.borrow_mut().push(id));
             }
         }
         self.shape.set(None);
-        self.key.set(None);
+        if let Some(key) = self.key.take() {
+            STRAIGHT.with(|s| s.borrow_mut().remove(&key));
+        }
         self.frame.set(None);
     }
 
@@ -1004,17 +1067,19 @@ impl Player {
         let offset = offset + memory.offset() as u32;
         let shape = (width, height, info.fourcc(), info.modifier());
         if self.shape.get() != Some(shape) {
-            for (_, id) in self.imports.borrow_mut().drain() {
+            for (_, (id, _)) in self.imports.borrow_mut().drain() {
                 pictures.drop_buffer(id);
+                GONE.with(|g| g.borrow_mut().push(id));
             }
             self.shape.set(Some(shape));
         }
         let inode = rustix::fs::fstat(fd).map_err(|e| e.to_string())?.st_ino;
-        let known = self.imports.borrow().get(&inode).copied();
-        let id = match known {
-            Some(id) => id,
+        let known = self.imports.borrow().get(&inode).cloned();
+        let (id, own) = match known {
+            Some(known) => known,
             None => {
                 let id = next_id();
+                let own = Rc::new(fd.try_clone_to_owned().map_err(|e| e.to_string())?);
                 let dmabuf = genoma_render::external::Dmabuf {
                     fd: fd.try_clone_to_owned().map_err(|e| e.to_string())?,
                     width,
@@ -1025,12 +1090,24 @@ impl Player {
                     offset,
                 };
                 pictures.bring(id, genoma_render::external::External::Dmabuf(dmabuf))?;
-                self.imports.borrow_mut().insert(inode, id);
-                id
+                self.imports.borrow_mut().insert(inode, (id, own.clone()));
+                (id, own)
             }
         };
         let key = next_id();
-        pictures.name(key, id, self.key.replace(Some(key)));
+        let before = self.key.replace(Some(key));
+        pictures.name(key, id, before);
+        let opaque = genoma_render::external::opaque(info.fourcc());
+        STRAIGHT.with(|s| {
+            let mut s = s.borrow_mut();
+            if let Some(before) = before {
+                s.remove(&before);
+            }
+            if opaque {
+                let (fourcc, modifier) = (info.fourcc(), info.modifier());
+                s.insert(key, Straight { buffer: id, fd: own, width, height, fourcc, modifier, stride, offset, held: Arc::new(sample.clone()) });
+            }
+        });
         let mut held = self.held.borrow_mut();
         held.push_back(sample);
         while held.len() > 3 {
@@ -1040,7 +1117,7 @@ impl Player {
         if self.size.get_untracked() != Some((width, height)) {
             self.size.set((width, height));
         }
-        let opaque = genoma_render::external::opaque(info.fourcc()) as u8;
+        let opaque = opaque as u8;
         self.frame.set(Some(format!("genoma:external/{key}/{opaque}/0,0,1,1/{width}x{height}")));
         Ok(())
     }

@@ -55,6 +55,8 @@ use genoma_services::{
     drives::Drives,
     processes::{self, Processes},
     shares::{Address, Login, Shares},
+    gamepad::{self, Gamepad, Listen},
+    typing::{Follows, Mods as TypingMods, Request as TypingRequest, Typing},
     localsend::{LocalSend, Options as LocalSendOptions, Transfer as LocalSendTransfer, Device as LocalSendDevice},
     accounts::Accounts,
     portal::Portal,
@@ -145,6 +147,12 @@ pub enum Input {
     Change(String),
     /// Return in a field, with its text. Never passed up.
     Submit(String),
+    /// A field's caret or selection moved: the selection's first and last
+    /// byte and the caret's line and column, from 1. Never passed up.
+    Caret(genoma_scene::Caret),
+    /// A field on several lines scrolled, by whatever moved it: how far
+    /// across and down, and how far it can be. Never passed up.
+    Scrolled([f32; 4]),
     /// Wheel notches, whole (a high-resolution wheel's parts gathered
     /// first), or touchpad movement in logical units; true for notches.
     Wheel(f64, f64, bool),
@@ -215,6 +223,8 @@ impl Input {
             Input::FocusWithin(..) => "on_focus_within",
             Input::Change(_) => "on_change",
             Input::Submit(_) => "on_submit",
+            Input::Caret(_) => "on_caret",
+            Input::Scrolled(_) => "on_scroll",
             Input::Drop(_) => "on_drop",
             Input::DropHover(..) => "on_drop_hover",
             Input::Wheel(..) => "on_wheel",
@@ -231,7 +241,7 @@ impl Input {
 
 const HANDLERS: &[&str] = &[
     "on_hover", "on_press", "on_release", "on_click", "on_drag", "on_move", "on_ready", "on_size", "on_focus", "on_focus_within", "on_wheel",
-    "on_fling", "on_outside", "on_key", "on_key_up", "on_change", "on_submit", "on_drop", "on_drop_hover", "on_drag_start", "on_drag_end",
+    "on_fling", "on_outside", "on_key", "on_key_up", "on_change", "on_submit", "on_caret", "on_scroll", "on_drop", "on_drop_hover", "on_drag_start", "on_drag_end",
     "on_long_press", "on_swipe", "on_pinch", "on_hold",
 ];
 
@@ -517,6 +527,10 @@ pub struct Services {
     pub portal: Rc<Portal>,
     /// LocalSend: files to and from the devices nearby.
     pub localsend: Rc<LocalSend>,
+    /// The game controllers.
+    pub gamepad: Rc<Gamepad>,
+    /// Typing into other programs.
+    pub typing: Rc<Typing>,
 }
 
 struct NiriRef(Rc<Niri>);
@@ -1745,6 +1759,130 @@ impl UserData for ProcessesRef {
                 Ok(()) => (true, None),
                 Err(e) => (false, Some(e)),
             })
+        });
+    }
+}
+
+/// The controllers, and whose what a handler starts is.
+struct GamepadRef(Rc<Gamepad>, Rc<std::cell::Cell<Option<usize>>>);
+
+impl UserData for GamepadRef {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        // gamepad.pads → { { id, name, kind }, … }, in the order they came.
+        fields.add_field_method_get("pads", |lua, this| {
+            let list = lua.create_table()?;
+            for (i, p) in this.0.pads.get().into_iter().enumerate() {
+                let t = lua.create_table()?;
+                t.set("id", p.id)?;
+                t.set("name", p.name)?;
+                t.set("kind", p.kind)?;
+                list.set(i + 1, t)?;
+            }
+            Ok(list)
+        });
+        fields.add_field_method_get("used", |_, this| Ok(this.0.used.get()));
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        // gamepad:axes(pad?) → { left_x, left_y, right_x, right_y,
+        // left_trigger, right_trigger }; the one used last without a pad.
+        methods.add_method("axes", |lua, this, pad: Option<u32>| {
+            let t = lua.create_table()?;
+            for (axis, v) in gamepad::AXES.into_iter().zip(this.0.axes(pad)) {
+                t.set(axis, v)?;
+            }
+            Ok(t)
+        });
+        // gamepad:on_button(function(button, down, pad) end): from now on,
+        // until what asks is disposed.
+        methods.add_method("on_button", |_, this, f: Function| {
+            let (pads, owner) = (this.0.clone(), this.1.clone());
+            let first = std::cell::Cell::new(true);
+            Effect::new(move || {
+                let press = pads.press.get();
+                // The last press before it asked is not its business.
+                let (false, Some(p)) = (first.replace(false), press) else { return };
+                owned_by(owner.get(), || {
+                    if let Err(e) = f.call::<()>((gamepad::BUTTONS[p.button], p.down, p.pad)) {
+                        log::error!("gamepad:on_button: {e}");
+                    }
+                });
+            });
+            Ok(())
+        });
+        methods.add_method("listen", |_, this, when: String| {
+            this.0.listen(match when.as_str() {
+                "focused" => Listen::Focused,
+                "always" => Listen::Always,
+                "never" => Listen::Never,
+                other => return Err(err(format!("gamepad:listen: \"focused\", \"always\" or \"never\", not {other:?}"))),
+            });
+            Ok(())
+        });
+        methods.add_method("navigate", |_, this, on: bool| {
+            this.0.navigates.set(on);
+            Ok(())
+        });
+    }
+}
+
+struct TypingRef(Rc<Typing>);
+
+impl UserData for TypingRef {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("can_follow", |_, this| Ok(this.0.can_follow.get()));
+        fields.add_field_method_get("can_press", |_, this| Ok(this.0.can_press.get()));
+        fields.add_field_method_get("following", |_, this| {
+            Ok(match this.0.follows.get() {
+                Follows::No => "no",
+                Follows::Yes => "yes",
+                Follows::Taken => "taken",
+            })
+        });
+        // typing.wanted → { purpose, secret, multiline, before, selected,
+        // after }, or nil while no field wants text.
+        fields.add_field_method_get("wanted", |lua, this| {
+            let Some(w) = this.0.wanted.get() else { return Ok(LuaValue::Nil) };
+            let t = lua.create_table()?;
+            t.set("purpose", w.purpose)?;
+            t.set("secret", w.secret)?;
+            t.set("multiline", w.multiline)?;
+            t.set("before", w.before)?;
+            t.set("selected", w.selected)?;
+            t.set("after", w.after)?;
+            Ok(LuaValue::Table(t))
+        });
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("follow", |_, this, on: bool| {
+            this.0.follow.set(on);
+            Ok(())
+        });
+        methods.add_method("text", |_, this, text: String| {
+            this.0.ask(TypingRequest::Text(text));
+            Ok(())
+        });
+        methods.add_method("compose", |_, this, text: String| {
+            this.0.ask(TypingRequest::Compose(text));
+            Ok(())
+        });
+        methods.add_method("erase", |_, this, n: Option<u32>| {
+            this.0.ask(TypingRequest::Erase(n.unwrap_or(1)));
+            Ok(())
+        });
+        // typing:key("c", { ctrl = true }); typing:key("Left", { down = true })
+        // holds it until down = false.
+        methods.add_method("key", |_, this, (name, how): (String, Option<Table>)| {
+            let on = |k: &str| how.as_ref().map_or(Ok(None), |t| t.get::<Option<bool>>(k));
+            let mods = TypingMods {
+                ctrl: on("ctrl")?.unwrap_or(false),
+                shift: on("shift")?.unwrap_or(false),
+                alt: on("alt")?.unwrap_or(false),
+                logo: on("logo")?.unwrap_or(false),
+            };
+            this.0.ask(TypingRequest::Key(name, mods, on("down")?));
+            Ok(())
         });
     }
 }
@@ -3037,6 +3175,8 @@ impl Script {
                     },
                     Input::Size(w, h) => f.call::<()>((*w, *h)),
                     Input::KeyUp(text) | Input::Change(text) | Input::Submit(text) => f.call::<()>(text.as_str()),
+                    Input::Caret(c) => f.call::<()>((c.from, c.to, c.line, c.column)),
+                    Input::Scrolled([x, y, w, h]) => f.call::<()>((*x, *y, *w, *h)),
                     Input::Focus(on) => f.call::<()>(*on),
                     Input::DropHover(on, own) => f.call::<()>((*on, *own)),
                     Input::Drop(d) => (|| {
@@ -3096,7 +3236,7 @@ impl Script {
             // included, so it never climbs to a parent here.
             if matches!(
                 input,
-                Input::Hover(_) | Input::Ready | Input::Size(..) | Input::Focus(_) | Input::Change(_) | Input::Submit(_) | Input::Drop(_) | Input::DropHover(..)
+                Input::Hover(_) | Input::Ready | Input::Size(..) | Input::Focus(_) | Input::Change(_) | Input::Submit(_) | Input::Caret(_) | Input::Scrolled(_) | Input::Drop(_) | Input::DropHover(..)
             ) {
                 return false;
             }
@@ -4176,7 +4316,7 @@ impl Script {
                     owned_by(module_owner.get(), || lua.load(&source).set_name(format!("@{}", path.display())).eval())?
                 }
                 "@genoma" => LuaValue::Table(g.clone()),
-                "@genoma/clock" | "@genoma/processes" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/localsend" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
+                "@genoma/clock" | "@genoma/processes" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/localsend" | "@genoma/gamepad" | "@genoma/typing" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
                     let service = &name["@genoma/".len()..];
                     let key: &'static str = match service {
                         "clock" => "clock",
@@ -4207,6 +4347,8 @@ impl Script {
                         "accounts" => "accounts",
                         "portal" => "portal",
                         "localsend" => "localsend",
+                        "gamepad" => "gamepad",
+                        "typing" => "typing",
                         "mime" => "mime",
                         "thumbnails" => "thumbnails",
                         "files" => "files",
@@ -4251,6 +4393,14 @@ impl Script {
                         "accounts" => lua.create_userdata(AccountsRef(services.accounts.clone()))?,
                         "portal" => lua.create_userdata(PortalRef(services.portal.clone()))?,
                         "localsend" => lua.create_userdata(LocalSendRef(services.localsend.clone()))?,
+                        "typing" => {
+                            services.typing.reset();
+                            lua.create_userdata(TypingRef(services.typing.clone()))?
+                        }
+                        "gamepad" => {
+                            services.gamepad.reset();
+                            lua.create_userdata(GamepadRef(services.gamepad.clone(), module_owner.clone()))?
+                        }
                         "mime" => lua.create_userdata(mime::MimeRef(services.apps.clone()))?,
                         // Made once for all loads: a reload stops no job.
                         "files" => lua.create_userdata(files::FilesRef(jobs.get(&host)?))?,
@@ -4391,6 +4541,8 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("accounts", "Accounts"),
     ("portal", "Portal"),
     ("localsend", "LocalSend"),
+    ("gamepad", "Gamepad"),
+    ("typing", "Typing"),
     ("mime", "Mime"),
     ("thumbnails", "Thumbnails"),
     ("files", "Files"),
@@ -4975,11 +5127,20 @@ fn mount(
     // scroll = "y": Genoma scrolls it (scroll.rs); its on_scroll is the
     // scroller's, not a handler of the node's.
     let scrolls = !list && t.contains_key("scroll")?;
+    // Said first: how a field takes the text it is given depends on it.
+    let pages = kind == Kind::Field && t.contains_key("multiline")?;
+    if pages {
+        let value = t.get::<LuaValue>("multiline")?;
+        if value.is_function() {
+            return Err(err("multiline is true or false for a field's whole life, not bound"));
+        }
+        scene.borrow_mut().set(node, Prop::Multiline, convert(Prop::Multiline, &value).map_err(err)?, None).map_err(|e| err(e.0))?;
+    }
     for pair in t.pairs::<LuaValue, LuaValue>() {
         let (key, value) = pair?;
         let LuaValue::String(key) = key else { continue };
         let key = key.to_string_lossy();
-        if matches!(key.as_str(), "__kind" | "role" | "name" | "id" | "transition") {
+        if matches!(key.as_str(), "__kind" | "role" | "name" | "id" | "transition") || (pages && key == "multiline") {
             continue;
         }
         // A terminal view's terminal: drawn from it, again as it changes.
@@ -5006,6 +5167,11 @@ fn mount(
             }
             if name == "on_size" {
                 scene.borrow_mut().watch_size(node);
+            } else if matches!(name, "on_caret" | "on_scroll") {
+                if kind != Kind::Field {
+                    return Err(err(format!("{name} is a field's{}", if name == "on_scroll" { ", or a scroll node's" } else { "" })));
+                }
+                scene.borrow_mut().watch_field(node);
             } else if !matches!(name, "on_outside" | "on_key" | "on_key_up" | "on_ready" | "on_focus" | "on_focus_within") {
                 scene.borrow_mut().set_interactive(node, true);
             }
@@ -5025,6 +5191,9 @@ fn mount(
     if scrolls {
         let on_scroll: Option<Function> = t.get("on_scroll")?;
         scroll::attach(&t.weak_lua().upgrade(), scene.clone(), handlers.clone(), target, node, on_scroll)?;
+    }
+    if pages && scene.borrow().scroll_info(node).is_some() {
+        scroll::attach(&t.weak_lua().upgrade(), scene.clone(), handlers.clone(), target, node, None)?;
     }
     if each {
         if t.raw_len() > 0 {

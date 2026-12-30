@@ -6,6 +6,7 @@
 //!     genoma probe                     print every service as it changes, no UI
 //!     genoma types                     print the Luau definitions of the nodes
 //!     genoma ipc <target> <function> …  call into the running interface
+//!     genoma crash [list]              the last crash report, or all of them
 //!
 //! `run` loads `shell.luau` from the directory, opens its surface on the
 //! compositor, and keeps it true: a signal that changes re-runs the bindings
@@ -105,8 +106,11 @@ fn thumbnail(args: Vec<String>) {
 
 fn main() {
     bound_malloc();
-    env_logger::Builder::from_env(env_logger::Env::new().filter_or("GENOMA_LOG", "info,zbus=warn,tracing=warn,rawler=error")).init();
-    take_name();
+    let logger = env_logger::Builder::from_env(env_logger::Env::new().filter_or("GENOMA_LOG", "info,zbus=warn,tracing=warn,rawler=error")).build();
+    log::set_max_level(logger.filter());
+    // The last lines are kept for a crash report. For as long as the program.
+    let _ = log::set_logger(Box::leak(Box::new(genoma_crash::Tee(logger))));
+    let name = take_name();
     let arg = std::env::args().nth(1);
     match arg.as_deref() {
         Some("types") => {
@@ -131,8 +135,16 @@ fn main() {
         Some("pam") => pam_check(std::env::args().nth(2), std::env::args().nth(3)),
         Some("polkit-test") => polkit_test(),
         Some("ipc") => ipc::call(std::env::args().skip(2).collect()),
+        Some("crash") => crash_command(std::env::args().skip(2).collect()),
         Some("module") => std::process::exit(modules::run(std::env::args().skip(2).collect())),
-        other => run(PathBuf::from(other.unwrap_or("examples/clock")), std::env::args().nth(2)),
+        other => run(PathBuf::from(other.unwrap_or("examples/clock")), std::env::args().nth(2), &name),
+    }
+}
+
+/// `genoma crash [list]` (genoma_crash::command).
+fn crash_command(args: Vec<String>) {
+    if let Err(e) = genoma_crash::command(&args, None) {
+        fail(&format!("genoma crash: {e}"));
     }
 }
 
@@ -140,18 +152,21 @@ fn main() {
 /// `exec -a bioma genoma …` is `bioma` to ps, top and pgrep, not the
 /// toolkit it runs on. Genoma is the toolkit; what it runs is the program.
 /// The threads Genoma makes keep their own names (genoma-render, …).
-fn take_name() {
-    let Some(first) = std::env::args_os().next() else { return };
+/// Returns it.
+fn take_name() -> String {
+    let ours = || "genoma".to_owned();
+    let Some(first) = std::env::args_os().next() else { return ours() };
     let path = PathBuf::from(first);
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return ours() };
     if name.is_empty() || name == "genoma" {
-        return;
+        return ours();
     }
     // The kernel keeps fifteen bytes of it.
     let short: String = name.chars().take(15).collect();
     if let Ok(name) = std::ffi::CString::new(short) {
         let _ = rustix::thread::set_name(&name);
     }
+    name.to_owned()
 }
 
 fn fail(message: &str) -> ! {
@@ -186,7 +201,7 @@ pub(crate) fn services() -> (Services, Streams) {
         }
     };
     let streams = Streams { niri: stream, compositor: compositor_stream };
-    (Services { clock: Rc::new(Clock::new()), niri, compositor, vitals: Rc::new(Vitals::new()), power: Rc::default(), network: Rc::default(), media: Rc::default(), audio: Rc::default(), bluetooth: Rc::default(), toplevels: Rc::default(), displays: Rc::default(), gamma: Rc::default(), capture: Rc::default(), idle: Rc::default(), lock: Rc::default(), tray: Rc::default(), polkit: Rc::default(), notifications: Rc::default(), clipboard: Rc::default(), apps: Rc::default(), session: Rc::default(), spectrum: Rc::default(), brightness: Rc::default(), drives: Rc::default(), processes: Rc::default(), shares: Rc::default(), accounts: Rc::default(), portal: Rc::default(), localsend: Rc::default() }, streams)
+    (Services { clock: Rc::new(Clock::new()), niri, compositor, vitals: Rc::new(Vitals::new()), power: Rc::default(), network: Rc::default(), media: Rc::default(), audio: Rc::default(), bluetooth: Rc::default(), toplevels: Rc::default(), displays: Rc::default(), gamma: Rc::default(), capture: Rc::default(), idle: Rc::default(), lock: Rc::default(), tray: Rc::default(), polkit: Rc::default(), notifications: Rc::default(), clipboard: Rc::default(), apps: Rc::default(), session: Rc::default(), spectrum: Rc::default(), brightness: Rc::default(), drives: Rc::default(), processes: Rc::default(), shares: Rc::default(), accounts: Rc::default(), portal: Rc::default(), localsend: Rc::default(), gamepad: Rc::default(), typing: Rc::default() }, streams)
 }
 
 /// The event streams opened with the services, read once required.
@@ -1002,8 +1017,33 @@ fn load(script: &RefCell<Script>, app: &mut wayland::App) -> Result<(), String> 
     Ok(())
 }
 
-fn run(dir: PathBuf, entry: Option<String>) {
+/// The surfaces and their nodes, for a crash report: its section, if the
+/// interface can still be read.
+fn attach_nodes(app: &wayland::App) {
+    // What crashed may have left a surface half changed.
+    let nodes = genoma_crash::expecting_panics(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.outline())));
+    genoma_crash::attach("Nodes (texts and names left out)", &nodes.unwrap_or_else(|_| "could not be read".to_owned()));
+}
+
+fn run(dir: PathBuf, entry: Option<String>, name: &str) {
     let dir = dir.canonicalize().unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
+    // The lock and the greeter are entries of the same directory, some run
+    // under a name of their own (`bioma-lock`).
+    let program = match &entry {
+        Some(e) if !name.ends_with(e.trim_end_matches(".luau")) => format!("{name}-{}", e.trim_end_matches(".luau")),
+        _ => name.to_owned(),
+    };
+    let (panicked, panics) = channel::<String>();
+    let panicked = Mutex::new(panicked);
+    let untold = genoma_crash::install(&program, concat!("on Genoma ", env!("CARGO_PKG_VERSION")), &["crash", "--finish"], move |thread| {
+        if let Ok(tx) = panicked.lock() {
+            let _ = tx.send(thread.to_owned());
+        }
+    });
+    if let Some(report) = untold {
+        log::warn!("the last run crashed: {}", report.display());
+    }
+    genoma_crash::fact("interface", &dir.join(entry.as_deref().unwrap_or("shell.luau")).display().to_string());
     let (mut app, queue) = wayland::App::connect();
     let pci = app.main_device_pci();
     log::info!("compositor's main device: {}", pci.as_deref().unwrap_or("unknown"));
@@ -1014,12 +1054,30 @@ fn run(dir: PathBuf, entry: Option<String>) {
         log::warn!("drawing on a different GPU from the compositor's");
     }
 
+    let gpu = renderer.adapter_info();
+    genoma_crash::fact("gpu", &format!("{}, {} {}", gpu.name, gpu.driver, gpu.driver_info));
+
     let mut event_loop: EventLoop<'static, wayland::App> = EventLoop::try_new().expect("event loop");
     let handle = event_loop.handle();
     let pictures = renderer.pictures();
     app.start(renderer, fonts.clone(), handle.clone());
 
+    // A thread that panics alone is written down and the rest goes on, but
+    // for the one that draws: without it nothing would ever change on the
+    // screen again.
+    handle
+        .insert_source(panics, |event, _, app| {
+            if matches!(event, ChannelEvent::Msg(thread) if thread == "genoma-render") {
+                attach_nodes(app);
+                fail("the drawing thread is gone: ending");
+            }
+        })
+        .expect("panic channel");
+
     let (services, streams) = services();
+    if let Some(c) = &services.compositor {
+        genoma_crash::fact("compositor", c.name());
+    }
     let host: genoma_script::io::HostRef = Rc::new(LoopHost(handle.clone(), fonts.clone(), Some(pictures)));
     let script = Rc::new(RefCell::new(Script::new(&dir, services.clone(), host)));
     if let Some(entry) = &entry {
@@ -1036,6 +1094,8 @@ fn run(dir: PathBuf, entry: Option<String>) {
     let services_capture = services.capture.clone();
     let services_idle = services.idle.clone();
     let services_lock = services.lock.clone();
+    let services_gamepad = services.gamepad.clone();
+    let services_typing = services.typing.clone();
     let services_clipboard = services.clipboard.clone();
     let sources = Rc::new(RefCell::new(Sources { services, streams, bus: None, started: Vec::new() }));
     sources.borrow_mut().start(|s| script.borrow().wants(s), &handle);
@@ -1061,6 +1121,12 @@ fn run(dir: PathBuf, entry: Option<String>) {
     }
     if script.borrow().wants("lock") {
         app.start_lock(services_lock.clone());
+    }
+    if script.borrow().wants("gamepad") {
+        app.start_gamepad(services_gamepad.clone());
+    }
+    if script.borrow().wants("typing") {
+        app.start_typing(services_typing.clone());
     }
     app.set_clipboard_service(services_clipboard.clone());
     if script.borrow().wants("clipboard") {
@@ -1135,6 +1201,12 @@ fn run(dir: PathBuf, entry: Option<String>) {
                             if script.borrow().wants("lock") {
                                 app.start_lock(sources.borrow().services.lock.clone());
                             }
+                            if script.borrow().wants("gamepad") {
+                                app.start_gamepad(sources.borrow().services.gamepad.clone());
+                            }
+                            if script.borrow().wants("typing") {
+                                app.start_typing(sources.borrow().services.typing.clone());
+                            }
                             if script.borrow().wants("clipboard") {
                                 app.start_clipboard(sources.borrow().services.clipboard.clone());
                             }
@@ -1150,8 +1222,9 @@ fn run(dir: PathBuf, entry: Option<String>) {
     // No timeout: the loop sleeps until the compositor, a service's source,
     // a scheduled beat or a saved file says something. An output that comes
     // or goes under an interface spanning them all mounts its trees again.
-    event_loop
-        .run(None, &mut app, |app| {
+    let conn = app.connection();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        event_loop.run(None, &mut app, |app| {
             // Before the outputs are looked at: a lock asked for or let go
             // makes or takes down the lock surfaces.
             app.sync_lock();
@@ -1159,6 +1232,7 @@ fn run(dir: PathBuf, entry: Option<String>) {
             app.sync_wm();
             app.sync_displays();
             app.sync_gamma();
+            app.sync_typing();
             app.sync_capture();
             if app.take_outputs_changed() {
                 match load(&script, app) {
@@ -1192,6 +1266,24 @@ fn run(dir: PathBuf, entry: Option<String>) {
             }
             app.after_events();
         })
-        .expect("event loop");
+    }));
+    match ended {
+        Ok(Ok(())) => {}
+        // The compositor went: a session that ends, or Genoma turned out
+        // for something it did wrong, which the compositor says.
+        Ok(Err(e)) => match conn.protocol_error() {
+            Some(p) => {
+                genoma_crash::failed(&format!("the compositor ended the connection: {} on {}@{}: {}", p.code, p.object_interface, p.object_id, p.message));
+                attach_nodes(&app);
+                fail(&format!("the compositor ended the connection: {p}"));
+            }
+            None => fail(&format!("the compositor is gone: {e}")),
+        },
+        Err(panic) => {
+            attach_nodes(&app);
+            genoma_crash::close();
+            std::panic::resume_unwind(panic);
+        }
+    }
     drop(watcher);
 }

@@ -30,6 +30,7 @@ mod formats;
 mod frost;
 mod icc;
 mod image;
+mod lift;
 pub mod path;
 pub mod wire;
 mod write;
@@ -1651,7 +1652,8 @@ type Copied = Box<dyn FnOnce(Result<(Option<std::os::fd::OwnedFd>, bool), String
 enum Message {
     Create { id: SurfaceId, display: Raw, surface: Raw },
     Offscreen(SurfaceId),
-    Draw { id: SurfaceId, width: u32, height: u32, list: Box<DrawList>, commit: Commit },
+    /// `quiet`: nothing changed, nothing is presented (`commit(false)`).
+    Draw { id: SurfaceId, width: u32, height: u32, list: Box<DrawList>, commit: Commit, quiet: bool },
     /// With a sender, answered once the swapchain is gone.
     Destroy { id: SurfaceId, done: Option<std::sync::mpsc::Sender<()>> },
     Bring { buffer: u64, what: external::External, reply: mpsc::Sender<Result<(), String>> },
@@ -1796,6 +1798,8 @@ impl Renderer {
         thread::Builder::new()
             .name("genoma-render".into())
             .spawn(move || {
+                // The driver runs here: its crash is told from this stack.
+                genoma_crash::roomy_stack();
                 let mut gpu = match gpu::Gpu::new(pci_bus_id.as_deref(), fonts, shared) {
                     Ok(gpu) => {
                         let _ = ready_tx.send(Ok((gpu.adapter_info(), gpu.largest_texture())));
@@ -1828,8 +1832,8 @@ impl Renderer {
                         }
                         Message::Offscreen(id) => gpu.create_offscreen(id),
                         Message::Draw { id, .. } if replaced(id, &waiting) => {}
-                        Message::Draw { id, width, height, list, commit } => {
-                            gpu.draw(id, width, height, *list, commit)
+                        Message::Draw { id, width, height, list, commit, quiet } => {
+                            gpu.draw(id, width, height, *list, commit, quiet)
                         }
                         Message::Bring { buffer, what, reply } => {
                             let _ = reply.send(gpu.bring(buffer, what));
@@ -1906,7 +1910,15 @@ impl Renderer {
     /// callback, a viewport) is requested by `commit`. A frame still waiting
     /// when the next one comes is dropped, `commit` and all.
     pub fn draw(&self, id: SurfaceId, width: u32, height: u32, list: DrawList, commit: Commit) {
-        let _ = self.tx.send(Message::Draw { id, width, height, list: Box::new(list), commit });
+        let _ = self.tx.send(Message::Draw { id, width, height, list: Box::new(list), commit, quiet: false });
+    }
+
+    /// [`Renderer::draw`], but a list the same as the last one drawn there
+    /// presents nothing: only its commit is made (`commit(false)`). For a
+    /// surface whose moving part somebody else shows (a video in a
+    /// subsurface).
+    pub fn draw_changes(&self, id: SurfaceId, width: u32, height: u32, list: DrawList, commit: Commit) {
+        let _ = self.tx.send(Message::Draw { id, width, height, list: Box::new(list), commit, quiet: true });
     }
 
     /// `list` drawn at this size into a texture rather than a surface, and
@@ -2418,7 +2430,7 @@ mod tests {
 
     #[test]
     fn a_frame_with_a_later_one_behind_it_is_dropped() {
-        let draw = |id| Message::Draw { id, width: 1, height: 1, list: Box::default(), commit: Box::new(|_| {}) };
+        let draw = |id| Message::Draw { id, width: 1, height: 1, list: Box::default(), commit: Box::new(|_| {}), quiet: false };
         let line = |messages: Vec<Message>| VecDeque::from(messages);
         assert!(!replaced(1, &line(vec![])));
         assert!(replaced(1, &line(vec![draw(1)])));

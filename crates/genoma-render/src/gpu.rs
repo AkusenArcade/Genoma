@@ -794,14 +794,14 @@ impl Gpu {
         }
     }
 
-    pub(crate) fn draw(&mut self, id: SurfaceId, width: u32, height: u32, list: DrawList, commit: crate::Commit) {
+    pub(crate) fn draw(&mut self, id: SurfaceId, width: u32, height: u32, list: DrawList, commit: crate::Commit, quiet: bool) {
         let started = std::time::Instant::now();
         let counts = (list.rects.len(), list.images.len(), list.texts.len());
         // What this frame shows of the pictures drawn for groups: the rest
         // of this surface's are let go once it is drawn.
         let mut keep = shown_keys(&list);
         keep.insert(turned_key(id));
-        self.draw_inner(id, width, height, list, commit);
+        self.draw_inner(id, width, height, list, commit, quiet);
         self.let_go(id, keep);
         let took = started.elapsed();
         log::trace!("render {} us", took.as_micros());
@@ -859,7 +859,7 @@ impl Gpu {
         stats.texture_bytes = bytes;
     }
 
-    fn draw_inner(&mut self, id: SurfaceId, width: u32, height: u32, list: DrawList, commit: crate::Commit) {
+    fn draw_inner(&mut self, id: SurfaceId, width: u32, height: u32, list: DrawList, commit: crate::Commit, quiet: bool) {
         let now = std::time::Instant::now();
         // A canvas is kept only while its surface keeps moving: one at rest
         // gives its memory back.
@@ -905,6 +905,11 @@ impl Gpu {
         };
         let damage = changes.damage;
         self.damaged = damage;
+        if quiet && damage == crate::Damage::None {
+            self.submit(encoder);
+            commit(false);
+            return;
+        }
         // Frosted glass reads the surface: drawn into a canvas, which can be
         // read.
         let glass = list.groups.iter().any(|g| g.live);

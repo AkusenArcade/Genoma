@@ -40,6 +40,7 @@ jobs:
         run: |
           cargo test --locked --workspace --lib --bins
           cargo test --locked -p genoma-render --test wire --test encode
+          cargo test --locked -p genoma-crash --test crashes
       - name: The reference says what the code does
         run: |
           cargo run --locked -q -p genoma -- reference > /tmp/reference.md

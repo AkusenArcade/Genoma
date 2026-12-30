@@ -318,7 +318,9 @@ return g.surface {
   the focus go. Other keys reach the focused node and its ancestors'
   `on_key`. A press of the pointer takes the ring away. Without
   `navigate`, keys go to what catches, as `g.focus_move` and
-  `g.focus_press` walk it.
+  `g.focus_press` walk it. With `navigate_by = "place"` the arrows go to
+  the nearest one on that side, for a grid. A controller walks it too, once
+  `@genoma/gamepad` is required (`examples/gamepad`).
 - **Inspector:** `GENOMA_IPC=inspector GENOMA_INSPECT=<name> genoma
   examples/inspector` opens a panel beside another running interface (its
   `GENOMA_IPC`, `genoma` by default): its surfaces, its tree of nodes as
@@ -342,7 +344,10 @@ return g.surface {
   (`text-input-v3`) for scripts typed by composition. Keep its text in a
   signal written by `on_change`. A surface takes the keyboard while a node
   catches, or as its `keyboard` says (`"on_demand"` for a bar with a search
-  field, `"exclusive"`). See `examples/prompt`.
+  field, `"exclusive"`). See `examples/prompt`. With `multiline = true` it
+  holds several lines and scrolls by itself; `wrap` folds them, and
+  `on_caret` and `selection` are what a status line and a search need. See
+  `examples/editor`.
 - **Popups:** `g.popup { anchor = "clock", side = "bottom", align = "end",
   present = …, on_dismiss = … }` opens beside the node with `id = "clock"`
   on another surface, over everything. The compositor turns it to the other
@@ -378,6 +383,8 @@ first use, and every field is a signal.
 | `niri` | the same from niri alone, with niri's numeric ids (niri IPC); kept for shells written against it |
 | `toplevels` | windows through `ext-foreign-toplevel-list` |
 | `clipboard` | every copy's types and text, a history of texts (secrets left out), set, save to a file, clear (`ext-data-control`) |
+| `gamepad` | game controllers from the kernel's event devices: who is connected, buttons, sticks and triggers, and the keyboard's focus walked with them; heard only while the interface has the keyboard, unless told otherwise |
+| `typing` | writing into other programs: what the focused field wants (`zwp_input_method_v2`), text and keys (`zwp_virtual_keyboard_v1`, with the person's own keymap): niri, Hyprland, Stroma |
 | `spectrum` | the sound as 64 bands a channel, captured (`genoma spectrum`, PipeWire) only while held: for a visualiser, or a shader's values |
 | `session` | logind: suspend, hibernate, reboot, power off, what is allowed, the moment before sleep, lock requests, inhibitors held and listed |
 | `apps` | the applications the menu offers: search ranked by use, launch with actions and files, find by window class (desktop entries) |
@@ -394,6 +401,7 @@ Anything else is built from `g.process`, `g.dbus`, `g.socket`, `g.file` and
 | `genoma reference` | print the API reference in Markdown (`docs/reference.md`) |
 | `genoma probe` | print every service's signals as they change, without UI |
 | `genoma ipc <target> <function> [args…]` | call into a running interface (`g.ipc`) |
+| `genoma crash` | the last crash report (`genoma crash list`: every one kept): a run that ends by a panic, a fatal signal or a protocol error leaves one in `$XDG_STATE_HOME/genoma/crashes`, and nothing is sent anywhere |
 | `genoma ipc genoma tree` | every surface and node of a running interface, as JSON; `genoma ipc genoma highlight <surface> <node>` outlines one, `… highlight none` |
 | `genoma new <dir>` | a shell to start from: a bar with its name and a clock that opens a popup, written with the kit; its types in `types/` with a `.luaurc` for the editor and luau-analyze; a README of these commands |
 | `genoma snapshot <dir>` | the interface run without a compositor, on a screen of `--size` named `--output`, its services as they are, `--wait` seconds for timers and animations; after the load, in the order written, `--ipc "target function args"` calls, `--click <id>` presses and `--sleep <seconds>`, and `--mock @genoma/<service>=<file>` gives a module of one's own in place of a service (a cell seen with the numbers a test chooses); every surface present drawn into `<n>-<namespace>.png` and the trees written to `tree.json` in `--out`. The compositor's blur is not in the pictures |
@@ -405,7 +413,8 @@ Anything else is built from `g.process`, `g.dbus`, `g.socket`, `g.file` and
 
 Environment: `GENOMA_OUTPUT` picks the output for a test run,
 `GENOMA_IPC` names the IPC socket, `GENOMA_LOG=info,genoma=debug` logs
-frames and the GPUs on offer, and `GENOMA_NO_RELOAD=1` turns hot reload off
+frames and the GPUs on offer, `GENOMA_VIDEO=drawn` draws every video
+instead of handing it to the compositor, and `GENOMA_NO_RELOAD=1` turns hot reload off
 (an app whose state cannot be built again, such as a terminal's programs).
 
 ## Versioning

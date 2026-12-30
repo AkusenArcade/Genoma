@@ -405,6 +405,8 @@ mod tests {
             ("PlayerRef", "Player"),
             ("PictureRef", "Picture"),
             ("LocalSendRef", "LocalSend"),
+            ("GamepadRef", "Gamepad"),
+            ("TypingRef", "Typing"),
             ("PdfRef", "Pdf"),
         ]
         .into_iter()

@@ -83,7 +83,7 @@ use smithay_client_toolkit::{
     session_lock::{SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface, SessionLockSurfaceConfigure},
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
         pointer::{AxisScroll, PointerEvent, PointerHandler, cursor_shape::CursorShapeManager},
     },
     shell::{
@@ -226,6 +226,10 @@ struct Surface {
     role: Role,
     viewport: Option<WpViewport>,
     effect: Option<ExtBackgroundEffectSurfaceV1>,
+    /// A video of its scene shown by the compositor, over it.
+    straight: Option<straight::Straight>,
+    /// The size and scale of the last frame asked for.
+    fitted: Option<((u32, u32), f64)>,
     target_made: bool,
     /// On Stroma: the object its lists go through, instead of a swapchain.
     listed: Option<scene_out::StromaSceneV1>,
@@ -374,6 +378,8 @@ impl Surface {
             role,
             viewport,
             effect,
+            straight: None,
+            fitted: None,
             target_made: false,
             listed: None,
             pixel_attached: false,
@@ -445,6 +451,8 @@ pub struct App {
     /// None where the compositor has none (GNOME): windows open all the same.
     layer_shell: Option<LayerShell>,
     viewporter: Option<WpViewporter>,
+    /// Videos the compositor shows itself.
+    straights: straight::Straights,
     /// Stroma's: layer surfaces sent as lists (scene_out.rs).
     scene_out: Option<scene_out::SceneOut>,
     fractional: Option<WpFractionalScaleManagerV1>,
@@ -544,6 +552,10 @@ pub struct App {
     dm: Option<displays::Dm>,
     /// `@genoma/gamma` through wlr-gamma-control.
     gm: Option<gamma::Gm>,
+    /// `@genoma/typing`: the input method and the virtual keyboard.
+    tm: Option<typing::Tm>,
+    /// The keyboard's own layouts, which it types with.
+    layouts: typing::Layouts,
     /// `@genoma/capture` through wlr-screencopy.
     cm: Option<capture::Cm>,
     /// `ext-idle-notify`, bound once an interface requires `@genoma/idle`;
@@ -556,6 +568,8 @@ pub struct App {
     lock_state: Option<SessionLockState>,
     lock: Option<std::rc::Rc<genoma_services::lock::Lock>>,
     session_lock: Option<SessionLock>,
+    /// The controllers, once an interface requires `@genoma/gamepad`.
+    gamepad: Option<std::rc::Rc<genoma_services::gamepad::Gamepad>>,
     /// `ext-data-control`, bound once an interface requires
     /// `@genoma/clipboard`: the manager, the seat's device, the offer on the
     /// clipboard now, and the service they fill.
@@ -618,7 +632,7 @@ struct TextInputPending {
 
 impl App {
     pub fn connect() -> (App, EventQueue<App>) {
-        let conn = Connection::connect_to_env().expect("no Wayland compositor");
+        let conn = Connection::connect_to_env().unwrap_or_else(|e| crate::fail(&format!("no Wayland compositor: {e}")));
         let (globals, mut queue) = registry_queue_init::<App>(&conn).expect("registry");
         let qh = queue.handle();
         let mut app = App {
@@ -630,6 +644,7 @@ impl App {
             compositor: CompositorState::bind(&globals, &qh).expect("wl_compositor"),
             layer_shell: LayerShell::bind(&globals, &qh).ok(),
             viewporter: globals.bind(&qh, 1..=1, Ignore).ok(),
+            straights: straight::Straights::default(),
             scene_out: scene_out::SceneOut::bind(&globals, &qh),
             fractional: globals.bind(&qh, 1..=1, Ignore).ok(),
             conn: conn.clone(),
@@ -672,6 +687,8 @@ impl App {
             wm: None,
             dm: None,
             gm: None,
+            tm: None,
+            layouts: typing::Layouts::default(),
             cm: None,
             idle_notifier: None,
             idle: None,
@@ -679,6 +696,7 @@ impl App {
             lock_state: None,
             lock: None,
             session_lock: None,
+            gamepad: None,
             data_control: None,
             data_device: None,
             clip_offer: None,
@@ -715,6 +733,7 @@ impl App {
             globals,
         };
         app.xdg_shell = XdgShell::bind(&app.globals, &app.qh).ok();
+        app.straights.bind(&app.globals, &app.qh);
         app.activation = smithay_client_toolkit::activation::ActivationState::bind(&app.globals, &app.qh).ok();
         app.dnd_manager = smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&app.globals, &app.qh).ok();
         app.text_input_manager = app.globals.bind(&app.qh, 1..=1, Ignore).ok();
@@ -774,6 +793,59 @@ impl App {
         lock.available.set(offered);
         self.lock_state = Some(state);
         self.lock = Some(lock);
+    }
+
+    /// Hears the controllers from now on, while a surface has the keyboard:
+    /// their cross, their left stick and the buttons that confirm and go
+    /// back come in where its keys do.
+    pub fn start_gamepad(&mut self, gamepad: std::rc::Rc<genoma_services::gamepad::Gamepad>) {
+        let (None, Some(handle)) = (&self.gamepad, self.handle.clone()) else { return };
+        let fd = match gamepad.start() {
+            Ok(fd) => fd,
+            Err(e) => {
+                log::warn!("no controllers: {e}");
+                return;
+            }
+        };
+        let source = Generic::new(fd, Interest::READ, Mode::Level);
+        let inserted = handle.insert_source(source, |_, _, app: &mut App| {
+            let keys = app.gamepad.clone().map(|g| g.ready()).unwrap_or_default();
+            for key in keys {
+                app.pad_key(key);
+            }
+            Ok(PostAction::Continue)
+        });
+        if let Err(e) = inserted {
+            log::warn!("no controllers: {e}");
+            return;
+        }
+        gamepad.focus(self.keyboard_on.is_some());
+        self.gamepad = Some(gamepad);
+    }
+
+    /// A controller's button as the key it stands for.
+    fn pad_key(&mut self, key: genoma_services::gamepad::Key) {
+        if !key.down {
+            self.let_keys_go(Some(key.code));
+            return;
+        }
+        let keysym = match key.name {
+            "Up" => Keysym::Up,
+            "Down" => Keysym::Down,
+            "Left" => Keysym::Left,
+            "Right" => Keysym::Right,
+            "Return" => Keysym::Return,
+            _ => Keysym::Escape,
+        };
+        self.key(&KeyEvent { time: 0, raw_code: key.code - 8, keysym, utf8: None });
+    }
+
+    /// The keyboard is on this surface now, or on none of ours.
+    fn keyboard_to(&mut self, wl: Option<wl_surface::WlSurface>) {
+        self.keyboard_on = wl;
+        if let Some(gamepad) = self.gamepad.clone() {
+            gamepad.focus(self.keyboard_on.is_some());
+        }
     }
 
     /// Binds `ext-data-control` and follows the selection from now on:
@@ -1162,6 +1234,8 @@ impl App {
                 renderer.destroy_target_now(s.id);
             }
             s.target_made = false;
+            s.straight = None;
+            s.fitted = None;
         }
         if let Some(viewport) = s.viewport.take() {
             viewport.destroy();
@@ -1182,7 +1256,7 @@ impl App {
             handle.remove(wake);
         }
         if self.keyboard_on.as_ref() == Some(open.popup.wl_surface()) {
-            self.keyboard_on = None;
+            self.keyboard_to(None);
         }
         // What it opened from takes the keyboard again only if it catches,
         // and says so before the popup goes: the compositor would otherwise
@@ -1388,6 +1462,8 @@ impl App {
                 renderer.destroy_target_now(s.id);
             }
             s.target_made = false;
+            s.straight = None;
+            s.fitted = None;
         }
         if let Some(viewport) = s.viewport.take() {
             viewport.destroy();
@@ -1408,7 +1484,7 @@ impl App {
             handle.remove(wake);
         }
         if self.keyboard_on.as_ref() == Some(open.window.wl_surface()) {
-            self.keyboard_on = None;
+            self.keyboard_to(None);
         }
         // Its dialog and its parent's import before the toplevel they name.
         if let Some(dialog) = open.dialog {
@@ -1677,6 +1753,8 @@ impl App {
                 renderer.destroy_target_now(s.id);
             }
             s.target_made = false;
+            s.straight = None;
+            s.fitted = None;
         }
         if let Some(viewport) = s.viewport.take() {
             viewport.destroy();
@@ -1896,7 +1974,26 @@ impl App {
             None if step < 0 => list.len() - 1,
             None => 0,
         };
-        let node = list[next];
+        self.focus_on(i, list[next]);
+    }
+
+    /// The keyboard's focus to the nearest one on a side, or, with none
+    /// focused yet, to the first; it stays where nothing is on that side.
+    fn focus_toward(&mut self, i: usize, within: NodeId, dx: f32, dy: f32) {
+        let next = {
+            let scene = self.surfaces[i].scene.borrow();
+            let list = scene.focusables(within);
+            match self.surfaces[i].focused.filter(|f| list.contains(f)) {
+                Some(now) => scene.toward(&list, now, dx, dy),
+                None => list.first().copied(),
+            }
+        };
+        if let Some(node) = next {
+            self.focus_on(i, node);
+        }
+    }
+
+    fn focus_on(&mut self, i: usize, node: NodeId) {
         if let Some(old) = self.surfaces[i].focused.take() {
             self.deliver(i, old, Input::Focus(false));
         }
@@ -1957,6 +2054,15 @@ impl App {
                 if let Some(f) = focused {
                     self.deliver(i, f, Input::Key(key));
                 }
+            }
+            side @ ("Down" | "Right" | "Up" | "Left") if self.surfaces[i].scene.borrow().by_place(scope) => {
+                let (dx, dy) = match side {
+                    "Down" => (0.0, 1.0),
+                    "Up" => (0.0, -1.0),
+                    "Right" => (1.0, 0.0),
+                    _ => (-1.0, 0.0),
+                };
+                self.focus_toward(i, scope, dx, dy);
             }
             "Down" | "Right" => self.focus_step(i, scope, 1),
             "Up" | "Left" => self.focus_step(i, scope, -1),
@@ -2022,7 +2128,7 @@ impl App {
         match target {
             Some((i, f)) => {
                 let scene = self.surfaces[i].scene.borrow();
-                let Some((text, caret, anchor)) = scene.field_surrounding(f) else { return };
+                let Some((text, caret, anchor)) = scene.field_surrounding(f, SURROUNDING) else { return };
                 let r = scene.field_caret_rect(f).unwrap_or([0.0, 0.0, 1.0, 1.0]);
                 let rect = [r[0].round() as i32, r[1].round() as i32, r[2].ceil().max(1.0) as i32, r[3].ceil().max(1.0) as i32];
                 let secret = scene.field_is_secret(f);
@@ -2037,10 +2143,7 @@ impl App {
                     self.text_input_enabled = true;
                 }
                 let (text, caret, anchor, rect) = &state;
-                // At most 4000 bytes: the stretch around the caret.
-                let (from, to) = surrounding_window(text, (*caret).min(*anchor), (*caret).max(*anchor));
-                let inside = |i: usize| (i.clamp(from, to) - from) as i32;
-                ti.set_surrounding_text(text[from..to].to_owned(), inside(*caret), inside(*anchor));
+                ti.set_surrounding_text(text.clone(), *caret as i32, *anchor as i32);
                 ti.set_text_change_cause(if self.text_input_cause { ChangeCause::InputMethod } else { ChangeCause::Other });
                 if secret {
                     ti.set_content_type(ContentHint::SensitiveData | ContentHint::HiddenText, ContentPurpose::Password);
@@ -2482,6 +2585,44 @@ impl App {
         }
     }
 
+    /// Each surface and its nodes, a line each, for a crash report: what
+    /// they are and where, never what they say. A name is what a screen
+    /// reader reads out, a message's words as often as a button's.
+    pub fn outline(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for s in &self.surfaces {
+            let space = self.specs.get(s.spec).map_or("", |p| p.namespace.as_str());
+            let output = s.output.as_deref().unwrap_or("-");
+            let (w, h) = s.logical;
+            let Ok(scene) = s.scene.try_borrow() else {
+                let _ = writeln!(out, "surface {} {space} on {output}, {w}x{h}: in use", s.id);
+                continue;
+            };
+            let nodes = scene.inspect();
+            let _ = writeln!(out, "surface {} {space} on {output}, {w}x{h}{}, {} nodes", s.id, if s.asleep { ", asleep" } else { "" }, nodes.len());
+            if s.asleep {
+                continue;
+            }
+            // Hidden ones are most of a shell's, and rarely the matter.
+            for n in nodes.iter().filter(|n| n.present) {
+                let [x, y, w, h] = n.bounds;
+                let _ = write!(out, "{:indent$}{} {}", "", n.node, n.kind, indent = 2 + n.depth);
+                if n.role != "none" {
+                    let _ = write!(out, " {}", n.role);
+                }
+                if let Some(id) = &n.id {
+                    let _ = write!(out, " #{id}");
+                }
+                if let Some(text) = &n.text {
+                    let _ = write!(out, " ({} characters)", text.chars().count());
+                }
+                let _ = writeln!(out, " {x:.0},{y:.0} {w:.0}x{h:.0}");
+            }
+        }
+        out
+    }
+
     pub fn apply_wishes(&mut self, wishes: &[Wish]) {
         for (i, wish) in wishes.iter().enumerate() {
             let Some(s) = self.surfaces.get_mut(i) else { break };
@@ -2696,6 +2837,9 @@ impl App {
             );
             draw_overlay(&mut list, fonts, s.scale as f32, i + 1, &header, &line, mine.damage);
         }
+        // A video that would look the same there goes to the compositor as
+        // it was decoded, out of the list.
+        let told = self.straights.straighten(s, &mut list, straight::Hands { compositor, viewporter: self.viewporter.as_ref(), qh });
         // A transition that waited unseen and is seen now that the frame is
         // laid out goes on with the next frame (Meristema's keypad, a popup
         // opened growing while its window was still: its first frame was
@@ -2805,6 +2949,8 @@ impl App {
         // new, and its callback would ask for the next frame too soon.
         s.frame_asked += 1;
         s.frame_pending = true;
+        let fitted = s.fitted.replace((s.logical, s.scale)) == s.fitted;
+        let quiet = fitted && told.as_ref().is_some_and(|t| t.shows());
         let listed_surface = surface.clone();
         let commit = {
             let (qh, conn, viewport) = (qh.clone(), self.conn.clone(), s.viewport.clone());
@@ -2817,6 +2963,9 @@ impl App {
                         Some(viewport) => viewport.set_destination(logical.0 as i32, logical.1 as i32),
                         None => surface.set_buffer_scale(scale.ceil() as i32),
                     }
+                }
+                if let Some(told) = told {
+                    told.tell();
                 }
                 surface.frame(&qh, FrameData { surface: surface.clone(), asked });
                 if !presenting {
@@ -2843,6 +2992,7 @@ impl App {
                 wl.commit();
                 let _ = self.conn.flush();
             }
+            _ if quiet => renderer.draw_changes(s.id, width, height, list, Box::new(commit)),
             _ => renderer.draw(s.id, width, height, list, Box::new(commit)),
         }
         let built = started.elapsed();
@@ -2922,6 +3072,15 @@ impl App {
         let sized = self.surfaces[i].scene.borrow_mut().take_sized();
         for (node, w, h) in sized {
             self.deliver(i, node, Input::Size(w, h));
+        }
+        let news = self.surfaces[i].scene.borrow_mut().take_field_news();
+        for (node, news) in news {
+            if let Some(c) = news.caret {
+                self.deliver(i, node, Input::Caret(c));
+            }
+            if let Some(s) = news.scroll {
+                self.deliver(i, node, Input::Scrolled(s));
+            }
         }
 
         // What this surface takes moved, so a surface catching on the same
@@ -3003,7 +3162,7 @@ impl App {
             // (which may give it the keys).
             if button == 0x110 && scene.borrow().is_field(node) {
                 self.ensure_clipboard();
-                scene.borrow_mut().field_press(node, lx, self.modifiers.shift);
+                scene.borrow_mut().field_press(node, lx, ly, self.modifiers.shift);
             }
             self.deliver(i, node, Input::Press(button, lx, ly, touch));
             self.await_long_press(i);
@@ -3091,7 +3250,7 @@ impl App {
         }
         self.drag = Some((i, node, x - ox, y - oy));
         if scene.borrow().is_field(node) {
-            scene.borrow_mut().field_drag(node, x - ox);
+            scene.borrow_mut().field_drag(node, x - ox, y - oy);
         }
     }
 
@@ -3161,6 +3320,7 @@ impl App {
         // pressed, and not after a long press the interface took, nor after
         // a drag past a threshold.
         let pressed = self.surfaces[i].pressed.take();
+        scene.borrow_mut().field_let_go();
         if let Some(node) = pressed.or(hit) {
             let (lx, ly) = scene.borrow().local(node, x, y);
             self.deliver(i, node, Input::Release(button, lx, ly));
@@ -3310,35 +3470,22 @@ impl App {
                 changed |= scene.borrow_mut().field_insert(f, &text);
             }
         }
-        let text = scene.borrow().field_text(f).unwrap_or_default();
+        // Copied out only for who hears it: a long text is not, for a caret
+        // that moved.
         if changed {
-            self.deliver(i, f, Input::Change(text.clone()));
+            let text = scene.borrow().field_text(f).unwrap_or_default();
+            self.deliver(i, f, Input::Change(text));
         }
         if out.submit {
+            let text = scene.borrow().field_text(f).unwrap_or_default();
             self.deliver(i, f, Input::Submit(text));
         }
         true
     }
 }
 
-/// At most 4000 bytes of `text` around `from..to`, on character boundaries:
-/// what the text input protocol may carry.
-fn surrounding_window(text: &str, from: usize, to: usize) -> (usize, usize) {
-    const MAX: usize = 4000;
-    if text.len() <= MAX {
-        return (0, text.len());
-    }
-    let mut a = from.saturating_sub(MAX.saturating_sub(to - from) / 2);
-    let mut b = (a + MAX).min(text.len());
-    a = a.min(b.saturating_sub(MAX));
-    while !text.is_char_boundary(a) {
-        a += 1;
-    }
-    while !text.is_char_boundary(b) {
-        b -= 1;
-    }
-    (a, b)
-}
+/// The most text an input method is told, bytes: what the protocol may carry.
+const SURROUNDING: usize = 4000;
 
 /// The text input's events.
 struct TextInputData;
@@ -4056,13 +4203,13 @@ impl SeatHandler for App {
 
 impl KeyboardHandler for App {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, wl: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {
-        self.keyboard_on = Some(wl.clone());
+        self.keyboard_to(Some(wl.clone()));
         log::debug!("keyboard on surface {:?}", self.by_wl(wl).map(|i| self.surfaces[i].id));
     }
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, wl: &wl_surface::WlSurface, _: u32) {
         if self.keyboard_on.as_ref() == Some(wl) {
-            self.keyboard_on = None;
+            self.keyboard_to(None);
             // Held keys are released wherever the keyboard went (another
             // VT, another window): a Ctrl or Alt still held here would keep
             // every key after the return a command, typing nothing.
@@ -4086,7 +4233,12 @@ impl KeyboardHandler for App {
         self.let_keys_go(Some(event.raw_code + 8));
     }
 
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: Modifiers, _: RawModifiers, _: u32) {
+    fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, keymap: Keymap<'_>) {
+        self.layouts.told(keymap.as_string());
+    }
+
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: Modifiers, _: RawModifiers, layout: u32) {
+        self.layouts.group = layout;
         self.modifiers = modifiers;
         self.tell_modifiers(modifiers);
     }
@@ -4229,6 +4381,7 @@ impl PointerHandler for App {
                 }
                 K::Leave { .. } => {
                     self.surfaces[i].pressed = None;
+                    self.surfaces[i].scene.borrow_mut().field_let_go();
                     self.surfaces[i].notches = (0, 0);
                 }
                 _ => {}
@@ -4301,6 +4454,7 @@ impl DmabufHandler for App {
         feedback: DmabufFeedback,
     ) {
         self.main_device = Some(feedback.main_device() as u64);
+        self.straights.take_formats(&feedback);
         self.feedback_done = true;
         proxy.destroy();
     }
@@ -4350,8 +4504,11 @@ delegate_registry!(App);
 mod capture;
 mod displays;
 mod gamma;
+mod keys;
+mod typing;
 mod gesture;
 mod scene_out;
+mod straight;
 mod wm;
 smithay_client_toolkit::delegate_dispatch2!(App);
 
@@ -4413,7 +4570,6 @@ mod notches {
 
 #[cfg(test)]
 mod tests {
-    use super::surrounding_window;
 
     #[test]
     fn a_window_gives_back_what_it_was_extended_by() {
@@ -4446,17 +4602,6 @@ mod tests {
         assert_eq!(layer_rank("lock"), layer_rank("top"));
     }
 
-    #[test]
-    fn surrounding_text_is_at_most_4000_bytes_around_the_caret() {
-        assert_eq!(surrounding_window("short", 2, 2), (0, 5));
-        let long = "é".repeat(5000); // 10000 bytes
-        let (a, b) = surrounding_window(&long, 6000, 6000);
-        assert!(b - a <= 4000 && a <= 6000 && 6000 <= b, "{a}..{b}");
-        assert!(long.is_char_boundary(a) && long.is_char_boundary(b));
-        let (a, b) = surrounding_window(&long, 10000, 10000);
-        assert_eq!(b, 10000);
-        assert!(b - a <= 4000);
-    }
 }
 
 /// The profiling overlay over one surface's list: a line for it at `row`

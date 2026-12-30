@@ -15,4 +15,5 @@ svgtypes = "0.16"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 fast_image_resize = { version = "6", default-features = false, features = ["std"] }
 log.workspace = true
+unicode-segmentation = "1"
 taffy = { version = "0.15", default-features = false, features = ["std", "flexbox", "taffy_tree", "content_size"] }

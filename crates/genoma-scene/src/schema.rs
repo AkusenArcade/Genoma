@@ -10,6 +10,7 @@ pub enum Prop {
     Height,
     MinWidth,
     MaxWidth,
+    MaxHeight,
     Grow,
     Padding,
     PaddingX,
@@ -74,6 +75,9 @@ pub enum Prop {
     Clip,
     FadeBottom,
     ScrollY,
+    Multiline,
+    Tab,
+    Selection,
     Dash,
     DashGap,
     Italic,
@@ -163,6 +167,7 @@ pub enum Prop {
     Combine,
     CombineSoft,
     Navigate,
+    NavigateBy,
     FocusColor,
     MoveWindow,
     DragFiles,
@@ -246,6 +251,7 @@ pub const PROPS: &[PropInfo] = &[
     p("height", Prop::Height, Ty::Number, true, "Fixed height, logical units."),
     p("min_width", Prop::MinWidth, Ty::Number, false, "Never narrower than this."),
     p("max_width", Prop::MaxWidth, Ty::Number, false, "Never wider; text past it ends in an ellipsis."),
+    p("max_height", Prop::MaxHeight, Ty::Number, false, "Never taller: a `multiline` field grows with its lines this far, then scrolls."),
     p("grow", Prop::Grow, Ty::Number, false, "Share of the free space along the parent's direction."),
     p("padding", Prop::Padding, Ty::Number, false, "Inner space on every side."),
     p("padding_x", Prop::PaddingX, Ty::Number, false, "Inner space left and right."),
@@ -327,7 +333,7 @@ pub const PROPS: &[PropInfo] = &[
     p("fade_bottom", Prop::FadeBottom, Ty::Number, false, "With `clip`: what is inside fades out over this many units above the foot, so a page longer than its well runs to the edge and goes, rather than stopping at a cut."),
     p("scroll_y", Prop::ScrollY, Ty::Number, true, "How far the children are scrolled up, logical units."),
     p("scroll_x", Prop::ScrollX, Ty::Number, true, "How far the children are scrolled left, logical units."),
-    p("scroll", Prop::Scroll, Ty::Choice(&["none", "x", "y", "both"]), false, "Genoma scrolls the children along these axes itself: the wheel in steps, a touchpad following the fingers and flung when they leave, a finger on a touchscreen likewise (dragged past a few units from a row, which then is no click; unless something nearer takes the drag, a slider; a finger on a list still moving stops it), shift and the wheel sideways (while the surface has the keyboard: Wayland tells the modifiers only there). Clips, and the content's own size is its room; `scroll_x` and `scroll_y` say where it is and move it. A scroller inside another takes only its own axes, and what it cannot use (it is at its end, or the gesture is across it) goes on to the one around it. `on_scroll(x, y)` hears it move."),
+    p("scroll", Prop::Scroll, Ty::Choice(&["none", "x", "y", "both"]), false, "Genoma scrolls the children along these axes itself: the wheel in steps, a touchpad following the fingers and flung when they leave, a finger on a touchscreen likewise (dragged past a few units from a row, which then is no click; unless something nearer takes the drag, a slider; a finger on a list still moving stops it), shift and the wheel sideways (while the surface has the keyboard: Wayland tells the modifiers only there). Clips, and the content's own size is its room; `scroll_x` and `scroll_y` say where it is and move it. A scroller inside another takes only its own axes, and what it cannot use (it is at its end, or the gesture is across it) goes on to the one around it. `on_scroll(x, y, room_x, room_y)` hears it move."),
     p("snap", Prop::Snap, Ty::Choice(&["none", "start", "center"]), false, "With `scroll`: once a gesture ends, it settles with a child at its start or its centre; a wheel's step goes to the next child, a fling to the child it would have stopped at. A carousel, pages."),
     p("flow", Prop::Flow, Ty::Bool, false, "Children that do not fit on the line go on to the next: chips, tags, a cloud of icons. In a column, on to the next column."),
     p("gap_lines", Prop::GapLines, Ty::Number, false, "With `flow`: the space between lines, logical units; `gap` when not given."),
@@ -374,7 +380,7 @@ pub const PROPS: &[PropInfo] = &[
     p("node", Prop::NodeSize, Ty::Number, false, "A thread's nodes: discs this wide at its start and at its tip, in `color`. 0 is none."),
     p("crisp", Prop::Crisp, Ty::Bool, false, "A hairline: position and size rounded to whole physical pixels, never under one (Metrics.crisp)."),
     p("italic", Prop::Italic, Ty::Bool, false, "Text in the font's italic."),
-    p("wrap", Prop::Wrap, Ty::Bool, false, "Text past its max_width goes on to the next line, at a word, instead of ending in an ellipsis: a sentence, not a name."),
+    p("wrap", Prop::Wrap, Ty::Bool, false, "Text past its max_width goes on to the next line, at a word, instead of ending in an ellipsis: a sentence, not a name. In a `multiline` field, past the field's own width."),
     p("weight", Prop::Weight, Ty::Number, false, "Font weight, 100 to 900 (400 regular, 500 medium, 700 bold)."),
     p("tracking", Prop::Tracking, Ty::Number, false, "Letter spacing, in em (0.06 opens small upper-case labels)."),
     p("catch", Prop::Catch, Ty::Bool, false, "While true, the surface covers its output (a popup keeps its size) and takes the pointer and the keyboard: a click outside reaches on_outside, keys reach on_key."),
@@ -399,6 +405,9 @@ pub const PROPS: &[PropInfo] = &[
     p("caret_color", Prop::CaretColor, Ty::Color, false, "A field's caret; unset, the text's colour."),
     p("focused", Prop::Focused, Ty::Bool, false, "While true, a field takes the keys and shows its caret: typing, the editing keys, Ctrl+A/C/X/V/Z/Y. Return reaches on_submit; Escape, Tab, Up and Down go on to on_key."),
     p("select", Prop::Select, Ty::Choice(&["none", "all", "stem"]), false, "What of a field is selected as it takes the keys (`focused`): nothing (`none`, the default, the caret at its end), `all`, or `stem`, a file's name without its ending."),
+    p("multiline", Prop::Multiline, Ty::Bool, false, "A field on several lines: Return makes one more (Ctrl+Return reaches on_submit), Up, Down, Page Up and Page Down move among them, and it scrolls by itself, as a `scroll` node does. As tall as its lines, up to its `max_height`; one with a `height`, or that `grow`s and has no `max_height`, is as tall as that makes it. `wrap` folds them at its width, without it they go on to the right. Long texts are fine: only the lines in view are shaped. Set once, not bound."),
+    p("tab", Prop::Tab, Ty::Text, false, "What Tab types in a `multiline` field: spaces, or a tab. Unset, Tab goes on to on_key; Shift+Tab always does."),
+    p("selection", Prop::Selection, Ty::Numbers, false, "What of a field is selected, brought into sight: its first and last byte counted from 1, as string.find gives them ({ string.find(text, word) }). The last before the first puts the caret before the first: { 1, 0 } is the start. Applied each time it is set; the person moves it from there, and on_caret says where to."),
     p("secret", Prop::Secret, Ty::Bool, false, "A field drawn as a dot a character, and never copied out: a password."),
     p("overlay", Prop::Overlay, Ty::Bool, false, "Out of the parent's flow: laid over its siblings at the parent's alignment."),
     p("d", Prop::D, Ty::Text, true, "A path's outline as SVG path data (M, L, C, Q, A, Z…), in logical units from the node's top-left corner. Animated with a timing, it morphs: outlines with the same commands move point by point; others are first divided until they match, an approximation."),
@@ -434,7 +443,8 @@ pub const PROPS: &[PropInfo] = &[
     p("cache", Prop::Cache, Ty::Bool, false, "The node and what it holds drawn once into a picture and shown as that, drawn again only when something in it changes: a rich subtree beside something that moves costs one image a frame."),
     p("morph", Prop::Morph, Ty::Text, false, "A shared transition's name. A node of this name shown anew, where another of the same name was drawn a moment ago and is no longer shown, grows from that one's rectangle and roundness to its own, the other's picture fading out inside it and its own content coming in: a card opening into a page, a chip into a panel. Back again, the other morphs from it."),
     p("morph_timing", Prop::MorphTiming, Ty::Text, false, "The `g.timing` entry a `morph` moves on (`morph` by default; unset there, 0.35 s easing out)."),
-    p("navigate", Prop::Navigate, Ty::Bool, false, "Inside it the keyboard walks, once its surface has the keys: Tab and Shift+Tab, or the arrows, move the focus among its buttons and sliders, shown by a ring; a focused slider takes Left and Right; Return and space press the focused node; a row of a g.list it reaches is scrolled into view. Other keys go to the focused node and on up to its ancestors' on_key."),
+    p("navigate", Prop::Navigate, Ty::Bool, false, "Inside it the keyboard walks, once its surface has the keys: Tab and Shift+Tab, or the arrows, move the focus among its buttons and sliders, shown by a ring; a focused slider takes Left and Right; Return and space press the focused node; a row of a g.list it reaches is scrolled into view. Other keys go to the focused node and on up to its ancestors' on_key. A controller walks it too, once `@genoma/gamepad` is required."),
+    p("navigate_by", Prop::NavigateBy, Ty::Choice(&["order", "place"]), false, "How the arrows walk inside a `navigate` node: \"order\", the default, one on and one back; \"place\", to the nearest one on that side, staying put where there is none, for a grid. Tab goes in order either way."),
     p("focus_color", Prop::FocusColor, Ty::Color, false, "The ring round the focused node inside a `navigate` node."),
     p("drag_files", Prop::DragFiles, Ty::Text, false, "Dragged from (pressed and moved a few units), it gives these files to the program it is dropped on, as text/uri-list: absolute paths, one a line, or `file://` URIs (`g.file_uri`, for a name that is not UTF-8). A dock's application, a download, a picture."),
     p("drag_text", Prop::DragText, Ty::Text, false, "Dragged from, it gives this text to the program it is dropped on."),
@@ -480,7 +490,7 @@ pub fn luau_definitions() -> String {
 }
 
 // A list has an on_scroll of its own (LIST).
-const SCROLLER: &str = "    -- With `scroll`: where it has moved to, across and down.\n    on_scroll: ((x: number, y: number) -> ())?,\n";
+const SCROLLER: &str = "    -- With `scroll`, or a field's `multiline`: where it has moved to, across\n    -- and down, and how far it can go. A field says so also when its text\n    -- grows or its caret takes it along.\n    on_scroll: ((x: number, y: number, room_x: number, room_y: number) -> ())?,\n";
 
 const EACH: &str = "    items: () -> { T },\n";
 // A list's items are all of them, or how many and each by its place.
@@ -541,6 +551,10 @@ fn node_fields() -> String {
          \x20   -- A field's text after a change by the person; Return in it.\n\
          \x20   on_change: ((text: string) -> ())?,\n\
          \x20   on_submit: ((text: string) -> ())?,\n\
+         \x20   -- A field's caret or selection moved: the selection's first and last\n\
+         \x20   -- byte, from 1, as `selection` takes them (to is from - 1 with none),\n\
+         \x20   -- and the caret's line and character in it, from 1.\n\
+         \x20   on_caret: ((from: number, to: number, line: number, column: number) -> ())?,\n\
          \x20   -- Dropped on it, from another program or the shell: the files of a\n\
          \x20   -- uri-list as paths (and the URIs), or the text; where, from its corner.\n\
          \x20   on_drop: ((drop: { files: { string }, uris: { string }, text: string?, action: \"copy\" | \"move\", own: boolean, x: number, y: number }) -> ())?,\n\

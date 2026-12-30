@@ -24,6 +24,7 @@ pub mod displays;
 pub mod drives;
 pub mod archive;
 pub mod files;
+pub mod gamepad;
 pub mod gamma;
 /// In genoma-core, so a program without the services (Stroma) finds them.
 pub use genoma_core::icons;
@@ -47,4 +48,5 @@ pub mod thumbnails;
 pub mod toplevels;
 pub mod trash;
 pub mod tray;
+pub mod typing;
 pub mod vitals;

@@ -6,6 +6,66 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+### Added
+
+- Crash reports: a run that ends by a panic, a fatal signal or a protocol
+  error leaves one in `$XDG_STATE_HOME/genoma/crashes`: the backtrace, the
+  last log lines, the machine, the nodes on screen without their texts.
+  `genoma crash` prints the last one. Nothing is sent anywhere.
+- `g.field` on several lines, `multiline = true`: Return makes a line more
+  and Ctrl+Return reaches `on_submit`, Up, Down, Page Up and Page Down keep
+  their column, a selection crosses lines, and it scrolls by itself, a drag
+  held past its edge included. `wrap` folds the lines at its width, `tab`
+  says what Tab types, `max_height` how far it grows with its lines. Only
+  the lines in view are shaped, so long files are fine. See
+  `examples/editor`.
+- `selection` on a field: what is selected, as `string.find` gives it,
+  brought into sight. `on_caret(from, to, line, column)` says where the caret
+  went.
+- `max_height` on any node.
+- `@genoma/gamepad`: the game controllers. Which are connected and whose
+  letters they have, their buttons by place, their sticks and triggers. Once
+  required, a controller walks a `navigate` node as the keyboard does: the
+  cross and the left stick are the arrows, going on while held, the south
+  button Return, the east one Escape. Heard only while the interface has the
+  keyboard, unless `gamepad:listen("always")`. Boards made for a PlayStation
+  4 or a Pokkén pad, which the kernel has no driver for, are read right too.
+  See `examples/gamepad`.
+- `@genoma/typing`: into other programs, for a keyboard on the screen or a
+  dictation. `typing.wanted` says when a field somewhere wants text, of what
+  kind and what is around its caret (an input method); `text`, `compose`,
+  `erase` and `key` write there, or type key by key where no field says so,
+  X11 programs included, whatever the layout. niri, Hyprland and Stroma;
+  Umbriel has neither protocol. See `examples/keyboard`.
+- `navigate_by = "place"` on a `navigate` node: the arrows go to the nearest
+  one on that side, for a grid.
+- `on_scroll` is also told how far there is to scroll:
+  `on_scroll(x, y, room_x, room_y)`.
+
+### Changed
+
+- A video drawn plainly with nothing over it (opaque, square corners, no
+  fade) goes to the compositor as it was decoded, in a subsurface of the
+  window, and the interface draws nothing while it plays; with a control
+  over it, it is drawn with the rest as before, changing over in one frame.
+  A copied video, and one in a layer surface on Stroma, are drawn as ever.
+  `GENOMA_VIDEO=drawn` turns it off.
+- A video's edges are on whole logical units.
+- In a field, an accented letter in two parts or an emoji of several is one
+  character to the arrows and to erasing. The text it is first given is no
+  step to undo: Ctrl+Z no longer empties it.
+
+### Fixed
+
+- Started with no compositor to talk to, it says so and ends, with no crash.
+- The drawing thread gone, the program ends and says so: it used to stay,
+  frozen.
+- A session that ends is no longer a panic in the log.
+- A paused video moved to another point shows that point's frame: it was
+  drawn before the GPU had written it, and stayed the frame before.
+
 ## 0.1.61 — 2026-12-30
 
 ### Fixed

@@ -63,13 +63,13 @@ struct Raw {
 /// `work` on the file at `path`. The decoder gives up on some files by
 /// panicking: that is an error here, not the end of the program.
 fn with<T>(path: &Path, work: impl FnOnce(&Raw) -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(|| {
+    let read = AssertUnwindSafe(|| {
         let source = RawSource::new(path).map_err(|e| e.to_string())?;
         let decoder = rawler::get_decoder(&source).map_err(|e| e.to_string())?;
         let metadata = decoder.raw_metadata(&source, &RawDecodeParams::default()).map_err(|e| e.to_string())?;
         work(&Raw { source, decoder, metadata })
-    }))
-    .unwrap_or_else(|_| Err("a raw file that could not be read".into()))
+    });
+    genoma_crash::expecting_panics(|| catch_unwind(read)).unwrap_or_else(|_| Err("a raw file that could not be read".into()))
 }
 
 impl Raw {

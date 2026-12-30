@@ -1934,6 +1934,84 @@ export type Shares = {
     forget: (self: Shares, uri: string) -> (),
 }
 
+export type GamepadButton =
+    "south" | "east" | "west" | "north"
+    | "left_bumper" | "right_bumper" | "left_trigger" | "right_trigger"
+    | "select" | "start" | "guide" | "left_stick" | "right_stick"
+    | "up" | "down" | "left" | "right"
+
+-- @genoma/gamepad: the game controllers. Requiring it is enough for one to
+-- walk a `navigate` node: the cross and the left stick are the arrows (held,
+-- they go on), the south button is Return and the east one Escape (the other
+-- way round on Nintendo's), wherever the keyboard's keys would go.
+--
+-- No compositor routes a controller: a game in front and an interface behind
+-- it both hear every button. So it is heard only while a surface of this
+-- interface has the keyboard, unless `listen` says otherwise.
+export type Gamepad = {
+    -- Those connected. `kind` is whose letters are on the buttons.
+    read pads: { { id: number, name: string, kind: "xbox" | "playstation" | "nintendo" | "steam" | "other" } },
+    -- The id of the one used last, whose letters to show; nil without one.
+    read used: number?,
+    -- Sticks from -1 to 1, right and down positive, 0 near their middle;
+    -- triggers from 0 to 1. The one used last without a pad.
+    axes: (self: Gamepad, pad: number?) -> {
+        left_x: number, left_y: number, right_x: number, right_y: number, left_trigger: number, right_trigger: number,
+    },
+    -- Every button pressed (down) and let go from now on, named by its
+    -- place. Those that walk are told here too.
+    on_button: (self: Gamepad, handler: (button: GamepadButton, down: boolean, pad: number) -> ()) -> (),
+    -- "focused", the default; "always", which hears the buttons (never the
+    -- sticks) of whoever is playing too; "never".
+    listen: (self: Gamepad, when: "focused" | "always" | "never") -> (),
+    -- false: nothing goes where the keys do, all is left to on_button.
+    navigate: (self: Gamepad, on: boolean) -> (),
+}
+
+-- What a field somewhere says of itself while it wants text.
+export type Wanted = {
+    purpose: "normal" | "digits" | "number" | "phone" | "url" | "email" | "name"
+        | "password" | "pin" | "date" | "time" | "datetime" | "terminal",
+    -- Not to be shown, kept or guessed from.
+    secret: boolean,
+    multiline: boolean,
+    -- The text around its caret and what is selected, as much as its
+    -- program tells; "" from one that does not.
+    before: string,
+    selected: string,
+    after: string,
+}
+
+-- @genoma/typing: into other programs, as a keyboard on the screen or a
+-- dictation does. Text goes to the field that wants it, as text, while
+-- fields are followed; else it is typed, key by key, into whatever window
+-- has the keyboard. The interface's own surface must leave the keyboard
+-- where it is (keyboard = "none", the default). Compositors ask first, or
+-- not at all: Stroma does. Umbriel has neither way.
+export type Typing = {
+    -- What the compositor offers: fields to follow, keys to press.
+    read can_follow: boolean,
+    read can_press: boolean,
+    -- Follows the fields that want text: one program a session may, so with
+    -- fcitx or ibus running it is "taken", and with this on they are shut
+    -- out. Off until asked.
+    follow: (self: Typing, on: boolean) -> (),
+    read following: "no" | "yes" | "taken",
+    -- The field that wants text now; nil without one, or not following.
+    read wanted: Wanted?,
+    -- Whatever the keyboard's layout; a line's end is Return.
+    text: (self: Typing, text: string) -> (),
+    -- Text shown in the field, underlined, as not decided yet; the next
+    -- text takes its place, "" takes it out. Only while a field wants text.
+    compose: (self: Typing, text: string) -> (),
+    -- So many characters before the caret (1), or what is selected.
+    erase: (self: Typing, characters: number?) -> (),
+    -- A key by xkb's name ("Return", "BackSpace", "Left") or its character,
+    -- pressed and let go. With down = true it stays down, repeating in the
+    -- program as a held key does, until down = false.
+    key: (self: Typing, name: string, how: { ctrl: boolean?, shift: boolean?, alt: boolean?, logo: boolean?, down: boolean? }?) -> (),
+}
+
 -- @genoma/localsend: files to and from the devices nearby, in LocalSend's
 -- protocol (v2), with no LocalSend program: a phone with the LocalSend app
 -- open sees this machine and this machine sees it. Nothing touches the

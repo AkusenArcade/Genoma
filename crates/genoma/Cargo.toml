@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+genoma-crash = { path = "../genoma-crash" }
 env_logger.workspace = true
 genoma-core = { path = "../genoma-core" }
 genoma-picture = { path = "../genoma-picture" }
@@ -21,6 +22,8 @@ accesskit = "0.25"
 accesskit_unix = "0.24"
 notify = "8"
 smithay-client-toolkit.workspace = true
+# The same one the toolkit reads the keyboard with.
+xkbcommon = "0.8"
 # stroma-scene-v1's client code, made from protocols/stroma-scene-v1.xml.
 wayland-scanner = "0.31"
 wayland-backend = "0.3"

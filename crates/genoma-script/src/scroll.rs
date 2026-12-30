@@ -42,6 +42,9 @@ struct Scroller {
     left: Cell<[f64; 2]>,
     /// A hold stopped it: it settles when the fingers lift.
     held: Cell<bool>,
+    /// How far the scene had moved it by itself when last looked at
+    /// (`ScrollInfo::shifted`).
+    shifted: Cell<f64>,
 }
 
 impl Scroller {
@@ -63,7 +66,7 @@ impl Scroller {
         Self::clamp(info, [read(Prop::ScrollX), read(Prop::ScrollY)])
     }
 
-    fn put(&self, p: [f64; 2]) {
+    fn put(&self, info: &ScrollInfo, p: [f64; 2]) {
         self.left.set(p);
         {
             let mut scene = self.scene.borrow_mut();
@@ -73,7 +76,7 @@ impl Scroller {
         if self.told.get() != p {
             self.told.set(p);
             if let Some(f) = &self.on_scroll
-                && let Err(e) = f.call::<()>((p[0], p[1]))
+                && let Err(e) = f.call::<()>((p[0], p[1], info.room[0], info.room[1]))
             {
                 log::error!("on_scroll: {e}");
             }
@@ -86,7 +89,7 @@ impl Scroller {
         self.velocity.set([0.0; 2]);
         let p = Self::clamp(info, p);
         self.target.set(p);
-        self.put(p);
+        self.put(info, p);
     }
 
     /// Caught up with over a few frames: a wheel's step, a snap.
@@ -110,12 +113,13 @@ impl Scroller {
             // No loop to step on (a test): straight there.
             if let Some(info) = self.info() {
                 let t = self.target.get();
-                self.put(Self::clamp(&info, t));
+                self.put(&info, Self::clamp(&info, t));
             }
             return;
         };
         self.last.set(Instant::now());
         if let Some(info) = self.info() {
+            self.shifted.set(info.shifted);
             self.left.set(self.now(&info));
         }
         let me = Rc::downgrade(self);
@@ -153,6 +157,14 @@ impl Scroller {
         let dt = now.duration_since(self.last.get()).as_secs_f64();
         self.last.set(now);
         let at = self.now(&info);
+        // A page that learned how tall what is above the view is moved its
+        // place by as much, and what is on its way moves with it.
+        let by = info.shifted - self.shifted.replace(info.shifted);
+        if by != 0.0 {
+            let ([lx, ly], [tx, ty]) = (self.left.get(), self.target.get());
+            self.left.set([lx, ly + by]);
+            self.target.set([tx, ty + by]);
+        }
         // The interface moved it meanwhile (a page gone to, a zoom): there
         // it stays.
         let left = self.left.get();
@@ -192,7 +204,7 @@ impl Scroller {
         self.velocity.set(v);
         self.target.set(target);
         if next != at {
-            self.put(next);
+            self.put(&info, next);
         }
         !rests
     }
@@ -395,6 +407,7 @@ pub(crate) fn attach(
         told: Cell::new([0.0; 2]),
         left: Cell::new([0.0; 2]),
         held: Cell::new(false),
+        shifted: Cell::new(0.0),
     });
     scene.borrow_mut().set_interactive(node, true);
     // The handlers hold the scroller; they go with the node's.
