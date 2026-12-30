@@ -356,7 +356,6 @@ mod tests {
         let members = api_members();
         let types: std::collections::HashMap<&str, &str> = [
             ("ClockRef", "Clock"),
-            ("NiriRef", "Niri"),
             ("CompositorRef", "Compositor"),
             ("VitalsRef", "Vitals"),
             ("PowerRef", "Power"),
@@ -454,10 +453,6 @@ mod tests {
             for part in line.split('"').skip(1).step_by(2) {
                 names.push(part.to_owned());
             }
-        }
-        // And its old names, until 1.0.
-        for part in lib.split("old_name(lua, &g, \"").skip(1) {
-            names.push(part.split('"').next().unwrap().to_owned());
         }
         for name in names {
             if !g.contains(&name) {

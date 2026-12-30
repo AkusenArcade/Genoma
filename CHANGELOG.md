@@ -1,10 +1,32 @@
 # Changelog
 
 Every change an interface could notice, newest first. Versions follow
-[semantic versioning](https://semver.org); before 1.0 a minor version may
-break interfaces, and each such change is marked **Breaking** with what to
-change. Internal work (performance, refactors) is listed only when it
+[semantic versioning](https://semver.org): an interface written for 1.x runs
+on every later 1.x (`docs/compatibility.md`). What breaks one is marked
+**Breaking** with what to change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
+
+## Unreleased
+
+The interface is frozen: what 1.0 promises is in `docs/compatibility.md`.
+
+### Removed
+
+**Breaking**: the names 0.1.65 replaced, which it and 0.1.66 still answered
+to. Run on either, an interface says in the log where it uses one.
+
+| Gone | Write |
+|---|---|
+| `g.parse_json`, `g.to_json`, `g.json_set` | `g.json.decode`, `g.json.encode`, `g.json.set` |
+| `g.json(path)` | `g.json.read(path)` |
+| `g.focus_move`, `g.focus_press`, `g.focus_clear`, `g.has_focus` | `g.focus.move`, `g.focus.press`, `g.focus.clear`, `g.focus.held` |
+| `g.windows_look`, `g.windows_soften` | `compositor:windows_look`, `compositor:windows_soften` (`@genoma/compositor`) |
+| `g.desktop_entries()` | `apps.list` (`@genoma/apps`) |
+| `displays.heads` | `displays.list` |
+| `network.failure`, `bluetooth.failure` | `network.error`, `bluetooth.error` |
+| a workspace's `idx` | `index` |
+| `@genoma/niri` | `@genoma/compositor` |
+| `fill_across = true` | `fill_angle = 90` |
 
 ## 0.1.66 — 2026-12-30
 

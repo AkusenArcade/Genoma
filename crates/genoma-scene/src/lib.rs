@@ -352,7 +352,6 @@ pub struct Node {
     wave_period: f32,
     wave_time: f32,
     level_left: bool,
-    fill_across: bool,
     /// The fill gradient turned (CSS degrees), and its shape: 0 linear,
     /// 1 radial, 2 conic. `None` with shape 0 is the vertical gradient.
     fill_angle: Option<f32>,
@@ -587,7 +586,6 @@ impl Node {
             wave_period: 1.0,
             wave_time: 0.0,
             level_left: false,
-            fill_across: false,
             fill_angle: None,
             fill_shape: 0,
             raised: false,
@@ -2768,11 +2766,6 @@ impl Scene {
             Prop::WavePeriod => n.wave_period = take!(number).max(1.0),
             Prop::WaveTime => (n.wave_time, mover) = (take!(number).max(0.0), true),
             Prop::LevelLeft => n.level_left = take!(flag),
-            Prop::FillAcross => {
-                static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| log::warn!("fill_across is now fill_angle = 90; the old name goes with Genoma 1.0"));
-                n.fill_across = take!(flag)
-            }
             Prop::FillAngle => n.fill_angle = Some(take!(number)),
             Prop::FillShape => {
                 n.fill_shape = match take!(text).as_str() {
@@ -4064,7 +4057,7 @@ impl Out<'_> {
 
 /// The fill gradient's shape in the fourth slot of `fade`, which the GPU
 /// reads as `kind × 1000 + degrees`: 1 linear at an angle, 2 radial, 3
-/// conic. 0 leaves the gradient vertical (or across, with `fill_across`).
+/// conic. 0 leaves the gradient vertical.
 fn with_fill_shape(mut fade: [f32; 4], n: &Node) -> [f32; 4] {
     fade[3] = fill_shape_code(n.fill_shape, n.fill_angle);
     fade
@@ -4171,7 +4164,7 @@ fn projected_outline(m: [[f32; 4]; 4], [x, y, w, h]: [f32; 4], radius: f32, scal
 /// Bioma's rim: 1 logical unit, rounded to the physical pixel, never under 2
 /// physical pixels; or a given stroke, crisped to whole pixels.
 /// A turned rim, in the rect's flags (`wave[3]`): the whole degrees plus one,
-/// four times over, above the two flags of the fill; nothing when unset.
+/// four times over, above the level's flag; nothing when unset.
 fn rim_turn(n: &Node) -> f32 {
     n.rim_angle.map_or(0.0, |a| 4.0 * (a.round().rem_euclid(360.0) + 1.0))
 }
@@ -5327,7 +5320,7 @@ fn collect_turned(
                         n.wave * scale,
                         n.wave_period * scale,
                         n.wave_phase,
-                        (if n.level_left { 1.0 } else { 0.0 }) + if n.fill_across { 2.0 } else { 0.0 } + rim_turn(n),
+                        (if n.level_left { 1.0 } else { 0.0 }) + rim_turn(n),
                     ],
                     arc: [0.0, n.arc, n.dash[0] * scale, n.dash[1] * scale],
                     fill_to: if n.fill_bottom[3] > 0.0 { fade(n.fill_bottom) } else { [0.0; 4] },
@@ -6059,7 +6052,7 @@ fn collect_turned(
             };
             let size = [layout.size.width * fine, layout.size.height * fine];
             let fill_gradient = vector::gradient(&n.fill_paint, &n.fill_stops, fine)
-                .or_else(|| vector::box_gradient(n.fill, n.fill_bottom, &n.fill_stops, n.fill_angle, n.fill_shape, n.fill_across, size));
+                .or_else(|| vector::box_gradient(n.fill, n.fill_bottom, &n.fill_stops, n.fill_angle, n.fill_shape, size));
             let stroke_gradient = vector::gradient(&n.stroke_paint, &n.stroke_stops, fine);
             let parts = [(vector::Part::Fill, n.fill, fill_gradient), (vector::Part::Stroke, n.color, stroke_gradient)];
             for (part, color, gradient) in parts {
@@ -7736,13 +7729,13 @@ mod tests {
         scene.set(n, Prop::Fill, Value::Color([1.0; 4]), None).unwrap();
         scene.set(n, Prop::RimTop, Value::Color([1.0, 0.0, 0.0, 1.0]), None).unwrap();
         scene.set(n, Prop::RimBottom, Value::Color([0.0, 0.0, 1.0, 1.0]), None).unwrap();
-        scene.set(n, Prop::FillAcross, Value::Bool(true), None).unwrap();
+        scene.set(n, Prop::LevelLeft, Value::Bool(true), None).unwrap();
         scene.layout(Some(100.0), Some(50.0));
-        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 2.0, "unset: the fill's flag alone");
+        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 1.0, "unset: the level's flag alone");
         scene.set(n, Prop::RimAngle, Value::Number(165.0), None).unwrap();
-        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 2.0 + 4.0 * 166.0);
+        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 1.0 + 4.0 * 166.0);
         scene.set(n, Prop::RimAngle, Value::Number(-15.0), None).unwrap();
-        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 2.0 + 4.0 * 346.0, "turned into 0…359");
+        assert_eq!(scene.draw_list(1.0).rects[0].wave[3], 1.0 + 4.0 * 346.0, "turned into 0…359");
     }
 
     /// Far from the origin an f32 step is coarse: a slow spring's last

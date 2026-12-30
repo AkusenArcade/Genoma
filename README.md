@@ -427,9 +427,8 @@ instead of handing it to the compositor, and `GENOMA_NO_RELOAD=1` turns hot relo
 
 ## Versioning
 
-Genoma follows semantic versioning. Before 1.0, a **minor** version
-(0.1 → 0.2) may break interfaces, and a **patch** version (0.1.1 → 0.1.2)
-does not. Every change an interface could notice is in
+Genoma follows semantic versioning: an interface written for 1.x runs on
+every later 1.x ([what 1.0 promises](docs/compatibility.md)). Every change an interface could notice is in
 [`CHANGELOG.md`](CHANGELOG.md). A breaking change is marked **Breaking** and
 says what to change.
 

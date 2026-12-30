@@ -490,23 +490,6 @@ export type Output = {
     height: number?,
 }
 
-export type DesktopEntry = {
-    id: string,
-    name: string,
-    generic_name: string?,
-    comment: string?,
-    icon: string?,
-    exec: string?,
-    startup_class: string?,
-    path: string?,
-    terminal: boolean,
-    keywords: { string },
-    categories: { string },
-    -- What it offers beside starting (`Actions=`), each with its command.
-    actions: { { id: string, name: string, icon: string, exec: string } },
-    file: string,
-}
-
 -- ---- Sessions: PAM and greetd ------------------------------------------------
 
 export type Auth = {
@@ -986,12 +969,6 @@ export type G = {
         -- only from the user's configuration directory.
         read: (path: string) -> any,
     },
-    -- Old name of g.json.decode, until 1.0.
-    parse_json: (text: string) -> any,
-    -- Old name of g.json.encode, until 1.0.
-    to_json: (value: any, pretty: boolean?) -> string,
-    -- Old name of g.json.set, until 1.0.
-    json_set: (text: string?, path: string | { { any } }, value: any?) -> string,
     -- g.array(t): t marked as a list, so empty it is written as [].
     array: <T>(t: { T }) -> { T },
     -- g.env("NAME") → its value or nil.
@@ -1002,8 +979,6 @@ export type G = {
     dir: string,
     -- g.outputs() → the outputs the compositor has.
     outputs: () -> { Output },
-    -- Old name of apps.list (@genoma/apps), until 1.0: read at each call.
-    desktop_entries: () -> { DesktopEntry },
     -- g.icon_dir(dir, …): where icon names are looked up, first match wins.
     icon_dir: (...string) -> (),
     -- g.icon_path("firefox", size) → the file the icon theme gives, or nil;
@@ -1032,10 +1007,6 @@ export type G = {
     -- units (0: the compositor's own); saturation, contrast and brightness
     -- 1 change nothing; `noise` is grain against banding (0 none).
     glass: (glass: { blur: number?, saturation: number?, contrast: number?, brightness: number?, noise: number? }) -> (),
-    -- Old name of compositor:windows_look (@genoma/compositor), until 1.0.
-    windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string?, tissue_opacity: number?, tissue_padding: number? }) -> (),
-    -- Old name of compositor:windows_soften (@genoma/compositor), until 1.0.
-    windows_soften: (output: string, blur: number) -> (),
 
     -- Where on its surface the last press was, the pointer's or a finger's:
     -- where a menu opens.
@@ -1051,11 +1022,6 @@ export type G = {
         -- g.focus.held(): whether one has it.
         held: () -> boolean,
     },
-    -- Old names of g.focus.move, press, clear and held, until 1.0.
-    focus_move: (by: number) -> (),
-    focus_press: () -> (),
-    focus_clear: () -> (),
-    has_focus: () -> boolean,
     -- A token from the compositor for a program about to start, in answer
     -- to the press or key just handled: given to it (apps:launch's token, or
     -- XDG_ACTIVATION_TOKEN in g.process's env), its window takes the focus.
@@ -1232,8 +1198,6 @@ export type Cast = {
 export type Workspace = {
     id: string,
     index: number,
-    -- Old name of index, until 1.0.
-    idx: number,
     name: string?,
     output: string?,
     active: boolean,
@@ -1404,18 +1368,6 @@ export type Compositor = {
     power_monitors: (self: Compositor, on: boolean) -> (),
 }
 
--- @genoma/niri: niri's own model, with niri's numeric ids. It goes with 1.0:
--- @genoma/compositor answers the same on every compositor.
-export type Niri = {
-    read title: string?,
-    read focused_output: string?,
-    read focused: { title: string?, app_id: string? }?,
-    workspaces: (self: Niri, output: string) -> { { id: number, idx: number, name: string?, active: boolean } },
-    active: (self: Niri, output: string) -> { idx: number, name: string? }?,
-    focused_on: (self: Niri, output: string) -> { title: string?, app_id: string? }?,
-    focus_workspace: (self: Niri, id: number) -> (),
-}
-
 -- @genoma/power: UPower and power-profiles-daemon.
 export type Power = {
     -- The display device as UPower sums it.
@@ -1454,8 +1406,6 @@ export type Network = {
     read wifi_hardware: boolean,
     -- The last failed call's error, or "".
     read error: string,
-    -- Old name of error, until 1.0.
-    read failure: string,
     -- The connected ones first.
     read devices: { { interface: string, kind: string, state: string, connected: boolean, carrier: boolean, speed: number, connection: string? } },
     -- The connected one first, then by strength.
@@ -1566,8 +1516,6 @@ export type Bluetooth = {
     read devices: { BluetoothDevice },
     -- The last failed call.
     read error: { address: string, error: string }?,
-    -- Old name of error, until 1.0.
-    read failure: { address: string, error: string }?,
     -- Whether this program answers BlueZ's pairing questions (serve_agent).
     read agent: boolean,
     -- The question the pairing agent waits on. kind: "confirm" (does
@@ -1699,8 +1647,6 @@ export type DisplayChange = {
 export type Displays = {
     read available: boolean,
     read list: { Display },
-    -- Old name of list, until 1.0.
-    read heads: { Display },
     -- The compositor's answer to the latest configuration: status
     -- "applied", "works" (a test), "failed", or "cancelled" (the displays
     -- changed meanwhile).

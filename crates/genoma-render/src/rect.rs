@@ -34,8 +34,7 @@ pub struct Rect {
     pub rim_bottom: [f32; 4],
     /// The fill's surface as a wave: amplitude and wavelength in pixels, and
     /// the phase (0…1) it has travelled. Zero amplitude is a flat level. The
-    /// last is flags: 1 for a level that fills from the left, 2 for a fill
-    /// gradient that runs from the left edge to the right one; above them,
+    /// last is flags: 1 for a level that fills from the left; above it,
     /// four times the rim's angle in whole degrees plus one, for a rim lit
     /// along that angle over the whole shape (0: from the top to mid-height).
     pub wave: [f32; 4],
@@ -524,7 +523,7 @@ fn body(in: Varyings) -> vec4<f32> {
     let inner = clamp(0.5 - (d + rim) / aa, 0.0, 1.0);
 
     // The light reaches the bottom colour at mid-height and stays there;
-    // turned (`rim_angle`, above the fill's two flags), it runs over the
+    // turned (`rim_angle`, above the level's flag), it runs over the
     // whole shape along its angle, mixed in sRGB as niri mixes a border.
     let height = in.local.y + in.half.y;
     let t = clamp(height / max(in.half.y, 1.0), 0.0, 1.0);
@@ -569,9 +568,6 @@ fn body(in: Varyings) -> vec4<f32> {
 
     var fill = in.fill;
     var along_fill = height / max(in.half.y * 2.0, 1.0);
-    if ((flags & 2u) != 0u) {
-        along_fill = (in.local.x + in.half.x) / max(in.half.x * 2.0, 1.0);
-    }
     if (in.fade.w > 0.5) {
         along_fill = along_shape(in.local, in.half, in.fade.w);
     }

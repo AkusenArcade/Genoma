@@ -287,7 +287,7 @@ pub fn gradient(paint: &[f32], stops: &[(f32, [f32; 4])], scale: f32) -> Option<
 }
 
 /// A capsule's fill gradient (`fill` to `fill_bottom`, or `fill_stops`; at
-/// `fill_angle`, as `fill_shape`, or `fill_across`) over a box of `size`
+/// `fill_angle`, as `fill_shape`) over a box of `size`
 /// physical pixels, as the capsule draws it.
 pub fn box_gradient(
     fill: [f32; 4],
@@ -295,7 +295,6 @@ pub fn box_gradient(
     stops: &[(f32, [f32; 4])],
     angle: Option<f32>,
     shape: u8,
-    across: bool,
     size: [f32; 2],
 ) -> Option<genoma_render::Gradient> {
     use genoma_render::{GradientKind, Spread};
@@ -309,7 +308,7 @@ pub fn box_gradient(
         1 => (GradientKind::Radial, [1.0 / half[0], 0.0, 0.0, 1.0 / half[1], -c[0] / half[0], -c[1] / half[1]], [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
         2 => (GradientKind::Conic, identity, [c[0], c[1], angle.unwrap_or(0.0), 0.0, 0.0, 0.0]),
         _ => {
-            let degrees = angle.unwrap_or(if across { 90.0 } else { 180.0 });
+            let degrees = angle.unwrap_or(180.0);
             let (sin, cos) = degrees.to_radians().sin_cos();
             let dir = [sin, -cos];
             let reach = (half[0] * dir[0]).abs() + (half[1] * dir[1]).abs();
@@ -664,12 +663,12 @@ mod tests {
 
     #[test]
     fn gradients_from_box_props() {
-        let g = box_gradient([1.0; 4], [0.0, 0.0, 0.0, 1.0], &[], None, 0, false, [100.0, 50.0]).unwrap();
+        let g = box_gradient([1.0; 4], [0.0, 0.0, 0.0, 1.0], &[], None, 0, [100.0, 50.0]).unwrap();
         let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
         assert!(near(&g.params[..4], &[50.0, 0.0, 50.0, 50.0]), "top to bottom by default: {:?}", g.params);
-        let across = box_gradient([1.0; 4], [0.0, 0.0, 0.0, 1.0], &[], None, 0, true, [100.0, 50.0]).unwrap();
+        let across = box_gradient([1.0; 4], [0.0, 0.0, 0.0, 1.0], &[], Some(90.0), 0, [100.0, 50.0]).unwrap();
         assert!((across.params[0] - 0.0).abs() < 1e-4 && (across.params[2] - 100.0).abs() < 1e-4);
-        assert!(box_gradient([1.0; 4], [0.0; 4], &[], Some(45.0), 0, false, [10.0, 10.0]).is_none(), "no bottom, no stops: plain");
+        assert!(box_gradient([1.0; 4], [0.0; 4], &[], Some(45.0), 0, [10.0, 10.0]).is_none(), "no bottom, no stops: plain");
         let exact = gradient(&[2.0, 2.0, 1.0, 0.0, 0.0, 1.0, 5.0, 6.0, 10.0, 10.0, 8.0, 10.0, 10.0, 0.0], &[(0.0, [1.0; 4])], 2.0).unwrap();
         assert_eq!(exact.matrix, [0.5, 0.0, 0.0, 0.5, 5.0, 6.0], "logical units in, physical pixels at scale 2");
         assert_eq!(exact.spread, genoma_render::Spread::Reflect);

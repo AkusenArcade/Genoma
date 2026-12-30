@@ -39,7 +39,7 @@ use std::{
 use genoma_core::reactive::Effect;
 use genoma_render::{Renderer, cosmic_text::FontSystem};
 use genoma_script::{Script, Services};
-use genoma_services::{bus::Bus, clock::Clock, compositor::Compositor, niri::Niri, vitals::{self, Vitals}};
+use genoma_services::{bus::Bus, clock::Clock, compositor::Compositor, vitals::{self, Vitals}};
 use notify::Watcher;
 use smithay_client_toolkit::reexports::{
     calloop::{
@@ -176,15 +176,6 @@ fn fail(message: &str) -> ! {
 
 /// The services, before anything depends on them.
 pub(crate) fn services() -> (Services, Streams) {
-    // niri's own service only under niri; the compositor's under any.
-    let (niri, stream) = match std::env::var_os("NIRI_SOCKET").map(|_| Niri::connect()) {
-        Some(Ok((niri, stream))) => (Some(Rc::new(niri)), Some(stream)),
-        Some(Err(e)) => {
-            log::warn!("niri: {e}");
-            (None, None)
-        }
-        None => (None, None),
-    };
     // The standard protocols where no IPC is known, or when asked for.
     let wanted = std::env::var("GENOMA_COMPOSITOR").ok();
     let (compositor, compositor_stream) = match wanted.as_deref().map_or_else(Compositor::connect, |w| match w {
@@ -200,13 +191,12 @@ pub(crate) fn services() -> (Services, Streams) {
             (Some(Rc::new(Compositor::wayland())), None)
         }
     };
-    let streams = Streams { niri: stream, compositor: compositor_stream };
-    (Services { clock: Rc::new(Clock::new()), niri, compositor, vitals: Rc::new(Vitals::new()), power: Rc::default(), network: Rc::default(), media: Rc::default(), audio: Rc::default(), bluetooth: Rc::default(), toplevels: Rc::default(), displays: Rc::default(), gamma: Rc::default(), capture: Rc::default(), idle: Rc::default(), lock: Rc::default(), tray: Rc::default(), polkit: Rc::default(), notifications: Rc::default(), clipboard: Rc::default(), apps: Rc::default(), session: Rc::default(), spectrum: Rc::default(), brightness: Rc::default(), drives: Rc::default(), processes: Rc::default(), shares: Rc::default(), accounts: Rc::default(), portal: Rc::default(), localsend: Rc::default(), gamepad: Rc::default(), typing: Rc::default() }, streams)
+    let streams = Streams { compositor: compositor_stream };
+    (Services { clock: Rc::new(Clock::new()), compositor, vitals: Rc::new(Vitals::new()), power: Rc::default(), network: Rc::default(), media: Rc::default(), audio: Rc::default(), bluetooth: Rc::default(), toplevels: Rc::default(), displays: Rc::default(), gamma: Rc::default(), capture: Rc::default(), idle: Rc::default(), lock: Rc::default(), tray: Rc::default(), polkit: Rc::default(), notifications: Rc::default(), clipboard: Rc::default(), apps: Rc::default(), session: Rc::default(), spectrum: Rc::default(), brightness: Rc::default(), drives: Rc::default(), processes: Rc::default(), shares: Rc::default(), accounts: Rc::default(), portal: Rc::default(), localsend: Rc::default(), gamepad: Rc::default(), typing: Rc::default() }, streams)
 }
 
 /// The event streams opened with the services, read once required.
 struct Streams {
-    niri: Option<UnixStream>,
     compositor: Option<UnixStream>,
 }
 
@@ -322,7 +312,7 @@ pub(crate) struct Sources {
 impl Sources {
     pub(crate) fn start<D: 'static>(&mut self, wants: impl Fn(&str) -> bool, handle: &LoopHandle<'static, D>) {
         for service in
-            ["clock", "vitals", "processes", "niri", "compositor", "power", "network", "media", "audio", "bluetooth", "tray", "polkit", "notifications", "session", "spectrum", "brightness", "drives", "shares", "accounts", "portal", "localsend"]
+            ["clock", "vitals", "processes", "compositor", "power", "network", "media", "audio", "bluetooth", "tray", "polkit", "notifications", "session", "spectrum", "brightness", "drives", "shares", "accounts", "portal", "localsend"]
         {
             if !wants(service) || self.started.contains(&service) {
                 continue;
@@ -614,12 +604,7 @@ impl Sources {
                         .expect("session channel");
                     self.services.session.start(&bus, post);
                 }
-                _ => {
-                    let (Some(niri), Some(stream)) = (self.services.niri.clone(), self.streams.niri.take()) else {
-                        continue;
-                    };
-                    read_lines(handle, "niri", stream, move |line| niri.line(line));
-                }
+                _ => unreachable!("every service named above has its arm"),
             }
         }
     }
@@ -876,15 +861,6 @@ fn probe() {
         Effect::new(move || {
             for w in c.workspaces.get().iter().filter(|w| w.active) {
                 println!("{:<8}{:?} shows workspace {} {:?}{}", c.name(), w.output, w.idx, w.name, if w.focused { " (focused)" } else { "" });
-            }
-        });
-    }
-    if let Some(niri) = services.niri.clone() {
-        let n = niri.clone();
-        Effect::new(move || println!("niri    title {:?}", n.title.get()));
-        Effect::new(move || {
-            for w in niri.workspaces.get().iter().filter(|w| w.is_active) {
-                println!("niri    {:?} shows workspace {} {:?}", w.output, w.idx, w.name);
             }
         });
     }

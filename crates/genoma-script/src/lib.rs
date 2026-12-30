@@ -70,7 +70,6 @@ use genoma_services::{
     lock::Lock,
     media::{Action, Media},
     network::Network,
-    niri::Niri,
     notifications::Notifications,
     polkit::Polkit,
     power::Power,
@@ -485,7 +484,6 @@ impl UserData for State {
 #[derive(Clone)]
 pub struct Services {
     pub clock: Rc<Clock>,
-    pub niri: Option<Rc<Niri>>,
     /// Whichever compositor runs (niri, Hyprland, Umbriel), as one model.
     pub compositor: Option<Rc<Compositor>>,
     pub vitals: Rc<Vitals>,
@@ -531,110 +529,6 @@ pub struct Services {
     pub gamepad: Rc<Gamepad>,
     /// Typing into other programs.
     pub typing: Rc<Typing>,
-}
-
-/// An old name still answered, said once with the place that used it: every
-/// one of them goes with 1.0 (docs/1.0-plan.md, step 8).
-fn renamed(lua: &Lua, old: &'static str, new: &str) {
-    thread_local!(static SAID: RefCell<std::collections::HashSet<&'static str>> = RefCell::default());
-    if !SAID.with_borrow_mut(|s| s.insert(old)) {
-        return;
-    }
-    // The nearest Luau line on the stack: level 0 is the function itself.
-    let at = (0..8).find_map(|level| {
-        lua.inspect_stack(level, |d| {
-            let (line, source) = (d.current_line()?, d.source().short_src?);
-            // A field's getter is reached through mlua's own Luau.
-            (!source.starts_with("__mlua")).then(|| format!("{source}:{line}: "))
-        })
-        .flatten()
-    });
-    log::warn!("{}{old} is now {new}; the old name goes with Genoma 1.0", at.unwrap_or_default());
-}
-
-/// `g.<old>`, answered by the function that has the new name.
-fn old_name(lua: &Lua, g: &Table, old: &'static str, full: &'static str, new: &'static str, f: &Function) -> mlua::Result<()> {
-    let f = f.clone();
-    g.set(old, lua.create_function(move |lua, args: mlua::MultiValue| {
-        renamed(lua, full, new);
-        f.call::<mlua::MultiValue>(args)
-    })?)
-}
-
-/// A workspace's table also answers `idx`, its `index` before 0.1.65.
-fn old_idx(lua: &Lua, t: &Table) -> mlua::Result<()> {
-    const KEY: &str = "genoma old idx";
-    let meta = match lua.named_registry_value::<Option<Table>>(KEY)? {
-        Some(meta) => meta,
-        None => {
-            let meta = lua.create_table()?;
-            meta.set("__index", lua.create_function(|lua, (t, key): (Table, LuaValue)| {
-                if key.as_string().is_some_and(|k| k == "idx") {
-                    renamed(lua, "a workspace's idx", "index");
-                    return t.raw_get::<LuaValue>("index");
-                }
-                Ok(LuaValue::Nil)
-            })?)?;
-            lua.set_named_registry_value(KEY, meta.clone())?;
-            meta
-        }
-    };
-    t.set_metatable(Some(meta))
-}
-
-struct NiriRef(Rc<Niri>);
-
-impl UserData for NiriRef {
-    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        fields.add_field_method_get("title", |_, this| Ok(this.0.title.get()));
-        // niri.focused_output → "DP-1": where a shortcut means.
-        fields.add_field_method_get("focused_output", |_, this| Ok(this.0.focused_output()));
-        // niri.focused → { title = …, app_id = … } or nil, on any output.
-        fields.add_field_method_get("focused", |lua, this| {
-            let Some(w) = this.0.focused_window() else { return Ok(LuaValue::Nil) };
-            let t = lua.create_table()?;
-            t.set("title", w.title)?;
-            t.set("app_id", w.app_id)?;
-            Ok(LuaValue::Table(t))
-        });
-    }
-
-    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        // niri:active("DP-1") → { idx = 2, name = "web" } or nil
-        methods.add_method("active", |lua, this, output: String| {
-            let Some(w) = this.0.active(&output) else { return Ok(LuaValue::Nil) };
-            let t = lua.create_table()?;
-            t.set("idx", w.idx)?;
-            t.set("name", w.name)?;
-            Ok(LuaValue::Table(t))
-        });
-        // niri:workspaces("DP-1") → { { id, idx, name, active }, … } in order
-        methods.add_method("workspaces", |lua, this, output: String| {
-            let list = lua.create_table()?;
-            for (i, w) in this.0.on_output(&output).into_iter().enumerate() {
-                let t = lua.create_table()?;
-                t.set("id", w.id)?;
-                t.set("idx", w.idx)?;
-                t.set("name", w.name)?;
-                t.set("active", w.is_active)?;
-                t.set("vacant", w.vacant)?;
-                list.set(i + 1, t)?;
-            }
-            Ok(list)
-        });
-        // niri:focus_workspace(id): the action, on its own connection.
-        methods.add_method("focus_workspace", |_, this, id: u64| {
-            this.0.focus_workspace(id).map_err(err)
-        });
-        // niri:focused_on("DP-1") → { title = …, app_id = … } or nil
-        methods.add_method("focused_on", |lua, this, output: String| {
-            let Some(w) = this.0.focused_on(&output) else { return Ok(LuaValue::Nil) };
-            let t = lua.create_table()?;
-            t.set("title", w.title)?;
-            t.set("app_id", w.app_id)?;
-            Ok(LuaValue::Table(t))
-        });
-    }
 }
 
 struct CompositorRef(Rc<Compositor>);
@@ -706,7 +600,6 @@ fn workspace_table(lua: &Lua, w: genoma_services::compositor::Workspace) -> mlua
     t.set("active_window", w.active_window)?;
     t.set("preset", w.preset)?;
     t.set("layout", w.layout)?;
-    old_idx(lua, &t)?;
     Ok(t)
 }
 
@@ -880,7 +773,7 @@ impl UserData for CompositorRef {
     }
 
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        // compositor:workspaces("DP-1") → { { id, idx, name, output, active,
+        // compositor:workspaces("DP-1") → { { id, index, name, output, active,
         // focused, vacant, urgent }, … } in order; every output's without one.
         // compositor:windows_look { ring_from = "#88a772", ring_to = "#4f643f",
         // ring = "#12160f", ring_width = 2, ring_angle = 165, radius = 20,
@@ -1077,10 +970,6 @@ impl UserData for NetworkRef {
         fields.add_field_method_get("wifi_hardware", |_, this| Ok(this.0.wifi_hardware.get()));
         // Why the last join failed, or "".
         fields.add_field_method_get("error", |_, this| Ok(this.0.failure.get()));
-        fields.add_field_method_get("failure", |lua, this| {
-            renamed(lua, "network.failure", "network.error");
-            Ok(this.0.failure.get())
-        });
         // network.devices → { { interface, kind, state, connected, carrier,
         // speed, connection }, … }, the connected ones first.
         fields.add_field_method_get("devices", |lua, this| {
@@ -1341,10 +1230,6 @@ impl UserData for BluetoothRef {
         });
         // bluetooth.error → { address, error } for the last failed call.
         fields.add_field_method_get("error", |lua, this| bluetooth_error(lua, &this.0));
-        fields.add_field_method_get("failure", |lua, this| {
-            renamed(lua, "bluetooth.failure", "bluetooth.error");
-            bluetooth_error(lua, &this.0)
-        });
         // bluetooth.agent: whether this program answers BlueZ's pairing
         // questions (bluetooth:serve_agent()).
         fields.add_field_method_get("agent", |_, this| Ok(this.0.agent.get()));
@@ -2589,10 +2474,6 @@ impl UserData for DisplaysRef {
         // width_mm, height_mm, enabled, modes, mode, x, y, scale, transform,
         // adaptive_sync }, … }
         fields.add_field_method_get("list", |lua, this| display_list(lua, &this.0));
-        fields.add_field_method_get("heads", |lua, this| {
-            renamed(lua, "displays.heads", "displays.list");
-            display_list(lua, &this.0)
-        });
         // displays.result → { id, test, status } for the latest
         // configuration, or nil.
         fields.add_field_method_get("result", |lua, this| match this.0.result.get() {
@@ -3442,7 +3323,7 @@ impl Script {
         }
     }
 
-    /// Whether an interface has required the service (`"clock"`, `"niri"`,
+    /// Whether an interface has required the service (`"clock"`, `"vitals"`,
     /// `"vitals"`): a service nobody required has no source running.
     pub fn wants(&self, service: &str) -> bool {
         self.wanted.borrow().contains(&service)
@@ -3774,10 +3655,6 @@ impl Script {
         })?)?;
         let held = self.focus.1.clone();
         focus.set("held", lua.create_function(move |_, ()| Ok(held.get()))?)?;
-        old_name(lua, &g, "focus_move", "g.focus_move", "g.focus.move", &focus.get("move")?)?;
-        old_name(lua, &g, "focus_press", "g.focus_press", "g.focus.press", &focus.get("press")?)?;
-        old_name(lua, &g, "focus_clear", "g.focus_clear", "g.focus.clear", &focus.get("clear")?)?;
-        old_name(lua, &g, "has_focus", "g.has_focus", "g.focus.held", &focus.get("held")?)?;
         g.set("focus", focus)?;
         // g.modifiers() → { ctrl, shift, alt, logo }: held now, for a press or
         // a wheel step to be read with; reactive, so a release is seen too.
@@ -3807,14 +3684,6 @@ impl Script {
                 Ok(())
             })?,
         )?;
-        // Now compositor:windows_look and compositor:windows_soften.
-        let look = lua.create_function(|_, t: Table| windows_look(&t))?;
-        old_name(lua, &g, "windows_look", "g.windows_look", "compositor:windows_look (@genoma/compositor)", &look)?;
-        let soften = lua.create_function(|_, (output, blur): (String, f64)| {
-            genoma_core::soften::set(&output, blur);
-            Ok(())
-        })?;
-        old_name(lua, &g, "windows_soften", "g.windows_soften", "compositor:windows_soften (@genoma/compositor)", &soften)?;
         // g.pressed_at() → x, y: where on its surface the last press was, of
         // the pointer or a finger: where a menu opens.
         let pressed_at = self.pressed_at.clone();
@@ -3997,44 +3866,6 @@ impl Script {
                     });
                 });
                 Ok(())
-            })?,
-        )?;
-        // g.desktop_entries() → { { id, name, generic_name, comment, icon,
-        // exec, startup_class, path, terminal, keywords, categories,
-        // actions = { { id, name, icon, exec } }, file } }: the applications
-        // the menu offers, read now.
-        g.set(
-            "desktop_entries",
-            lua.create_function(|lua, ()| {
-                renamed(lua, "g.desktop_entries", "apps.list (@genoma/apps)");
-                let list = lua.create_table()?;
-                for (i, e) in genoma_services::icons::desktop_entries().into_iter().enumerate() {
-                    let t = lua.create_table()?;
-                    t.set("id", e.id)?;
-                    t.set("name", e.name)?;
-                    t.set("generic_name", e.generic_name)?;
-                    t.set("comment", e.comment)?;
-                    t.set("icon", e.icon)?;
-                    t.set("exec", e.exec)?;
-                    t.set("startup_class", e.startup_class)?;
-                    t.set("path", e.path)?;
-                    t.set("terminal", e.terminal)?;
-                    t.set("keywords", e.keywords)?;
-                    t.set("categories", e.categories)?;
-                    let actions = lua.create_table()?;
-                    for (k, a) in e.actions.into_iter().enumerate() {
-                        let at = lua.create_table()?;
-                        at.set("id", a.id)?;
-                        at.set("name", a.name)?;
-                        at.set("icon", a.icon)?;
-                        at.set("exec", a.exec)?;
-                        actions.set(k + 1, at)?;
-                    }
-                    t.set("actions", actions)?;
-                    t.set("file", e.file.display().to_string())?;
-                    list.set(i + 1, t)?;
-                }
-                Ok(list)
             })?,
         )?;
         // g.icon_path("firefox", size?) → the file the icon theme gives for
@@ -4383,17 +4214,6 @@ impl Script {
                 lua.to_value(&value)
             })?,
         )?;
-        // The names before 0.1.65; g.json(path) too.
-        old_name(lua, &g, "parse_json", "g.parse_json", "g.json.decode", &json.get("decode")?)?;
-        old_name(lua, &g, "to_json", "g.to_json", "g.json.encode", &json.get("encode")?)?;
-        old_name(lua, &g, "json_set", "g.json_set", "g.json.set", &json.get("set")?)?;
-        let meta = lua.create_table()?;
-        let read: Function = json.get("read")?;
-        meta.set("__call", lua.create_function(move |lua, (_, path): (LuaValue, String)| {
-            renamed(lua, "g.json(path)", "g.json.read(path)");
-            read.call::<LuaValue>(path)
-        })?)?;
-        json.set_metatable(Some(meta))?;
         g.set("json", json)?;
         // g.state("key", initial): a signal kept across reloads by its key.
         let states = self.states.clone();
@@ -4428,11 +4248,10 @@ impl Script {
                     owned_by(module_owner.get(), || lua.load(&source).set_name(format!("@{}", path.display())).eval())?
                 }
                 "@genoma" => LuaValue::Table(g.clone()),
-                "@genoma/clock" | "@genoma/processes" | "@genoma/niri" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/localsend" | "@genoma/gamepad" | "@genoma/typing" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
+                "@genoma/clock" | "@genoma/processes" | "@genoma/compositor" | "@genoma/vitals" | "@genoma/power" | "@genoma/network" | "@genoma/media" | "@genoma/audio" | "@genoma/bluetooth" | "@genoma/toplevels" | "@genoma/displays" | "@genoma/gamma" | "@genoma/capture" | "@genoma/idle" | "@genoma/lock" | "@genoma/tray" | "@genoma/polkit" | "@genoma/notifications" | "@genoma/clipboard" | "@genoma/apps" | "@genoma/session" | "@genoma/spectrum" | "@genoma/brightness" | "@genoma/drives" | "@genoma/shares" | "@genoma/accounts" | "@genoma/portal" | "@genoma/localsend" | "@genoma/gamepad" | "@genoma/typing" | "@genoma/mime" | "@genoma/thumbnails" | "@genoma/files" | "@genoma/trash" => {
                     let service = &name["@genoma/".len()..];
                     let key: &'static str = match service {
                         "clock" => "clock",
-                        "niri" => "niri",
                         "compositor" => "compositor",
                         "power" => "power",
                         "network" => "network",
@@ -4472,10 +4291,6 @@ impl Script {
                     }
                     let data = match key {
                         "clock" => lua.create_userdata(ClockRef(services.clock.clone()))?,
-                        "niri" => match (renamed(lua, "@genoma/niri", "@genoma/compositor"), &services.niri).1 {
-                            Some(niri) => lua.create_userdata(NiriRef(niri.clone()))?,
-                            None => return Err(err("niri's socket is not available")),
-                        },
                         "compositor" => match &services.compositor {
                             Some(c) => lua.create_userdata(CompositorRef(c.clone()))?,
                             None => return Err(err("no compositor service")),
@@ -4625,7 +4440,6 @@ pub const API: &str = include_str!("../api.luau");
 /// Each `require("@genoma/<name>")` service and the type it has in [`API`].
 pub const SERVICES: &[(&str, &str)] = &[
     ("clock", "Clock"),
-    ("niri", "Niri"),
     ("compositor", "Compositor"),
     ("vitals", "Vitals"),
     ("power", "Power"),
@@ -5408,22 +5222,6 @@ mod tests {
         let root = scene.borrow().root();
         let (scope, node) = Scope::new(|| mount(&scene, &handlers, 0, &t, root));
         Ok((scene, handlers, node?, scope))
-    }
-
-    #[test]
-    fn an_old_name_answers_as_the_new_one() {
-        let lua = Lua::new();
-        let g = lua.create_table().unwrap();
-        let f = lua.create_function(|_, (a, b): (i64, i64)| Ok((a + b, a * b))).unwrap();
-        old_name(&lua, &g, "sum_and_product", "g.sum_and_product", "g.both", &f).unwrap();
-        lua.globals().set("g", g).unwrap();
-        assert_eq!(lua.load("return g.sum_and_product(3, 4)").eval::<(i64, i64)>().unwrap(), (7, 12));
-        let ws = lua.create_table().unwrap();
-        ws.set("index", 3).unwrap();
-        old_idx(&lua, &ws).unwrap();
-        lua.globals().set("ws", ws).unwrap();
-        // A copy too, and nothing else is made up.
-        assert_eq!(lua.load("local c = table.clone(ws) return ws.idx, c.idx, ws.other == nil").eval::<(i64, i64, bool)>().unwrap(), (3, 3, true));
     }
 
     #[test]
