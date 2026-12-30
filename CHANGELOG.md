@@ -6,7 +6,7 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
-## Unreleased
+## 0.1.65 — 2026-12-30
 
 Names that change before the 1.0 freezes them. The old ones still answer,
 and the log says once where one was used; they go with 1.0.
