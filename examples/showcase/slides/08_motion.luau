@@ -146,7 +146,7 @@ g.capsule {
                 cap {
                     overlay = false, w = 50, h = 14,
                     fill_stops = function() return { { 0, t.colour("accent2") }, { 1, t.colour("glow") } } end,
-                    fill_across = true,
+                    fill_angle = 90,
                     shadow = function() return g.colour.alpha(t.colour("accent2"), 0.6) end,
                     shadow_blur = function() return u(18) end,
                     sway = 2.4,

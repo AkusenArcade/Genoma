@@ -533,6 +533,55 @@ pub struct Services {
     pub typing: Rc<Typing>,
 }
 
+/// An old name still answered, said once with the place that used it: every
+/// one of them goes with 1.0 (docs/1.0-plan.md, step 8).
+fn renamed(lua: &Lua, old: &'static str, new: &str) {
+    thread_local!(static SAID: RefCell<std::collections::HashSet<&'static str>> = RefCell::default());
+    if !SAID.with_borrow_mut(|s| s.insert(old)) {
+        return;
+    }
+    // The nearest Luau line on the stack: level 0 is the function itself.
+    let at = (0..8).find_map(|level| {
+        lua.inspect_stack(level, |d| {
+            let (line, source) = (d.current_line()?, d.source().short_src?);
+            // A field's getter is reached through mlua's own Luau.
+            (!source.starts_with("__mlua")).then(|| format!("{source}:{line}: "))
+        })
+        .flatten()
+    });
+    log::warn!("{}{old} is now {new}; the old name goes with Genoma 1.0", at.unwrap_or_default());
+}
+
+/// `g.<old>`, answered by the function that has the new name.
+fn old_name(lua: &Lua, g: &Table, old: &'static str, full: &'static str, new: &'static str, f: &Function) -> mlua::Result<()> {
+    let f = f.clone();
+    g.set(old, lua.create_function(move |lua, args: mlua::MultiValue| {
+        renamed(lua, full, new);
+        f.call::<mlua::MultiValue>(args)
+    })?)
+}
+
+/// A workspace's table also answers `idx`, its `index` before 0.1.65.
+fn old_idx(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    const KEY: &str = "genoma old idx";
+    let meta = match lua.named_registry_value::<Option<Table>>(KEY)? {
+        Some(meta) => meta,
+        None => {
+            let meta = lua.create_table()?;
+            meta.set("__index", lua.create_function(|lua, (t, key): (Table, LuaValue)| {
+                if key.as_string().is_some_and(|k| k == "idx") {
+                    renamed(lua, "a workspace's idx", "index");
+                    return t.raw_get::<LuaValue>("index");
+                }
+                Ok(LuaValue::Nil)
+            })?)?;
+            lua.set_named_registry_value(KEY, meta.clone())?;
+            meta
+        }
+    };
+    t.set_metatable(Some(meta))
+}
+
 struct NiriRef(Rc<Niri>);
 
 impl UserData for NiriRef {
@@ -600,6 +649,36 @@ fn id_arg(v: LuaValue) -> mlua::Result<String> {
     }
 }
 
+/// How a compositor that draws the windows itself (Stroma) is to draw them,
+/// told with the next list; elsewhere nothing.
+fn windows_look(t: &Table) -> mlua::Result<()> {
+    let colour = |k: &str| -> mlua::Result<u32> {
+        let text: String = t.get(k)?;
+        let hex = text.strip_prefix('#').unwrap_or(&text);
+        let full = match hex.len() {
+            6 => format!("{hex}ff"),
+            8 => hex.to_owned(),
+            _ => String::new(),
+        };
+        u32::from_str_radix(&full, 16).map_err(|_| mlua::Error::runtime(format!("windows_look: {k} is not #rrggbb[aa]: {text}")))
+    };
+    let n = |k: &str, d: f64| t.get::<Option<f64>>(k).map(|v| v.unwrap_or(d));
+    genoma_core::window_look::set(genoma_core::window_look::WindowLook {
+        ring_from: colour("ring_from")?,
+        ring_to: colour("ring_to")?,
+        ring: colour("ring")?,
+        ring_width: n("ring_width", 2.0)?.max(0.0),
+        ring_angle: n("ring_angle", 165.0)?,
+        radius: n("radius", 20.0)?.max(0.0),
+        tint: if t.contains_key("tint")? { Some(colour("tint")?) } else { None },
+        tissue: match (t.get::<Option<f64>>("tissue_opacity")?, t.get::<Option<f64>>("tissue_padding")?) {
+            (None, None) => None,
+            (o, p) => Some((o.unwrap_or(0.5).clamp(0.0, 1.0), p.unwrap_or(2.0).max(0.0))),
+        },
+    });
+    Ok(())
+}
+
 fn window_table(lua: &Lua, c: &Compositor, w: genoma_services::compositor::Window) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("output", c.output_of(&w))?;
@@ -617,7 +696,7 @@ fn window_table(lua: &Lua, c: &Compositor, w: genoma_services::compositor::Windo
 fn workspace_table(lua: &Lua, w: genoma_services::compositor::Workspace) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("id", w.id)?;
-    t.set("idx", w.idx)?;
+    t.set("index", w.idx)?;
     t.set("name", w.name)?;
     t.set("output", w.output)?;
     t.set("active", w.active)?;
@@ -627,6 +706,7 @@ fn workspace_table(lua: &Lua, w: genoma_services::compositor::Workspace) -> mlua
     t.set("active_window", w.active_window)?;
     t.set("preset", w.preset)?;
     t.set("layout", w.layout)?;
+    old_idx(lua, &t)?;
     Ok(t)
 }
 
@@ -802,6 +882,23 @@ impl UserData for CompositorRef {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         // compositor:workspaces("DP-1") → { { id, idx, name, output, active,
         // focused, vacant, urgent }, … } in order; every output's without one.
+        // compositor:windows_look { ring_from = "#88a772", ring_to = "#4f643f",
+        // ring = "#12160f", ring_width = 2, ring_angle = 165, radius = 20,
+        // tint = "#3fbfa0" }: how a compositor that draws the windows itself
+        // (Stroma) is to draw them: a ring inside each window's edge, the
+        // focused one's lit from `ring_from` to `ring_to` along the angle,
+        // the others' in `ring`; their corners; the colour its own glass
+        // takes a hint of; how its tissues of windows are held
+        // (`tissue_opacity`, `tissue_padding`).
+        methods.add_method("windows_look", |_, _, t: Table| windows_look(&t));
+        // compositor:windows_soften("DP-1", 3): how far out of focus it takes
+        // the windows on a monitor, logical units, while something of the
+        // interface stands open in front of them; 0 brings them back. It
+        // moves there on the interface's `soften` timing.
+        methods.add_method("windows_soften", |_, _, (output, blur): (String, f64)| {
+            genoma_core::soften::set(&output, blur);
+            Ok(())
+        });
         methods.add_method("workspaces", |lua, this, output: Option<String>| {
             let list = lua.create_table()?;
             for (i, w) in this.0.on_output(output.as_deref()).into_iter().enumerate() {
@@ -978,7 +1075,12 @@ impl UserData for NetworkRef {
         fields.add_field_method_get("can_check", |_, this| Ok(this.0.can_check.get()));
         fields.add_field_method_get("wifi_enabled", |_, this| Ok(this.0.wifi_enabled.get()));
         fields.add_field_method_get("wifi_hardware", |_, this| Ok(this.0.wifi_hardware.get()));
-        fields.add_field_method_get("failure", |_, this| Ok(this.0.failure.get()));
+        // Why the last join failed, or "".
+        fields.add_field_method_get("error", |_, this| Ok(this.0.failure.get()));
+        fields.add_field_method_get("failure", |lua, this| {
+            renamed(lua, "network.failure", "network.error");
+            Ok(this.0.failure.get())
+        });
         // network.devices → { { interface, kind, state, connected, carrier,
         // speed, connection }, … }, the connected ones first.
         fields.add_field_method_get("devices", |lua, this| {
@@ -1194,6 +1296,14 @@ impl UserData for AudioRef {
 
 struct BluetoothRef(Rc<Bluetooth>);
 
+fn bluetooth_error(lua: &Lua, b: &Bluetooth) -> mlua::Result<Option<Table>> {
+    let Some((address, error)) = b.failure.get() else { return Ok(None) };
+    let t = lua.create_table()?;
+    t.set("address", address)?;
+    t.set("error", error)?;
+    Ok(Some(t))
+}
+
 impl UserData for BluetoothRef {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         // bluetooth.adapter → { name, address, powered, discovering,
@@ -1229,13 +1339,11 @@ impl UserData for BluetoothRef {
             }
             Ok(list)
         });
-        // bluetooth.failure → { address, error } for the last failed call.
+        // bluetooth.error → { address, error } for the last failed call.
+        fields.add_field_method_get("error", |lua, this| bluetooth_error(lua, &this.0));
         fields.add_field_method_get("failure", |lua, this| {
-            let Some((address, error)) = this.0.failure.get() else { return Ok(LuaValue::Nil) };
-            let t = lua.create_table()?;
-            t.set("address", address)?;
-            t.set("error", error)?;
-            Ok(LuaValue::Table(t))
+            renamed(lua, "bluetooth.failure", "bluetooth.error");
+            bluetooth_error(lua, &this.0)
         });
         // bluetooth.agent: whether this program answers BlueZ's pairing
         // questions (bluetooth:serve_agent()).
@@ -1482,6 +1590,7 @@ fn app_table(lua: &Lua, a: AppEntry) -> mlua::Result<Table> {
     t.set("comment", a.comment)?;
     t.set("icon", a.icon)?;
     t.set("exec", a.exec)?;
+    t.set("path", a.path)?;
     t.set("terminal", a.terminal)?;
     t.set("startup_class", a.startup_class)?;
     t.set("keywords", a.keywords)?;
@@ -2444,19 +2553,25 @@ fn changes_arg(t: Table) -> mlua::Result<Vec<Change>> {
     Ok(out)
 }
 
+fn display_list(lua: &Lua, d: &Displays) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    for (i, h) in d.heads.get().into_iter().enumerate() {
+        list.set(i + 1, head_table(lua, h)?)?;
+    }
+    Ok(list)
+}
+
 impl UserData for DisplaysRef {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         // Whether the compositor offers wlr-output-management.
         fields.add_field_method_get("available", |_, this| Ok(this.0.available.get()));
-        // displays.heads → { { name, description, make, model, serial,
+        // displays.list → { { name, description, make, model, serial,
         // width_mm, height_mm, enabled, modes, mode, x, y, scale, transform,
         // adaptive_sync }, … }
+        fields.add_field_method_get("list", |lua, this| display_list(lua, &this.0));
         fields.add_field_method_get("heads", |lua, this| {
-            let list = lua.create_table()?;
-            for (i, h) in this.0.heads.get().into_iter().enumerate() {
-                list.set(i + 1, head_table(lua, h)?)?;
-            }
-            Ok(list)
+            renamed(lua, "displays.heads", "displays.list");
+            display_list(lua, &this.0)
         });
         // displays.result → { id, test, status } for the latest
         // configuration, or nil.
@@ -3621,23 +3736,29 @@ impl Script {
     fn install(&self, lua: &Lua) -> mlua::Result<()> {
         list::set_host(self.host.clone());
         let g = lua.create_table()?;
-        // g.focus_move(1 | -1), g.focus_press(), g.focus_clear(): the
+        // g.focus.move(1 | -1), g.focus.press(), g.focus.clear(): the
         // keyboard's way through the open cell's buttons, done once the key
-        // that asked is handled. g.has_focus(): whether one has it.
-        for (name, request) in [("focus_press", FocusRequest::Press), ("focus_clear", FocusRequest::Clear)] {
+        // that asked is handled. g.focus.held(): whether one has it.
+        let focus = lua.create_table()?;
+        for (verb, request) in [("press", FocusRequest::Press), ("clear", FocusRequest::Clear)] {
             let queue = self.focus.0.clone();
-            g.set(name, lua.create_function(move |_, ()| {
+            focus.set(verb, lua.create_function(move |_, ()| {
                 queue.borrow_mut().push(request);
                 Ok(())
             })?)?;
         }
         let queue = self.focus.0.clone();
-        g.set("focus_move", lua.create_function(move |_, step: i32| {
+        focus.set("move", lua.create_function(move |_, step: i32| {
             queue.borrow_mut().push(FocusRequest::Move(if step < 0 { -1 } else { 1 }));
             Ok(())
         })?)?;
         let held = self.focus.1.clone();
-        g.set("has_focus", lua.create_function(move |_, ()| Ok(held.get()))?)?;
+        focus.set("held", lua.create_function(move |_, ()| Ok(held.get()))?)?;
+        old_name(lua, &g, "focus_move", "g.focus_move", "g.focus.move", &focus.get("move")?)?;
+        old_name(lua, &g, "focus_press", "g.focus_press", "g.focus.press", &focus.get("press")?)?;
+        old_name(lua, &g, "focus_clear", "g.focus_clear", "g.focus.clear", &focus.get("clear")?)?;
+        old_name(lua, &g, "has_focus", "g.has_focus", "g.focus.held", &focus.get("held")?)?;
+        g.set("focus", focus)?;
         // g.modifiers() → { ctrl, shift, alt, logo }: held now, for a press or
         // a wheel step to be read with; reactive, so a release is seen too.
         let modifiers = self.modifiers;
@@ -3666,58 +3787,14 @@ impl Script {
                 Ok(())
             })?,
         )?;
-        // g.windows_look { ring_from = "#88a772", ring_to = "#4f643f",
-        // ring = "#12160f", ring_width = 2, ring_angle = 165, radius = 20,
-        // tint = "#3fbfa0" }: how a compositor that draws the windows itself
-        // (Stroma) is to draw them: a ring inside each window's edge, the
-        // focused one's lit from `ring_from` to `ring_to` along the angle,
-        // the others' in `ring`; their corners; the colour its own glass
-        // takes a hint of; how its tissues of windows are held
-        // (`tissue_opacity`, `tissue_padding`). Told with the next list;
-        // elsewhere nothing.
-        g.set(
-            "windows_look",
-            lua.create_function(|_, t: mlua::Table| {
-                let colour = |k: &str| -> mlua::Result<u32> {
-                    let text: String = t.get(k)?;
-                    let hex = text.strip_prefix('#').unwrap_or(&text);
-                    let full = match hex.len() {
-                        6 => format!("{hex}ff"),
-                        8 => hex.to_owned(),
-                        _ => String::new(),
-                    };
-                    u32::from_str_radix(&full, 16).map_err(|_| mlua::Error::runtime(format!("g.windows_look: {k} is not #rrggbb[aa]: {text}")))
-                };
-                let n = |k: &str, d: f64| t.get::<Option<f64>>(k).map(|v| v.unwrap_or(d));
-                genoma_core::window_look::set(genoma_core::window_look::WindowLook {
-                    ring_from: colour("ring_from")?,
-                    ring_to: colour("ring_to")?,
-                    ring: colour("ring")?,
-                    ring_width: n("ring_width", 2.0)?.max(0.0),
-                    ring_angle: n("ring_angle", 165.0)?,
-                    radius: n("radius", 20.0)?.max(0.0),
-                    tint: if t.contains_key("tint")? { Some(colour("tint")?) } else { None },
-                    tissue: match (t.get::<Option<f64>>("tissue_opacity")?, t.get::<Option<f64>>("tissue_padding")?) {
-                        (None, None) => None,
-                        (o, p) => Some((o.unwrap_or(0.5).clamp(0.0, 1.0), p.unwrap_or(2.0).max(0.0))),
-                    },
-                });
-                Ok(())
-            })?,
-        )?;
-        // g.windows_soften("DP-1", 3): how far out of focus a compositor
-        // that draws the windows itself (Stroma) takes those on a monitor,
-        // logical units, while something of the interface stands open in
-        // front of them; 0 brings them back. It moves there on the
-        // interface's `soften` timing. Told with the next list; elsewhere
-        // nothing.
-        g.set(
-            "windows_soften",
-            lua.create_function(|_, (output, blur): (String, f64)| {
-                genoma_core::soften::set(&output, blur);
-                Ok(())
-            })?,
-        )?;
+        // Now compositor:windows_look and compositor:windows_soften.
+        let look = lua.create_function(|_, t: Table| windows_look(&t))?;
+        old_name(lua, &g, "windows_look", "g.windows_look", "compositor:windows_look (@genoma/compositor)", &look)?;
+        let soften = lua.create_function(|_, (output, blur): (String, f64)| {
+            genoma_core::soften::set(&output, blur);
+            Ok(())
+        })?;
+        old_name(lua, &g, "windows_soften", "g.windows_soften", "compositor:windows_soften (@genoma/compositor)", &soften)?;
         // g.pressed_at() → x, y: where on its surface the last press was, of
         // the pointer or a finger: where a menu opens.
         let pressed_at = self.pressed_at.clone();
@@ -3825,7 +3902,7 @@ impl Script {
         )?;
         let (host, dir) = (self.host.clone(), self.dir.clone());
         g.set("directory", lua.create_function(move |_, t: Table| directory::directory(&host, dir.clone(), t))?)?;
-        // g.computed(fn), g.animated(value), g.json_set(text, path, value):
+        // g.computed(fn), g.animated(value):
         // an interface's own modules (Bioma's core/ singletons).
         g.set("computed", lua.create_function(|_, f: Function| Ok(values::computed(f)))?)?;
         // g.map(items, key, make): a keyed list of things made once per key.
@@ -3845,7 +3922,6 @@ impl Script {
         )?;
         let host = self.host.clone();
         g.set("animated", lua.create_function(move |_, v: LuaValue| values::animated(&host, v))?)?;
-        g.set("json_set", lua.create_function(values::json_set)?)?;
         // g.array(t): t, marked as a list, so that empty it is still written
         // as [] and not as {}. The mark is a protected metatable: a marked
         // table is copied by hand, not with table.clone.
@@ -3910,6 +3986,7 @@ impl Script {
         g.set(
             "desktop_entries",
             lua.create_function(|lua, ()| {
+                renamed(lua, "g.desktop_entries", "apps.list (@genoma/apps)");
                 let list = lua.create_table()?;
                 for (i, e) in genoma_services::icons::desktop_entries().into_iter().enumerate() {
                     let t = lua.create_table()?;
@@ -4057,17 +4134,19 @@ impl Script {
         )?;
         // g.dir: the interface's directory.
         g.set("dir", self.dir.display().to_string())?;
-        // g.parse_json(text) → the value; g.to_json(value, pretty) → text.
-        g.set(
-            "parse_json",
+        // g.json.decode(text) → the value; g.json.encode(value, pretty) →
+        // text; g.json.set(text, path, value): a document with keys set.
+        let json = lua.create_table()?;
+        json.set(
+            "decode",
             lua.create_function(|lua, text: String| {
                 use mlua::LuaSerdeExt;
-                let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| err(format!("g.parse_json: {e}")))?;
+                let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| err(format!("g.json.decode: {e}")))?;
                 // A JSON null is nil, as Luau reads absence: niri's
                 // `"id": null` is no focused window, not a truthy value.
                 // And a list is a plain table: mlua's marker for one is a
                 // protected metatable, which table.clone refuses. An emptied
-                // list is written back as a list by g.json_set all the same.
+                // list is written back as a list by g.json.set all the same.
                 let options = mlua::serde::SerializeOptions::new()
                     .serialize_none_to_null(false)
                     .serialize_unit_to_null(false)
@@ -4075,15 +4154,16 @@ impl Script {
                 lua.to_value_with(&value, options)
             })?,
         )?;
-        g.set(
-            "to_json",
+        json.set(
+            "encode",
             lua.create_function(|lua, (value, pretty): (LuaValue, Option<bool>)| {
                 use mlua::LuaSerdeExt;
                 let value: serde_json::Value = lua.from_value(value)?;
                 let text = if pretty.unwrap_or(false) { serde_json::to_string_pretty(&value) } else { serde_json::to_string(&value) };
-                text.map_err(|e| err(format!("g.to_json: {e}")))
+                text.map_err(|e| err(format!("g.json.encode: {e}")))
             })?,
         )?;
+        json.set("set", lua.create_function(values::json_set)?)?;
         // g.sha256(data), g.base64.encode / decode, g.random_bytes(n):
         // bytes for protocols written in Luau.
         g.set("sha256", lua.create_function(bytes::sha256)?)?;
@@ -4261,10 +4341,10 @@ impl Script {
                     .map(|p| p.to_string_lossy().into_owned()))
             })?,
         )?;
-        // g.json("~/.config/bioma/generated/palette.json"): a data file read at
+        // g.json.read("~/.config/bioma/generated/palette.json"): a data file read at
         // load, only from the user's configuration directory.
-        g.set(
-            "json",
+        json.set(
+            "read",
             lua.create_function(|lua, path: String| {
                 use mlua::LuaSerdeExt;
                 let home = std::env::var("HOME").map_err(|_| err("no HOME"))?;
@@ -4275,7 +4355,7 @@ impl Script {
                 };
                 let resolved = std::fs::canonicalize(&path).map_err(|e| err(format!("{path}: {e}")))?;
                 if !resolved.starts_with(&config) {
-                    return Err(err(format!("{path}: g.json reads only inside {config}")));
+                    return Err(err(format!("{path}: g.json.read reads only inside {config}")));
                 }
                 let text = std::fs::read_to_string(&resolved).map_err(|e| err(format!("{path}: {e}")))?;
                 let value: serde_json::Value =
@@ -4283,6 +4363,18 @@ impl Script {
                 lua.to_value(&value)
             })?,
         )?;
+        // The names before 0.1.65; g.json(path) too.
+        old_name(lua, &g, "parse_json", "g.parse_json", "g.json.decode", &json.get("decode")?)?;
+        old_name(lua, &g, "to_json", "g.to_json", "g.json.encode", &json.get("encode")?)?;
+        old_name(lua, &g, "json_set", "g.json_set", "g.json.set", &json.get("set")?)?;
+        let meta = lua.create_table()?;
+        let read: Function = json.get("read")?;
+        meta.set("__call", lua.create_function(move |lua, (_, path): (LuaValue, String)| {
+            renamed(lua, "g.json(path)", "g.json.read(path)");
+            read.call::<LuaValue>(path)
+        })?)?;
+        json.set_metatable(Some(meta))?;
+        g.set("json", json)?;
         // g.state("key", initial): a signal kept across reloads by its key.
         let states = self.states.clone();
         g.set(
@@ -4360,7 +4452,7 @@ impl Script {
                     }
                     let data = match key {
                         "clock" => lua.create_userdata(ClockRef(services.clock.clone()))?,
-                        "niri" => match &services.niri {
+                        "niri" => match (renamed(lua, "@genoma/niri", "@genoma/compositor"), &services.niri).1 {
                             Some(niri) => lua.create_userdata(NiriRef(niri.clone()))?,
                             None => return Err(err("niri's socket is not available")),
                         },
@@ -5296,6 +5388,22 @@ mod tests {
         let root = scene.borrow().root();
         let (scope, node) = Scope::new(|| mount(&scene, &handlers, 0, &t, root));
         Ok((scene, handlers, node?, scope))
+    }
+
+    #[test]
+    fn an_old_name_answers_as_the_new_one() {
+        let lua = Lua::new();
+        let g = lua.create_table().unwrap();
+        let f = lua.create_function(|_, (a, b): (i64, i64)| Ok((a + b, a * b))).unwrap();
+        old_name(&lua, &g, "sum_and_product", "g.sum_and_product", "g.both", &f).unwrap();
+        lua.globals().set("g", g).unwrap();
+        assert_eq!(lua.load("return g.sum_and_product(3, 4)").eval::<(i64, i64)>().unwrap(), (7, 12));
+        let ws = lua.create_table().unwrap();
+        ws.set("index", 3).unwrap();
+        old_idx(&lua, &ws).unwrap();
+        lua.globals().set("ws", ws).unwrap();
+        // A copy too, and nothing else is made up.
+        assert_eq!(lua.load("local c = table.clone(ws) return ws.idx, c.idx, ws.other == nil").eval::<(i64, i64, bool)>().unwrap(), (3, 3, true));
     }
 
     #[test]

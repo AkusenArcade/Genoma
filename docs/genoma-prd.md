@@ -10,13 +10,17 @@ reloads them while they run. Bioma is its first consumer and the reason it
 exists, but Genoma knows nothing of membranes, tissues or cells. Those stay
 Bioma's, written on top of it.
 
-Target compositor: niri. The core uses only standard protocols (§6.1), so it
-runs on others; only niri's IPC is a built-in service.
+Target compositors: niri, Hyprland, Umbriel and Stroma, peers. The core uses
+only standard protocols (§6.1), so it runs on others; what they lack comes
+from each one's IPC, behind one service (`@genoma/compositor`).
 Implementation language: Rust. Interface language: Luau, hot-reloaded (§7).
 Language: English throughout — code, comments, identifiers, documents.
 The project name **Genoma** is the only Italian word retained.
 
-Status: M0–M3 done 2026-10-28 (§11.1); M4, the living layer, next. Open questions in §12.
+Status, 2026-12-30: every milestone is done (§11), Bioma has run on Genoma
+alone since 2026-11-03, and the 1.0 is being closed (`1.0-plan.md`). This
+document says why Genoma is as it is; the interface as it stands is in
+`reference.md`, what it promises in `compatibility.md`.
 
 ---
 
@@ -304,9 +308,10 @@ All verified present in `smithay-client-toolkit` 0.21.1 / `wayland-protocols`
 | Clipboard | `wl_data_device`, `ext-data-control-v1` | `data_device_manager` |
 | Text input (IME) | `zwp-text-input-v3` | — |
 
-niri specifics (workspaces, focus, overview, outputs, its config) come from
-niri's IPC socket, one `EventStream` connection, as Bioma's `services/Niri.qml`
-does now. There is no polling.
+A compositor's specifics (workspaces, focus, overview, outputs) come from its
+own IPC socket: niri, Hyprland, Umbriel and Stroma, each answering the same
+questions of `@genoma/compositor`. What the protocols alone can say answers
+elsewhere. There is no polling.
 
 ### 6.2 Input
 
@@ -461,7 +466,7 @@ These replace the Quickshell modules Bioma imports today:
 | Polkit agent | `Quickshell.Services.Polkit` | `zbus` (polkit agent interface) |
 | PAM | `Quickshell.Services.Pam` | a direct libpam binding (§12) |
 | Greeter | `Quickshell.Services.Greetd` | `greetd_ipc` 0.10 |
-| Windows, workspaces | `ToplevelManager`, `WindowManager` | niri IPC; `ext-foreign-toplevel-list` as the fallback for another compositor |
+| Windows, workspaces | `ToplevelManager`, `WindowManager` | the compositor's IPC (niri, Hyprland, Umbriel, Stroma); `ext-workspace` and the toplevel protocols for another |
 | ~~Colours from an image~~ | ~~`ColorQuantizer`~~ | *dropped 2026-10-28: Bioma's colours come from matugen* |
 
 The version numbers are the ones current on crates.io on 2026-10-28. Each
@@ -794,7 +799,8 @@ it long, not the renderer.
 7. ~~**Licence.**~~ *Closed 2026-10-28:* GPL-3.0-or-later, the same as
    Bioma.
 8. ~~**Scope beyond niri.**~~ *Closed 2026-10-28:* niri only, on a neutral
-   core. Everything but the niri service uses standard protocols, so the
+   core. *Reopened and done 2026-11:* Hyprland, Umbriel and Stroma are peers
+   of niri (`@genoma/compositor`). As first closed: everything but the niri service uses standard protocols, so the
    toolkit already runs on other compositors. Their IPC (Hyprland, Sway) may
    come later as optional services, and nothing has to change to add them.
 

@@ -68,7 +68,7 @@ local function button(ws: () -> any, _index: () -> number)
             end,
             text = function()
                 local w = ws()
-                return if w.name and w.name ~= "" then w.name else tostring(w.idx)
+                return if w.name and w.name ~= "" then w.name else tostring(w.index)
             end,
         },
     }

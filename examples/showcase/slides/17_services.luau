@@ -10,7 +10,7 @@ local style = require("style")
 local frame = require("frame")
 
 local clock = require("@genoma/clock")
-local niri = require("@genoma/niri")
+local compositor = require("@genoma/compositor")
 local compositor = require("@genoma/compositor")
 local vitals = require("@genoma/vitals")
 local power = require("@genoma/power")
@@ -39,13 +39,13 @@ end
 local SERVICES: { { any } } = {
     { "clock", function() return string.format("%02d:%02d:%02d", clock.hour, clock.minute, clock.second) end },
     { "vitals", function() return string.format("CPU %d%%", math.floor(vitals.cpu * 100 + 0.5)) end },
-    { "niri", function()
-        local out = niri.focused_output
-        return if out then count(niri:workspaces(out), "workspace", "workspaces") else "—"
+    { "compositor", function()
+        local out = compositor.focused_output
+        return if out then count(compositor:workspaces(out), "workspace", "workspaces") else "—"
     end },
     { "compositor", function() return compositor.name or "—" end },
     { "toplevels", function() return count(toplevels.list, "window", "windows") end },
-    { "displays", function() return count(displays.heads, "screen", "screens") end },
+    { "displays", function() return count(displays.list, "screen", "screens") end },
     { "audio", function()
         for _, n in audio.nodes do
             if n.name == audio.default_sink then

@@ -188,7 +188,7 @@ g.capsule {
                             padding = function() return u(28) end,
                             cap { overlay = false, w = 260, h = 16, fill = style.c("line") },
                             cap { overlay = false, w = 320, h = 16, fill = style.c("line") },
-                            cap { overlay = false, w = 200, h = 16, fill_stops = style.accent_stops, fill_across = true },
+                            cap { overlay = false, w = 200, h = 16, fill_stops = style.accent_stops, fill_angle = 90 },
                         },
                     },
                     g.box { height = function() return u(200) end },

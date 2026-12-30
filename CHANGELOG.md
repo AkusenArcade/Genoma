@@ -6,6 +6,33 @@ break interfaces, and each such change is marked **Breaking** with what to
 change. Internal work (performance, refactors) is listed only when it
 changes what a shell sees.
 
+## Unreleased
+
+Names that change before the 1.0 freezes them. The old ones still answer,
+and the log says once where one was used; they go with 1.0.
+
+### Added
+
+- `g.json.decode`, `g.json.encode`, `g.json.set` and `g.json.read`, for
+  `g.parse_json`, `g.to_json`, `g.json_set` and `g.json(path)`.
+- `g.focus.move`, `g.focus.press`, `g.focus.clear` and `g.focus.held`, for
+  `g.focus_move`, `g.focus_press`, `g.focus_clear` and `g.has_focus`.
+- `compositor:windows_look` and `compositor:windows_soften`
+  (`@genoma/compositor`), for `g.windows_look` and `g.windows_soften`.
+- `displays.list` for `displays.heads`; `network.error` and `bluetooth.error`
+  for `failure`; a workspace's `index` for `idx`.
+- An application of `apps.list` says its `path`, the folder it starts in: all
+  `g.desktop_entries` said, which goes.
+- Exact types for `g.dbus`'s options and for what `@genoma/media`, `audio`,
+  `bluetooth`, `tray`, `polkit` and `notifications` give, whose fields
+  `genoma check` could not see.
+- `docs/compatibility.md`: what 1.0 promises and how a name changes after it.
+
+### Deprecated
+
+- `@genoma/niri`: `@genoma/compositor` answers the same everywhere.
+- `fill_across`: it is `fill_angle = 90`.
+
 ## 0.1.64 — 2026-12-30
 
 ### Fixed

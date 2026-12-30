@@ -167,7 +167,7 @@ return g.surface {
                 direction = "row",
                 align = "center",
                 gap = function() return u(14) end,
-                cap { overlay = false, w = 22, h = 3, fill_stops = style.accent_stops, fill_across = true },
+                cap { overlay = false, w = 22, h = 3, fill_stops = style.accent_stops, fill_angle = 90 },
                 style.text("body", { text = a, wrap = true, max_width = function() return u(380) end, color = style.c("text") }),
             })
         end

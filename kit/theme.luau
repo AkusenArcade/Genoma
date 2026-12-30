@@ -184,7 +184,7 @@ local desktop_theme: any = g.lasting(function()
         local text = file.text
         local data: any = nil
         if text then
-            local ok, parsed = pcall(g.parse_json, text)
+            local ok, parsed = pcall(g.json.decode, text)
             local colours = if ok and type(parsed) == "table" then parsed.colours else nil
             if type(colours) == "table" and g.colour.parse(colours.background or "")
                 and g.colour.parse(colours.text or "") and g.colour.parse(colours.primary or "") then

@@ -132,7 +132,7 @@ level.value = 0.22]],
             width = function() return u(300) end,
             height = function() return u(14) end,
             cap { w = 300, h = 14, fill = style.c("line") },
-            cap { w = function() return 300 * v() end, h = 14, fill_stops = style.accent_stops, fill_across = true,
+            cap { w = function() return 300 * v() end, h = 14, fill_stops = style.accent_stops, fill_angle = 90,
                 transition = { width = follow(3) } },
         }))
         table.insert(nodes, row(4, "COLOUR", g.box {

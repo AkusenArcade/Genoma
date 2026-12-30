@@ -116,7 +116,7 @@ g.path {
                     width = function() return u(26) end,
                     height = function() return u(3) end,
                     fill_stops = style.accent_stops,
-                    fill_across = true,
+                    fill_angle = 90,
                     rim_top = "#00000000",
                     rim_bottom = "#00000000",
                 },

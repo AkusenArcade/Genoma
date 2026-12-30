@@ -247,7 +247,7 @@ function M.new(spec: Spec): Theme
             g.effect(function()
                 local text = file.text
                 if not text then return end
-                local ok, data = pcall(g.parse_json, text)
+                local ok, data = pcall(g.json.decode, text)
                 if not ok or type(data) ~= "table" then return end
                 if s.map then data = s.map(data) end
                 g.untracked(function() apply(data) end)

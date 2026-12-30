@@ -135,11 +135,11 @@ Each takes the properties below; a property given a function is a binding, re-ru
 | `angle` | number |  | Turns clockwise from twelve: the node's place on its orbit radius. |
 | `sway` | number |  | Seconds for one sway, there and back. 0 is still. |
 | `sway_range` | number |  | How far the sway travels, logical units. |
-| `fill_stops` | { { position, colour } } |  | The fill as a gradient of up to six stops, `{ position, colour }` with positions from 0 at the top to 1 at the bottom (across, with `fill_across`), in order. It takes the place of `fill` and `fill_bottom`. |
+| `fill_stops` | { { position, colour } } |  | The fill as a gradient of up to six stops, `{ position, colour }` with positions from 0 at the top to 1 at the bottom (along `fill_angle`, when it is given), in order. It takes the place of `fill` and `fill_bottom`. |
 | `fill_bottom` | colour | yes | With it, the fill runs from `fill` at the top to this at the bottom. |
 | `fill_angle` | number | yes | Turns the fill's gradient (`fill` to `fill_bottom`, or `fill_stops`) to this angle, degrees clockwise as in CSS: 0 runs from the bottom up, 90 from left to right, 180 from the top down. The line spans the box corner to corner. For a conic fill, where the sweep starts, clockwise from twelve. |
 | `fill_shape` | "linear" \| "radial" \| "conic" |  | The fill gradient's shape: along a line (the default), outward from the centre to the box's sides, or round the centre clockwise. |
-| `fill_across` | boolean |  | The fill's gradient runs from `fill` at the left edge to `fill_bottom` at the right: a progress line. |
+| `fill_across` | boolean |  | Old name of `fill_angle = 90`, until 1.0: the fill's gradient runs from `fill` at the left edge to `fill_bottom` at the right. |
 | `arc_rate` | number |  | Turns a second the arc grows by between the values it is set to: a trail that keeps up with a continuous hand. |
 | `padding_left` | number |  | Inner space on the left. |
 | `padding_right` | number |  | Inner space on the right. |
@@ -249,7 +249,7 @@ Each takes the properties below; a property given a function is a binding, re-ru
 | `trim_end` | number | yes | A path's stroke drawn only up to this far along each outline, 0 to 1 (1, the default, is the whole). |
 | `dash_offset` | number | yes | How far along the pattern a path's dashes start, logical units: animated, the dashes march. |
 | `miter_limit` | number |  | How long a mitred corner of a path's stroke may grow, in stroke widths, before it is bevelled (4 by default, as SVG). |
-| `fill_paint` | { number } |  | A path's fill as an exact gradient, what `g.svg` sets: `{ kind, spread, a, b, c, d, e, f, p1 … p6 }` — kind 1 linear (x1, y1, x2, y2), 2 radial (cx, cy, r, fx, fy, fr), 3 conic (cx, cy, degrees); spread 0 pad, 1 repeat, 2 reflect; the matrix takes the node's logical units to the gradient's. Its stops are `fill_stops`. Without it, a path takes the capsule's `fill_bottom`, `fill_stops`, `fill_angle`, `fill_shape` and `fill_across` over its box. |
+| `fill_paint` | { number } |  | A path's fill as an exact gradient, what `g.svg` sets: `{ kind, spread, a, b, c, d, e, f, p1 … p6 }` — kind 1 linear (x1, y1, x2, y2), 2 radial (cx, cy, r, fx, fy, fr), 3 conic (cx, cy, degrees); spread 0 pad, 1 repeat, 2 reflect; the matrix takes the node's logical units to the gradient's. Its stops are `fill_stops`. Without it, a path takes the capsule's `fill_bottom`, `fill_stops`, `fill_angle` and `fill_shape` over its box. |
 | `stroke_paint` | { number } |  | A path's stroke as an exact gradient, as `fill_paint`; its stops are `stroke_stops`. |
 | `affine` | { number } |  | A 2D transform of what the node and its subtree draw, `{ a, b, c, d, e, f }` as SVG writes a matrix, in logical units from the node's corner: what `g.svg` gives a group. Drawing only; the layout and the pointer do not follow it. |
 | `dash_array` | { number } |  | A path's dashes as SVG's stroke-dasharray, dash and gap in turn, logical units, any number of them: in place of `dash` and `dash_gap`. |
@@ -624,10 +624,8 @@ g.random_bytes(n): n bytes from the kernel's generator (at most 4096), fit for k
 ### `g.json`
 
 ```luau
-json: (path: string) -> any
+json: { -- g.json.decode(text) → the value; an error when it is not JSON. decode: (text: string) -> any, -- g.json.encode(value, pretty) → text. encode: (value: any, pretty: boolean?) -> string, -- g.json.set(text, path, value) or -- g.json.set(text, { { path, value } }): the document with those -- keys set, as two-space JSON. set: (text: string?, path: string | { { any } }, value: any?) -> string, -- g.json.read("~/.config/…/file.json"): a data file read at load, -- only from the user's configuration directory. read: (path: string) -> any }
 ```
-
-g.json("~/.config/…/file.json"): a data file read at load, only from the user's configuration directory.
 
 ### `g.parse_json`
 
@@ -635,7 +633,7 @@ g.json("~/.config/…/file.json"): a data file read at load, only from the user'
 parse_json: (text: string) -> any
 ```
 
-g.parse_json(text) → the value.
+Old name of g.json.decode, until 1.0.
 
 ### `g.to_json`
 
@@ -643,7 +641,7 @@ g.parse_json(text) → the value.
 to_json: (value: any, pretty: boolean?) -> string
 ```
 
-g.to_json(value, pretty) → text.
+Old name of g.json.encode, until 1.0.
 
 ### `g.json_set`
 
@@ -651,7 +649,7 @@ g.to_json(value, pretty) → text.
 json_set: (text: string?, path: string | { { any } }, value: any?) -> string
 ```
 
-g.json_set(text, path, value) or g.json_set(text, { { path, value } }): the document with those keys set, as two-space JSON.
+Old name of g.json.set, until 1.0.
 
 ### `g.array`
 
@@ -699,7 +697,7 @@ g.outputs() → the outputs the compositor has.
 desktop_entries: () -> { DesktopEntry }
 ```
 
-g.desktop_entries() → the applications the menu offers, read now.
+Old name of apps.list (@genoma/apps), until 1.0: read at each call.
 
 ### `g.icon_dir`
 
@@ -779,7 +777,7 @@ The glass under the blurred shapes, for a compositor that draws the shell's surf
 windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string?, tissue_opacity: number?, tissue_padding: number? }) -> ()
 ```
 
-How a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 3) is to draw them: a ring inside each window's edge, `ring_width` logical units wide (2); the focused window's lit from `ring_from` to `ring_to` along `ring_angle` (165, degrees as CSS turns a gradient), mixed in sRGB as niri mixes its border; every other window's in `ring`. Colours are `#rrggbb` or `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint` (version 4) is a colour the compositor's own glass, its scratchpad's plate, takes a light hint of. `tissue_opacity` and `tissue_padding` (version 6) are the shell's tissues, for the compositor's tissues of windows: the tray's fill (0.5) and the margin its windows are drawn in by (2). Told with the next list sent, and again when it changes; elsewhere it does nothing.
+Old name of compositor:windows_look (@genoma/compositor), until 1.0.
 
 ### `g.windows_soften`
 
@@ -787,7 +785,7 @@ How a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 
 windows_soften: (output: string, blur: number) -> ()
 ```
 
-g.windows_soften("DP-1", 3): how far out of focus a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 5) takes the windows on a monitor, logical units, while something of the interface stands open in front of them; 0 brings them back. It moves there on the interface's `soften` timing, and a fullscreen window is left as it is. Told with the next list sent; elsewhere it does nothing.
+Old name of compositor:windows_soften (@genoma/compositor), until 1.0.
 
 ### `g.pressed_at`
 
@@ -797,13 +795,21 @@ pressed_at: () -> (number, number)
 
 Where on its surface the last press was, the pointer's or a finger's: where a menu opens.
 
+### `g.focus`
+
+```luau
+focus: { -- g.focus.move(1): to the next; -1 to the one before. move: (by: number) -> (), -- The one that has it is pressed. press: () -> (), clear: () -> (), -- g.focus.held(): whether one has it. held: () -> boolean }
+```
+
+The keyboard's way through the open surface's buttons and sliders.
+
 ### `g.focus_move`
 
 ```luau
 focus_move: (by: number) -> ()
 ```
 
-The keyboard's way through the open surface's buttons and sliders.
+Old names of g.focus.move, press, clear and held, until 1.0.
 
 ### `g.focus_press`
 
@@ -842,7 +848,7 @@ The interface's window given the focus with a token another program passed (a D-
 ### `g.dbus`
 
 ```luau
-dbus: { -- g.dbus.call { bus, destination, path, interface, method, -- signature, args, reply = function(ok, …) end }. call: (t: { [string]: any }) -> (), -- g.dbus.get { bus, destination, path, interface, property, reply }. get: (t: { [string]: any }) -> (), -- g.dbus.set { bus, destination, path, interface, property, -- signature, value, reply }. set: (t: { [string]: any }) -> (), -- g.dbus.watch { bus, sender, path, interface, member, on_signal }. watch: (t: { [string]: any }) -> Stoppable, -- g.dbus.variant("y", 2): a value with the type it takes in a `v`. variant: (signature: string, value: any) -> any, -- g.dbus.serve { bus, name, path, interfaces, queue, on_error }: an object -- on the bus (MPRIS, FileManager1), on a connection of its own. -- interfaces = { ["org.x.Y"] = { methods = { Name = { args = "s", -- returns = "su", call = fn } }, properties = { Name = { signature -- = "d", get = fn, set = fn? } }, signals = { Name = "x" } } }. -- Introspect, Ping and the Properties interface are answered from -- it; an error raised in `call` goes back to the caller. `call` -- gets the arguments, then the caller's unique name. A method with -- `later = true` answers when it can (a dialog's choice): `call` -- also gets an answer, last, whose `:reply(…)` sends the values in -- `returns` and `:fail(name, message)` an error, once; collected -- unanswered, the caller gets NoReply. `path` may be -- a list: the same object under each. `queue = true` waits for a -- name that is taken, as it is for a moment at each reload. serve: (t: { [string]: any }) -> Served }
+dbus: { -- g.dbus.call { bus, destination, path, interface, method, -- signature, args, reply = function(ok, …) end }. call: (t: { bus: ("session" | "system")?, destination: string, path: string, interface: string, method: string, signature: string?, args: { any }?, reply: ((ok: boolean, ...any) -> ())? }) -> (), -- g.dbus.get { bus, destination, path, interface, property, reply }. get: (t: { bus: ("session" | "system")?, destination: string, path: string, interface: string, property: string, reply: ((ok: boolean, value: any) -> ())? }) -> (), -- g.dbus.set { bus, destination, path, interface, property, -- signature, value, reply }. set: (t: { bus: ("session" | "system")?, destination: string, path: string, interface: string, property: string, signature: string, value: any, reply: ((ok: boolean, ...any) -> ())? }) -> (), -- g.dbus.watch { bus, sender, path, interface, member, on_signal }. watch: (t: { bus: ("session" | "system")?, sender: string?, path: string?, interface: string?, member: string?, on_signal: (...any) -> () }) -> Stoppable, -- g.dbus.variant("y", 2): a value with the type it takes in a `v`. variant: (signature: string, value: any) -> any, -- g.dbus.serve { bus, name, path, interfaces, queue, on_error }: an object -- on the bus (MPRIS, FileManager1), on a connection of its own. -- interfaces = { ["org.x.Y"] = { methods = { Name = { args = "s", -- returns = "su", call = fn } }, properties = { Name = { signature -- = "d", get = fn, set = fn? } }, signals = { Name = "x" } } }. -- Introspect, Ping and the Properties interface are answered from -- it; an error raised in `call` goes back to the caller. `call` -- gets the arguments, then the caller's unique name. A method with -- `later = true` answers when it can (a dialog's choice): `call` -- also gets an answer, last, whose `:reply(…)` sends the values in -- `returns` and `:fail(name, message)` an error, once; collected -- unanswered, the caller gets NoReply. `path` may be -- a list: the same object under each. `queue = true` waits for a -- name that is taken, as it is for a moment at each reload. serve: (t: { bus: ("session" | "system")?, name: string?, path: string | { string }, interfaces: { [string]: { methods: { [string]: { args: string?, returns: string?, later: boolean?, call: (...any) -> ...any } }?, properties: { [string]: { signature: string, get: () -> any, set: ((value: any) -> ())? } }?, signals: { [string]: string }? } }, queue: boolean?, on_error: ((why: string) -> ())? }) -> Served }
 ```
 
 ### `g.pam`
@@ -919,7 +925,7 @@ read second: number
 
 `local niri = require("@genoma/niri")`
 
-niri's own model, with niri's numeric ids.
+niri's own model, with niri's numeric ids. It goes with 1.0:
 
 ### `niri.title`
 
@@ -1281,6 +1287,22 @@ switch_layout: (self: Compositor, to: "next" | "prev" | number) -> ()
 
 "next", "prev", or a place in keyboard.layouts, from 1.
 
+### `compositor:windows_look`
+
+```luau
+windows_look: (self: Compositor, look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string?, tissue_opacity: number?, tissue_padding: number? }) -> ()
+```
+
+How a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 3) is to draw them: a ring inside each window's edge, `ring_width` logical units wide (2); the focused window's lit from `ring_from` to `ring_to` along `ring_angle` (165, degrees as CSS turns a gradient), mixed in sRGB as niri mixes its border; every other window's in `ring`. Colours are `#rrggbb` or `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint` (version 4) is a colour the compositor's own glass, its scratchpad's plate, takes a light hint of. `tissue_opacity` and `tissue_padding` (version 6) are the shell's tissues, for the compositor's tissues of windows: the tray's fill (0.5) and the margin its windows are drawn in by (2). Told with the next list sent, and again when it changes; elsewhere it does nothing.
+
+### `compositor:windows_soften`
+
+```luau
+windows_soften: (self: Compositor, output: string, blur: number) -> ()
+```
+
+compositor:windows_soften("DP-1", 3): how far out of focus a compositor that draws the windows itself (Stroma, stroma-scene-v1 version 5) takes the windows on a monitor, logical units, while something of the interface stands open in front of them; 0 brings them back. It moves there on the interface's `soften` timing, and a fullscreen window is left as it is. Told with the next list sent; elsewhere it does nothing.
+
 ### `compositor:power_monitors`
 
 ```luau
@@ -1447,13 +1469,21 @@ read wifi_enabled: boolean
 read wifi_hardware: boolean
 ```
 
+### `network.error`
+
+```luau
+read error: string
+```
+
+The last failed call's error, or "".
+
 ### `network.failure`
 
 ```luau
 read failure: string
 ```
 
-The last failed call's error, or "".
+Old name of error, until 1.0.
 
 ### `network.devices`
 
@@ -1530,13 +1560,49 @@ MPRIS players.
 ### `media.players`
 
 ```luau
-read players: { { [string]: any } }
+read players: { MediaPlayer }
+```
+
+### `media:play_pause`
+
+```luau
+play_pause: (self: Media, name: string) -> ()
+```
+
+### `media:play`
+
+```luau
+play: (self: Media, name: string) -> ()
+```
+
+### `media:pause`
+
+```luau
+pause: (self: Media, name: string) -> ()
+```
+
+### `media:stop`
+
+```luau
+stop: (self: Media, name: string) -> ()
+```
+
+### `media:next`
+
+```luau
+next: (self: Media, name: string) -> ()
+```
+
+### `media:previous`
+
+```luau
+previous: (self: Media, name: string) -> ()
 ```
 
 ### `media:position`
 
 ```luau
-position: (self: Media, name: string) -> number
+position: (self: Media, name: string) -> number?
 ```
 
 Seconds now, carried forward at the rate; not a signal.
@@ -1564,7 +1630,7 @@ PipeWire.
 ### `audio.nodes`
 
 ```luau
-read nodes: { { [string]: any } }
+read nodes: { AudioNode }
 ```
 
 ### `audio.links`
@@ -1624,8 +1690,16 @@ read adapter: { name: string, address: string, powered: boolean, discovering: bo
 ### `bluetooth.devices`
 
 ```luau
-read devices: { { [string]: any } }
+read devices: { BluetoothDevice }
 ```
+
+### `bluetooth.error`
+
+```luau
+read error: { address: string, error: string }?
+```
+
+The last failed call.
 
 ### `bluetooth.failure`
 
@@ -1633,7 +1707,7 @@ read devices: { { [string]: any } }
 read failure: { address: string, error: string }?
 ```
 
-The last failed call.
+Old name of error, until 1.0.
 
 ### `bluetooth.agent`
 
@@ -1687,6 +1761,30 @@ set_discovering: (self: Bluetooth, on: boolean) -> ()
 
 bluetooth:set_discovering(true) while a list is open, false after.
 
+### `bluetooth:connect`
+
+```luau
+connect: (self: Bluetooth, address: string) -> ()
+```
+
+### `bluetooth:disconnect`
+
+```luau
+disconnect: (self: Bluetooth, address: string) -> ()
+```
+
+### `bluetooth:pair`
+
+```luau
+pair: (self: Bluetooth, address: string) -> ()
+```
+
+### `bluetooth:cancel_pair`
+
+```luau
+cancel_pair: (self: Bluetooth, address: string) -> ()
+```
+
 ### `bluetooth:forget`
 
 ```luau
@@ -1729,11 +1827,19 @@ wlr-output-management, the displays and their setup.
 read available: boolean
 ```
 
+### `displays.list`
+
+```luau
+read list: { Display }
+```
+
 ### `displays.heads`
 
 ```luau
 read heads: { Display }
 ```
+
+Old name of list, until 1.0.
 
 ### `displays.result`
 
@@ -1934,7 +2040,7 @@ StatusNotifierItem with DBusMenu.
 ### `tray.items`
 
 ```luau
-read items: { { [string]: any } }
+read items: { TrayItem }
 ```
 
 ### `tray.serving_watcher`
@@ -1948,7 +2054,7 @@ Whether Genoma serves the watcher itself.
 ### `tray:menu`
 
 ```luau
-menu: (self: Tray, key: string) -> { [string]: any }?
+menu: (self: Tray, key: string) -> TrayMenu?
 ```
 
 The opened menu's tree, or nil before open_menu has read it.
@@ -1969,6 +2075,26 @@ close_menu: (self: Tray, key: string) -> ()
 
 ```luau
 menu_click: (self: Tray, key: string, id: number) -> ()
+```
+
+### `tray:activate`
+
+```luau
+activate: (self: Tray, key: string, x: number?, y: number?) -> ()
+```
+
+Its first and second action, and its own menu where it draws one, at a place on the screen.
+
+### `tray:secondary_activate`
+
+```luau
+secondary_activate: (self: Tray, key: string, x: number?, y: number?) -> ()
+```
+
+### `tray:context_menu`
+
+```luau
+context_menu: (self: Tray, key: string, x: number?, y: number?) -> ()
 ```
 
 ### `tray:scroll`
@@ -2002,7 +2128,7 @@ Why it is not registered, or "".
 ### `polkit.request`
 
 ```luau
-read request: { [string]: any }?
+read request: PolkitRequest?
 ```
 
 ### `polkit:retry`
@@ -2050,10 +2176,10 @@ Why it does not, or "".
 ### `notifications.list`
 
 ```luau
-read list: { { [string]: any } }
+read list: { Notification }
 ```
 
-What is open, in arrival order. Each has id, app_name, app_icon, summary, body, actions ({ key, label }; an inline reply is not among them), urgency (0 low, 1 normal, 2 critical), expire_timeout, desktop_entry, category, image_path, image (the sender's pixels as a PNG, or nil), resident, transient, value, sound_name, sound_file, suppress_sound, replaced, can_reply, reply_placeholder, at (Unix seconds).
+What is open, in arrival order.
 
 ### `notifications.history`
 
@@ -3690,7 +3816,7 @@ size (bytes) and modified (seconds since 1970) with `details = true`.
 |---|---|---|
 | `status` | `number` | The status, or 0 when there was no answer (see `error`). |
 | `ok` | `boolean` | 2xx. |
-| `body` | `string` | The body's bytes (g.parse_json(r.body) for JSON). |
+| `body` | `string` | The body's bytes (g.json.decode(r.body) for JSON). |
 | `headers` | `{ [string]: string }` | By lower-case name; several of one name joined with ", ". |
 | `error` | `string?` | Why there is no answer: the name not found, refused, timed out, TLS. |
 
@@ -3982,7 +4108,8 @@ A screen being captured. Hyprland says only that one is.
 | Field | Type | |
 |---|---|---|
 | `id` | `string` |  |
-| `idx` | `number` |  |
+| `index` | `number` |  |
+| `idx` | `number` | Old name of index, until 1.0. |
 | `name` | `string?` |  |
 | `output` | `string?` |  |
 | `active` | `boolean` |  |
@@ -3992,6 +4119,63 @@ A screen being captured. Hyprland says only that one is.
 | `active_window` | `string?` | The window that has, or last had, the focus on it. |
 | `preset` | `string?` | The preset that divides it into zones: Stroma's. |
 | `layout` | `string?` | How it lays out its windows (its zone with the focus): Stroma's "scrolling", "dwindle", "monocle". |
+
+### MediaPlayer
+
+A player on the bus; name is what every method takes.
+
+| Field | Type | |
+|---|---|---|
+| `name` | `string` |  |
+| `identity` | `string` |  |
+| `desktop_entry` | `string` |  |
+| `status` | `string` | "Playing", "Paused" or "Stopped". |
+| `title` | `string` |  |
+| `artist` | `string` |  |
+| `album` | `string` |  |
+| `album_artist` | `string` |  |
+| `art_url` | `string` |  |
+| `length` | `number` | Seconds. |
+| `track_id` | `string` |  |
+| `rate` | `number` |  |
+| `can_play` | `boolean` |  |
+| `can_pause` | `boolean` |  |
+| `can_go_next` | `boolean` |  |
+| `can_go_previous` | `boolean` |  |
+| `can_seek` | `boolean` |  |
+| `can_control` | `boolean` |  |
+| `position_supported` | `boolean` |  |
+
+### AudioNode
+
+| Field | Type | |
+|---|---|---|
+| `id` | `number` |  |
+| `name` | `string` |  |
+| `description` | `string` |  |
+| `nickname` | `string` |  |
+| `media_class` | `string` |  |
+| `kind` | `string` | "sink", "source", "output-stream", "input-stream", "video-source", "video-stream" or "other". |
+| `properties` | `{ [string]: string }` | The node's own, as PipeWire keeps them ("application.name"). |
+| `has_volume` | `boolean` |  |
+| `volume` | `number` |  |
+| `channels` | `number` |  |
+| `muted` | `boolean` |  |
+
+### BluetoothDevice
+
+| Field | Type | |
+|---|---|---|
+| `address` | `string` |  |
+| `name` | `string` |  |
+| `device_name` | `string` |  |
+| `icon` | `string` |  |
+| `paired` | `boolean` |  |
+| `trusted` | `boolean` |  |
+| `connected` | `boolean` |  |
+| `blocked` | `boolean` |  |
+| `battery` | `number?` | 0 to 1, nil when it does not say. |
+| `busy` | `string` | "connecting", "disconnecting", "pairing", or "" when it is not. |
 
 ### DisplayMode
 
@@ -4045,6 +4229,83 @@ A colour ramp: Kelvin (1000…10000, 6500 changes nothing), brightness (0.1…1)
 | `brightness` | `number` |  |
 | `gamma` | `number` |  |
 
+### TrayItem
+
+| Field | Type | |
+|---|---|---|
+| `key` | `string` |  |
+| `id` | `string` |  |
+| `title` | `string` |  |
+| `status` | `string` |  |
+| `category` | `string` |  |
+| `icon_name` | `string` |  |
+| `icon_theme_path` | `string` |  |
+| `attention_icon_name` | `string` |  |
+| `has_pixmap` | `boolean` |  |
+| `pixmap` | `string` |  |
+| `tooltip_title` | `string` |  |
+| `tooltip_description` | `string` |  |
+| `only_menu` | `boolean` |  |
+| `has_menu` | `boolean` |  |
+
+### TrayMenu
+
+An entry of an item's menu, and the menu itself: the entry at its root.
+
+| Field | Type | |
+|---|---|---|
+| `id` | `number` |  |
+| `label` | `string` |  |
+| `enabled` | `boolean` |  |
+| `visible` | `boolean` |  |
+| `separator` | `boolean` |  |
+| `toggle_type` | `string` | "checkmark", "radio" or "". |
+| `toggle_state` | `number` |  |
+| `icon_name` | `string` |  |
+| `children` | `{ TrayMenu }` |  |
+
+### PolkitRequest
+
+| Field | Type | |
+|---|---|---|
+| `cookie` | `string` |  |
+| `action_id` | `string` |  |
+| `message` | `string` |  |
+| `icon_name` | `string` |  |
+| `user` | `string` |  |
+| `prompt` | `string` |  |
+| `echo` | `boolean` | The answer may be seen as it is typed. |
+| `failed` | `boolean` |  |
+| `info` | `string` |  |
+
+### Notification
+
+| Field | Type | |
+|---|---|---|
+| `id` | `number` |  |
+| `app_name` | `string` |  |
+| `app_icon` | `string` |  |
+| `summary` | `string` |  |
+| `body` | `string` |  |
+| `actions` | `{ { key: string, label: string } }` | An inline reply is not among them (can_reply). |
+| `urgency` | `number` | 0 low, 1 normal, 2 critical. |
+| `expire_timeout` | `number` |  |
+| `desktop_entry` | `string` |  |
+| `category` | `string` |  |
+| `image_path` | `string` |  |
+| `has_image` | `boolean` |  |
+| `image` | `string?` | The sender's pixels as a PNG. |
+| `resident` | `boolean` |  |
+| `transient` | `boolean` |  |
+| `value` | `number?` |  |
+| `sound_name` | `string` |  |
+| `sound_file` | `string` |  |
+| `suppress_sound` | `boolean` |  |
+| `replaced` | `boolean` |  |
+| `can_reply` | `boolean` |  |
+| `reply_placeholder` | `string` |  |
+| `at` | `number` | Unix seconds. |
+
 ### NotificationKept
 
 | Field | Type | |
@@ -4079,6 +4340,7 @@ A colour ramp: Kelvin (1000…10000, 6500 changes nothing), brightness (0.1…1)
 | `comment` | `string` |  |
 | `icon` | `string` |  |
 | `exec` | `string` |  |
+| `path` | `string` | The folder it asks to start in, or "". |
 | `terminal` | `boolean` |  |
 | `startup_class` | `string` |  |
 | `keywords` | `{ string }` |  |

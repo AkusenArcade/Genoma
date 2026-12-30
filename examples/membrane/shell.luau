@@ -4,7 +4,7 @@
 -- current QML; docs/m2-parity.md names the file for each.
 local g = require("@genoma")
 local clock = require("@genoma/clock")
-local niri = require("@genoma/niri")
+local compositor = require("@genoma/compositor")
 local vitals = require("@genoma/vitals")
 local theme = require("theme")
 
@@ -74,7 +74,7 @@ local GAP = 14 -- marginEdge 12 + tissuePadding 2
 local ROW, BUTTON, ROW_PAD, WIDTH = 44, 36, 8, 216
 
 local function list()
-    return niri:workspaces(OUTPUT)
+    return compositor:workspaces(OUTPUT)
 end
 
 local function activeIndex(): number
@@ -109,14 +109,14 @@ end
 
 local function jump(i: number)
     local w = list()[i]
-    if w then niri:focus_workspace(w.id) end
+    if w then compositor:focus_workspace(w.id) end
     setOpen(false)
 end
 
 local function step(delta: number)
     local l = list()
     local i = math.clamp(activeIndex() + delta, 1, #l)
-    if l[i] then niri:focus_workspace(l[i].id) end
+    if l[i] then compositor:focus_workspace(l[i].id) end
 end
 
 -- A row per workspace, kept by its id: a workspace that moves keeps its
@@ -152,7 +152,7 @@ local function row(ws: () -> any, index: () -> number)
                     local w = ws()
                     return if w and w.active then theme.background elseif w and w.vacant then theme.text30 else theme.text72
                 end,
-                text = function() local w = ws(); return if w then tostring(w.idx) else "" end,
+                text = function() local w = ws(); return if w then tostring(w.index) else "" end,
             },
         },
         g.text {
@@ -201,16 +201,16 @@ local workspaces = cell {
     g.text {
         color = theme.text,
         size = function()
-            local w = niri:active(OUTPUT)
+            local w = compositor:active(OUTPUT)
             return if w and w.name then FONT_TITLE else FONT_LABEL
         end,
         font = function()
-            local w = niri:active(OUTPUT)
+            local w = compositor:active(OUTPUT)
             return if w and w.name then "Spectral" else "Orbitron"
         end,
         text = function()
-            local w = niri:active(OUTPUT)
-            return if w == nil then "" elseif w.name then w.name else tostring(w.idx)
+            local w = compositor:active(OUTPUT)
+            return if w == nil then "" elseif w.name then w.name else tostring(w.index)
         end,
     },
     -- The panel, from the node outward; its content once it is grown.
@@ -330,7 +330,7 @@ local function spins(code: number): boolean
 end
 
 local function reading(): (boolean, string)
-    local w = niri.focused
+    local w = compositor.focused
     local title = if w then w.title or "" else ""
     if title == "" then
         return false, ""
@@ -353,7 +353,7 @@ local title = cell {
     padding_left = 5,
     padding_right = 16,
     gap = 10,
-    present = function() return niri.focused ~= nil end,
+    present = function() return compositor.focused ~= nil end,
     g.capsule {
         width = 30,
         height = 30,
@@ -365,7 +365,7 @@ local title = cell {
             height = 30 * 0.62,
             color = theme.textMuted,
             icon = function()
-                local w = niri.focused
+                local w = compositor.focused
                 return (w and g.app_icon(w.app_id)) or "app-fallback"
             end,
         },

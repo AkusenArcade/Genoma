@@ -2768,7 +2768,11 @@ impl Scene {
             Prop::WavePeriod => n.wave_period = take!(number).max(1.0),
             Prop::WaveTime => (n.wave_time, mover) = (take!(number).max(0.0), true),
             Prop::LevelLeft => n.level_left = take!(flag),
-            Prop::FillAcross => n.fill_across = take!(flag),
+            Prop::FillAcross => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| log::warn!("fill_across is now fill_angle = 90; the old name goes with Genoma 1.0"));
+                n.fill_across = take!(flag)
+            }
             Prop::FillAngle => n.fill_angle = Some(take!(number)),
             Prop::FillShape => {
                 n.fill_shape = match take!(text).as_str() {

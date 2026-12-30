@@ -308,7 +308,7 @@ local chrome = g.box {
             height = function() return u(2) end,
             radius = 0,
             fill_stops = style.accent_stops,
-            fill_across = true,
+            fill_angle = 90,
             rim_top = CLEAR,
             rim_bottom = CLEAR,
             transition = { width = "slide_in" },

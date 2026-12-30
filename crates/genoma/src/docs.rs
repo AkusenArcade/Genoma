@@ -455,6 +455,10 @@ mod tests {
                 names.push(part.to_owned());
             }
         }
+        // And its old names, until 1.0.
+        for part in lib.split("old_name(lua, &g, \"").skip(1) {
+            names.push(part.split('"').next().unwrap().to_owned());
+        }
         for name in names {
             if !g.contains(&name) {
                 missing.push(format!("g.{name}"));

@@ -326,8 +326,8 @@ return g.surface {
   focused slider takes Left and Right; Return and space press; Escape lets
   the focus go. Other keys reach the focused node and its ancestors'
   `on_key`. A press of the pointer takes the ring away. Without
-  `navigate`, keys go to what catches, as `g.focus_move` and
-  `g.focus_press` walk it. With `navigate_by = "place"` the arrows go to
+  `navigate`, keys go to what catches, as `g.focus.move` and
+  `g.focus.press` walk it. With `navigate_by = "place"` the arrows go to
   the nearest one on that side, for a grid. A controller walks it too, once
   `@genoma/gamepad` is required (`examples/gamepad`).
 - **Inspector:** `GENOMA_IPC=inspector GENOMA_INSPECT=<name> genoma
@@ -389,7 +389,6 @@ first use, and every field is a signal.
 | `displays` | the displays and their setup through `wlr-output-management`: modes, position, scale, transform, adaptive sync, on or off; changed or only tested, the rest kept as it is |
 | `gamma` | colour temperature, brightness and gamma per display through `wlr-gamma-control`: a night light without wlsunset |
 | `compositor` | workspaces, windows, the focused one, switching, closing and (through the protocols) minimizing: niri, Hyprland, Umbriel and Stroma by their IPC, any other by `ext-workspace` and `wlr-foreign-toplevel-management` |
-| `niri` | the same from niri alone, with niri's numeric ids (niri IPC); kept for shells written against it |
 | `toplevels` | windows through `ext-foreign-toplevel-list` |
 | `clipboard` | every copy's types and text, a history of texts (secrets left out), set, save to a file, clear (`ext-data-control`) |
 | `gamepad` | game controllers from the kernel's event devices: who is connected, buttons, sticks and triggers, and the keyboard's focus walked with them; heard only while the interface has the keyboard, unless told otherwise |

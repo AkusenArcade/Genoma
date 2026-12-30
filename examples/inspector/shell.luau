@@ -68,7 +68,7 @@ end
 local function refresh()
     if g.untracked(function() return paused.value end) then return end
     ask({ "tree" }, function(reply: string)
-        local ok, parsed = pcall(g.parse_json, reply)
+        local ok, parsed = pcall(g.json.decode, reply)
         if ok and type(parsed) == "table" then surfaces.value = parsed :: any end
     end)
 end

@@ -5,7 +5,7 @@
 //! - `g.animated(value)`: a number or a colour the runtime carries to a new
 //!   value over a timing set entry, read like any signal while it moves (a
 //!   theme whose every derived colour follows its four roles in transit);
-//! - `g.json_set(text, path, value)`: a JSON document with one key changed,
+//! - `g.json.set(text, path, value)`: a JSON document with one key changed,
 //!   its keys in their order, so a file a person also edits is rewritten
 //!   with only what changed.
 
@@ -398,7 +398,7 @@ pub fn animated(host: &HostRef, initial: LuaValue) -> mlua::Result<Animated> {
     Ok(Animated(inner))
 }
 
-// ---- g.json_set ------------------------------------------------------------
+// ---- g.json.set ------------------------------------------------------------
 
 /// An empty object where the old document had a list becomes an empty list,
 /// through objects by key and lists by place.
@@ -422,7 +422,7 @@ fn keep_shape(new: &mut serde_json::Value, old: &serde_json::Value) {
     }
 }
 
-/// `g.json_set(text, path, value)` or `g.json_set(text, { { path, value },
+/// `g.json.set(text, path, value)` or `g.json.set(text, { { path, value },
 /// … })`: the document with those keys set, the others where they were, as
 /// two-space JSON with a final newline (Bioma's `Config.setMany`). A key on
 /// the way that is not an object becomes one.
@@ -436,7 +436,7 @@ pub fn json_set(lua: &Lua, (text, first, second): (Option<String>, LuaValue, Lua
         .filter(|t| !t.trim().is_empty())
         .map(serde_json::from_str)
         .transpose()
-        .map_err(|e| err(format!("g.json_set: {e}")))?
+        .map_err(|e| err(format!("g.json.set: {e}")))?
         .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
     let pairs: Vec<(String, LuaValue)> = match first {
         LuaValue::String(path) => vec![(path.to_string_lossy(), second)],
@@ -447,7 +447,7 @@ pub fn json_set(lua: &Lua, (text, first, second): (Option<String>, LuaValue, Lua
                 Ok((pair.get::<String>(1)?, pair.get::<LuaValue>(2)?))
             })
             .collect::<mlua::Result<_>>()?,
-        _ => return Err(err("g.json_set: a path and a value, or a list of pairs")),
+        _ => return Err(err("g.json.set: a path and a value, or a list of pairs")),
     };
     for (path, value) in pairs {
         let value: serde_json::Value = lua.from_value(value)?;
@@ -474,7 +474,7 @@ pub fn json_set(lua: &Lua, (text, first, second): (Option<String>, LuaValue, Lua
         }
         map.insert(keys[keys.len() - 1].to_string(), value);
     }
-    let mut out = serde_json::to_string_pretty(&doc).map_err(|e| err(format!("g.json_set: {e}")))?;
+    let mut out = serde_json::to_string_pretty(&doc).map_err(|e| err(format!("g.json.set: {e}")))?;
     out.push('\n');
     Ok(out)
 }

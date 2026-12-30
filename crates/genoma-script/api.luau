@@ -323,7 +323,7 @@ export type HttpResponse = {
     status: number,
     -- 2xx.
     ok: boolean,
-    -- The body's bytes (g.parse_json(r.body) for JSON).
+    -- The body's bytes (g.json.decode(r.body) for JSON).
     body: string,
     -- By lower-case name; several of one name joined with ", ".
     headers: { [string]: string },
@@ -973,15 +973,24 @@ export type G = {
     -- g.random_bytes(n): n bytes from the kernel's generator (at most
     -- 4096), fit for keys and verifiers.
     random_bytes: (n: number) -> string,
-    -- g.json("~/.config/…/file.json"): a data file read at load, only from
-    -- the user's configuration directory.
-    json: (path: string) -> any,
-    -- g.parse_json(text) → the value.
+    json: {
+        -- g.json.decode(text) → the value; an error when it is not JSON.
+        decode: (text: string) -> any,
+        -- g.json.encode(value, pretty) → text.
+        encode: (value: any, pretty: boolean?) -> string,
+        -- g.json.set(text, path, value) or
+        -- g.json.set(text, { { path, value } }): the document with those
+        -- keys set, as two-space JSON.
+        set: (text: string?, path: string | { { any } }, value: any?) -> string,
+        -- g.json.read("~/.config/…/file.json"): a data file read at load,
+        -- only from the user's configuration directory.
+        read: (path: string) -> any,
+    },
+    -- Old name of g.json.decode, until 1.0.
     parse_json: (text: string) -> any,
-    -- g.to_json(value, pretty) → text.
+    -- Old name of g.json.encode, until 1.0.
     to_json: (value: any, pretty: boolean?) -> string,
-    -- g.json_set(text, path, value) or g.json_set(text, { { path, value } }):
-    -- the document with those keys set, as two-space JSON.
+    -- Old name of g.json.set, until 1.0.
     json_set: (text: string?, path: string | { { any } }, value: any?) -> string,
     -- g.array(t): t marked as a list, so empty it is written as [].
     array: <T>(t: { T }) -> { T },
@@ -993,7 +1002,7 @@ export type G = {
     dir: string,
     -- g.outputs() → the outputs the compositor has.
     outputs: () -> { Output },
-    -- g.desktop_entries() → the applications the menu offers, read now.
+    -- Old name of apps.list (@genoma/apps), until 1.0: read at each call.
     desktop_entries: () -> { DesktopEntry },
     -- g.icon_dir(dir, …): where icon names are looked up, first match wins.
     icon_dir: (...string) -> (),
@@ -1023,26 +1032,9 @@ export type G = {
     -- units (0: the compositor's own); saturation, contrast and brightness
     -- 1 change nothing; `noise` is grain against banding (0 none).
     glass: (glass: { blur: number?, saturation: number?, contrast: number?, brightness: number?, noise: number? }) -> (),
-    -- How a compositor that draws the windows itself (Stroma,
-    -- stroma-scene-v1 version 3) is to draw them: a ring inside each
-    -- window's edge, `ring_width` logical units wide (2); the focused
-    -- window's lit from `ring_from` to `ring_to` along `ring_angle` (165,
-    -- degrees as CSS turns a gradient), mixed in sRGB as niri mixes its
-    -- border; every other window's in `ring`. Colours are `#rrggbb` or
-    -- `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint`
-    -- (version 4) is a colour the compositor's own glass, its scratchpad's
-    -- plate, takes a light hint of. `tissue_opacity` and `tissue_padding`
-    -- (version 6) are the shell's tissues, for the compositor's tissues of
-    -- windows: the tray's fill (0.5) and the margin its windows are drawn
-    -- in by (2). Told with the next list sent, and again when it changes;
-    -- elsewhere it does nothing.
+    -- Old name of compositor:windows_look (@genoma/compositor), until 1.0.
     windows_look: (look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string?, tissue_opacity: number?, tissue_padding: number? }) -> (),
-    -- g.windows_soften("DP-1", 3): how far out of focus a compositor that
-    -- draws the windows itself (Stroma, stroma-scene-v1 version 5) takes
-    -- the windows on a monitor, logical units, while something of the
-    -- interface stands open in front of them; 0 brings them back. It moves
-    -- there on the interface's `soften` timing, and a fullscreen window is
-    -- left as it is. Told with the next list sent; elsewhere it does nothing.
+    -- Old name of compositor:windows_soften (@genoma/compositor), until 1.0.
     windows_soften: (output: string, blur: number) -> (),
 
     -- Where on its surface the last press was, the pointer's or a finger's:
@@ -1050,6 +1042,16 @@ export type G = {
     pressed_at: () -> (number, number),
 
     -- The keyboard's way through the open surface's buttons and sliders.
+    focus: {
+        -- g.focus.move(1): to the next; -1 to the one before.
+        move: (by: number) -> (),
+        -- The one that has it is pressed.
+        press: () -> (),
+        clear: () -> (),
+        -- g.focus.held(): whether one has it.
+        held: () -> boolean,
+    },
+    -- Old names of g.focus.move, press, clear and held, until 1.0.
     focus_move: (by: number) -> (),
     focus_press: () -> (),
     focus_clear: () -> (),
@@ -1067,14 +1069,14 @@ export type G = {
     dbus: {
         -- g.dbus.call { bus, destination, path, interface, method,
         -- signature, args, reply = function(ok, …) end }.
-        call: (t: { [string]: any }) -> (),
+        call: (t: { bus: ("session" | "system")?, destination: string, path: string, interface: string, method: string, signature: string?, args: { any }?, reply: ((ok: boolean, ...any) -> ())? }) -> (),
         -- g.dbus.get { bus, destination, path, interface, property, reply }.
-        get: (t: { [string]: any }) -> (),
+        get: (t: { bus: ("session" | "system")?, destination: string, path: string, interface: string, property: string, reply: ((ok: boolean, value: any) -> ())? }) -> (),
         -- g.dbus.set { bus, destination, path, interface, property,
         -- signature, value, reply }.
-        set: (t: { [string]: any }) -> (),
+        set: (t: { bus: ("session" | "system")?, destination: string, path: string, interface: string, property: string, signature: string, value: any, reply: ((ok: boolean, ...any) -> ())? }) -> (),
         -- g.dbus.watch { bus, sender, path, interface, member, on_signal }.
-        watch: (t: { [string]: any }) -> Stoppable,
+        watch: (t: { bus: ("session" | "system")?, sender: string?, path: string?, interface: string?, member: string?, on_signal: (...any) -> () }) -> Stoppable,
         -- g.dbus.variant("y", 2): a value with the type it takes in a `v`.
         variant: (signature: string, value: any) -> any,
         -- g.dbus.serve { bus, name, path, interfaces, queue, on_error }: an object
@@ -1091,7 +1093,18 @@ export type G = {
         -- unanswered, the caller gets NoReply. `path` may be
         -- a list: the same object under each. `queue = true` waits for a
         -- name that is taken, as it is for a moment at each reload.
-        serve: (t: { [string]: any }) -> Served,
+        serve: (t: {
+            bus: ("session" | "system")?,
+            name: string?,
+            path: string | { string },
+            interfaces: { [string]: {
+                methods: { [string]: { args: string?, returns: string?, later: boolean?, call: (...any) -> ...any } }?,
+                properties: { [string]: { signature: string, get: () -> any, set: ((value: any) -> ())? } }?,
+                signals: { [string]: string }?,
+            } },
+            queue: boolean?,
+            on_error: ((why: string) -> ())?,
+        }) -> Served,
     },
     pam: {
         -- g.pam.start { service, directory, user, on_prompt(message, echo),
@@ -1218,6 +1231,8 @@ export type Cast = {
 }
 export type Workspace = {
     id: string,
+    index: number,
+    -- Old name of index, until 1.0.
     idx: number,
     name: string?,
     output: string?,
@@ -1362,13 +1377,35 @@ export type Compositor = {
     minimize_window: (self: Compositor, id: string | number, minimized: boolean?) -> (),
     -- "next", "prev", or a place in keyboard.layouts, from 1.
     switch_layout: (self: Compositor, to: "next" | "prev" | number) -> (),
+    -- How a compositor that draws the windows itself (Stroma,
+    -- stroma-scene-v1 version 3) is to draw them: a ring inside each
+    -- window's edge, `ring_width` logical units wide (2); the focused
+    -- window's lit from `ring_from` to `ring_to` along `ring_angle` (165,
+    -- degrees as CSS turns a gradient), mixed in sRGB as niri mixes its
+    -- border; every other window's in `ring`. Colours are `#rrggbb` or
+    -- `#rrggbbaa`; `radius` is the windows' corner radius (20). `tint`
+    -- (version 4) is a colour the compositor's own glass, its scratchpad's
+    -- plate, takes a light hint of. `tissue_opacity` and `tissue_padding`
+    -- (version 6) are the shell's tissues, for the compositor's tissues of
+    -- windows: the tray's fill (0.5) and the margin its windows are drawn
+    -- in by (2). Told with the next list sent, and again when it changes;
+    -- elsewhere it does nothing.
+    windows_look: (self: Compositor, look: { ring_from: string, ring_to: string, ring: string, ring_width: number?, ring_angle: number?, radius: number?, tint: string?, tissue_opacity: number?, tissue_padding: number? }) -> (),
+    -- compositor:windows_soften("DP-1", 3): how far out of focus a compositor that
+    -- draws the windows itself (Stroma, stroma-scene-v1 version 5) takes
+    -- the windows on a monitor, logical units, while something of the
+    -- interface stands open in front of them; 0 brings them back. It moves
+    -- there on the interface's `soften` timing, and a fullscreen window is
+    -- left as it is. Told with the next list sent; elsewhere it does nothing.
+    windows_soften: (self: Compositor, output: string, blur: number) -> (),
     -- Every monitor off (false) or back on (true), through DPMS, the session
     -- running on. niri brings them back by itself at the first input;
     -- Hyprland and Umbriel wait for power_monitors(true).
     power_monitors: (self: Compositor, on: boolean) -> (),
 }
 
--- @genoma/niri: niri's own model, with niri's numeric ids.
+-- @genoma/niri: niri's own model, with niri's numeric ids. It goes with 1.0:
+-- @genoma/compositor answers the same on every compositor.
 export type Niri = {
     read title: string?,
     read focused_output: string?,
@@ -1416,6 +1453,8 @@ export type Network = {
     read wifi_enabled: boolean,
     read wifi_hardware: boolean,
     -- The last failed call's error, or "".
+    read error: string,
+    -- Old name of error, until 1.0.
     read failure: string,
     -- The connected ones first.
     read devices: { { interface: string, kind: string, state: string, connected: boolean, carrier: boolean, speed: number, connection: string? } },
@@ -1434,19 +1473,67 @@ export type Network = {
     forget: (self: Network, ssid: string) -> (),
 }
 
+-- A player on the bus; name is what every method takes.
+export type MediaPlayer = {
+    name: string,
+    identity: string,
+    desktop_entry: string,
+    -- "Playing", "Paused" or "Stopped".
+    status: string,
+    title: string,
+    artist: string,
+    album: string,
+    album_artist: string,
+    art_url: string,
+    -- Seconds.
+    length: number,
+    track_id: string,
+    rate: number,
+    can_play: boolean,
+    can_pause: boolean,
+    can_go_next: boolean,
+    can_go_previous: boolean,
+    can_seek: boolean,
+    can_control: boolean,
+    position_supported: boolean,
+}
+
 -- @genoma/media: MPRIS players.
 export type Media = {
-    read players: { { [string]: any } },
+    read players: { MediaPlayer },
+    play_pause: (self: Media, name: string) -> (),
+    play: (self: Media, name: string) -> (),
+    pause: (self: Media, name: string) -> (),
+    stop: (self: Media, name: string) -> (),
+    next: (self: Media, name: string) -> (),
+    previous: (self: Media, name: string) -> (),
     -- Seconds now, carried forward at the rate; not a signal.
-    position: (self: Media, name: string) -> number,
+    position: (self: Media, name: string) -> number?,
     -- Forward or back by seconds.
     seek: (self: Media, name: string, by: number) -> (),
     set_position: (self: Media, name: string, at: number) -> (),
 }
 
+export type AudioNode = {
+    id: number,
+    name: string,
+    description: string,
+    nickname: string,
+    media_class: string,
+    -- "sink", "source", "output-stream", "input-stream", "video-source",
+    -- "video-stream" or "other".
+    kind: string,
+    -- The node's own, as PipeWire keeps them ("application.name").
+    properties: { [string]: string },
+    has_volume: boolean,
+    volume: number,
+    channels: number,
+    muted: boolean,
+}
+
 -- @genoma/audio: PipeWire.
 export type Audio = {
-    read nodes: { { [string]: any } },
+    read nodes: { AudioNode },
     -- From the output node to the input node.
     read links: { { id: number, output: number, input: number, active: boolean } },
     -- The defaults by node.name.
@@ -1458,11 +1545,28 @@ export type Audio = {
     set_default: (self: Audio, id: number) -> (),
 }
 
+export type BluetoothDevice = {
+    address: string,
+    name: string,
+    device_name: string,
+    icon: string,
+    paired: boolean,
+    trusted: boolean,
+    connected: boolean,
+    blocked: boolean,
+    -- 0 to 1, nil when it does not say.
+    battery: number?,
+    -- "connecting", "disconnecting", "pairing", or "" when it is not.
+    busy: string,
+}
+
 -- @genoma/bluetooth: BlueZ.
 export type Bluetooth = {
     read adapter: { name: string, address: string, powered: boolean, discovering: boolean, discoverable: boolean, pairable: boolean }?,
-    read devices: { { [string]: any } },
+    read devices: { BluetoothDevice },
     -- The last failed call.
+    read error: { address: string, error: string }?,
+    -- Old name of error, until 1.0.
     read failure: { address: string, error: string }?,
     -- Whether this program answers BlueZ's pairing questions (serve_agent).
     read agent: boolean,
@@ -1480,6 +1584,10 @@ export type Bluetooth = {
     set_powered: (self: Bluetooth, on: boolean) -> (),
     -- bluetooth:set_discovering(true) while a list is open, false after.
     set_discovering: (self: Bluetooth, on: boolean) -> (),
+    connect: (self: Bluetooth, address: string) -> (),
+    disconnect: (self: Bluetooth, address: string) -> (),
+    pair: (self: Bluetooth, address: string) -> (),
+    cancel_pair: (self: Bluetooth, address: string) -> (),
     forget: (self: Bluetooth, address: string) -> (),
     set_trusted: (self: Bluetooth, address: string, on: boolean) -> (),
 }
@@ -1590,6 +1698,8 @@ export type DisplayChange = {
 -- @genoma/displays: wlr-output-management, the displays and their setup.
 export type Displays = {
     read available: boolean,
+    read list: { Display },
+    -- Old name of list, until 1.0.
     read heads: { Display },
     -- The compositor's answer to the latest configuration: status
     -- "applied", "works" (a test), "failed", or "cancelled" (the displays
@@ -1625,18 +1735,67 @@ export type Gamma = {
     reset: (self: Gamma, output: string?) -> (),
 }
 
+export type TrayItem = {
+    key: string,
+    id: string,
+    title: string,
+    status: string,
+    category: string,
+    icon_name: string,
+    icon_theme_path: string,
+    attention_icon_name: string,
+    has_pixmap: boolean,
+    pixmap: string,
+    tooltip_title: string,
+    tooltip_description: string,
+    only_menu: boolean,
+    has_menu: boolean,
+}
+
+-- An entry of an item's menu, and the menu itself: the entry at its root.
+export type TrayMenu = {
+    id: number,
+    label: string,
+    enabled: boolean,
+    visible: boolean,
+    separator: boolean,
+    -- "checkmark", "radio" or "".
+    toggle_type: string,
+    toggle_state: number,
+    icon_name: string,
+    children: { TrayMenu },
+}
+
 -- @genoma/tray: StatusNotifierItem with DBusMenu.
 export type Tray = {
-    read items: { { [string]: any } },
+    read items: { TrayItem },
     -- Whether Genoma serves the watcher itself.
     read serving_watcher: boolean,
     -- The opened menu's tree, or nil before open_menu has read it.
-    menu: (self: Tray, key: string) -> { [string]: any }?,
+    menu: (self: Tray, key: string) -> TrayMenu?,
     open_menu: (self: Tray, key: string) -> (),
     close_menu: (self: Tray, key: string) -> (),
     menu_click: (self: Tray, key: string, id: number) -> (),
+    -- Its first and second action, and its own menu where it draws one, at a
+    -- place on the screen.
+    activate: (self: Tray, key: string, x: number?, y: number?) -> (),
+    secondary_activate: (self: Tray, key: string, x: number?, y: number?) -> (),
+    context_menu: (self: Tray, key: string, x: number?, y: number?) -> (),
     -- By delta steps, "vertical" or "horizontal".
     scroll: (self: Tray, key: string, delta: number, orientation: string?) -> (),
+}
+
+export type PolkitRequest = {
+    cookie: string,
+    action_id: string,
+    message: string,
+    icon_name: string,
+    user: string,
+    prompt: string,
+    -- The answer may be seen as it is typed.
+    echo: boolean,
+    failed: boolean,
+    info: string,
 }
 
 -- @genoma/polkit: an authentication agent.
@@ -1644,11 +1803,41 @@ export type Polkit = {
     read registered: boolean,
     -- Why it is not registered, or "".
     read error: string,
-    read request: { [string]: any }?,
+    read request: PolkitRequest?,
     -- Registers again, after another agent has let the session go.
     retry: (self: Polkit) -> (),
     respond: (self: Polkit, cookie: string, password: string) -> (),
     cancel: (self: Polkit, cookie: string) -> (),
+}
+
+export type Notification = {
+    id: number,
+    app_name: string,
+    app_icon: string,
+    summary: string,
+    body: string,
+    -- An inline reply is not among them (can_reply).
+    actions: { { key: string, label: string } },
+    -- 0 low, 1 normal, 2 critical.
+    urgency: number,
+    expire_timeout: number,
+    desktop_entry: string,
+    category: string,
+    image_path: string,
+    has_image: boolean,
+    -- The sender's pixels as a PNG.
+    image: string?,
+    resident: boolean,
+    transient: boolean,
+    value: number?,
+    sound_name: string,
+    sound_file: string,
+    suppress_sound: boolean,
+    replaced: boolean,
+    can_reply: boolean,
+    reply_placeholder: string,
+    -- Unix seconds.
+    at: number,
 }
 
 -- @genoma/notifications: an org.freedesktop.Notifications server.
@@ -1657,14 +1846,8 @@ export type Notifications = {
     read serving: boolean,
     -- Why it does not, or "".
     read error: string,
-    -- What is open, in arrival order. Each has id, app_name, app_icon,
-    -- summary, body, actions ({ key, label }; an inline reply is not among
-    -- them), urgency (0 low, 1 normal, 2 critical), expire_timeout,
-    -- desktop_entry, category, image_path, image (the sender's pixels as a
-    -- PNG, or nil), resident, transient, value, sound_name, sound_file,
-    -- suppress_sound, replaced, can_reply, reply_placeholder, at (Unix
-    -- seconds).
-    read list: { { [string]: any } },
+    -- What is open, in arrival order.
+    read list: { Notification },
     -- What has been said, newest first, once `keep` asks for it.
     read history: { NotificationKept },
     -- notifications:close(id, "expired" | "dismissed")
@@ -1714,6 +1897,8 @@ export type AppEntry = {
     comment: string,
     icon: string,
     exec: string,
+    -- The folder it asks to start in, or "".
+    path: string,
     terminal: boolean,
     startup_class: string,
     keywords: { string },
